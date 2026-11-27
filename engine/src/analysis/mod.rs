@@ -1,0 +1,318 @@
+//! Chord, beat and key analysis of a mono 22050 Hz signal.
+
+pub mod beats;
+pub mod chords;
+pub mod spectrum;
+#[cfg(test)]
+pub mod synth;
+
+use crate::protocol::{EResult, ErrorCode, err};
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct KeyOut {
+    pub root: String,
+    pub mode: String,
+    pub confidence: f64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ChordOut {
+    pub start: f64,
+    pub end: f64,
+    pub label: String,
+    pub confidence: f64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Analysis {
+    pub key: Option<KeyOut>,
+    pub tempo_bpm: f64,
+    pub beats: Vec<f64>,
+    pub downbeats: Vec<f64>,
+    pub chords: Vec<ChordOut>,
+    /// Estimated tuning offset in cents relative to A4 = 440 Hz.
+    pub tuning_cents: f64,
+}
+
+fn r3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+/// Run the whole analysis. `progress(fraction)` reports 0..1.
+pub fn analyse(
+    x: &[f32],
+    rate: u32,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Analysis> {
+    let duration = x.len() as f64 / rate as f64;
+    progress(0.0);
+    let chroma = spectrum::chroma(x, rate, cancel)?;
+    progress(0.4);
+    let br = beats::beats(x, rate, cancel)?;
+    progress(0.8);
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
+
+    // Segment boundaries: start, beats, end; a 0.5 s grid when no beats.
+    let mut bounds = vec![0.0f64];
+    if br.beats.len() >= 2 {
+        for b in &br.beats {
+            if *b > 0.1 && *b < duration - 0.1 {
+                bounds.push(*b);
+            }
+        }
+    } else {
+        let mut t = 0.5;
+        while t < duration - 0.1 {
+            bounds.push(t);
+            t += 0.5;
+        }
+    }
+    bounds.push(duration);
+    let segs = chords::beat_sync(&chroma.frames, chroma.hop_s, chroma.offset_s, &bounds);
+    let (mut spans, _) = chords::decode(&segs);
+
+    // Minimum length: half a beat; shorter spans join a neighbour.
+    let mut lens: Vec<f64> = segs.iter().map(|s| s.end - s.start).collect();
+    lens.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let beat_len = lens.get(lens.len() / 2).copied().unwrap_or(0.5);
+    let mut i = 0;
+    while spans.len() > 1 && i < spans.len() {
+        if spans[i].end - spans[i].start < 0.5 * beat_len {
+            if i + 1 < spans.len() {
+                spans[i + 1].start = spans[i].start;
+            } else {
+                spans[i - 1].end = spans[i].end;
+            }
+            spans.remove(i);
+            // Re-merge equal neighbours.
+            if i > 0 && i < spans.len() && spans[i - 1].state == spans[i].state {
+                spans[i - 1].end = spans[i].end;
+                spans.remove(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    // The chords always cover 0 … duration (also for tiny or empty tracks).
+    if spans.is_empty() {
+        spans.push(chords::ChordSpan { start: 0.0, end: duration, state: chords::N_STATE, confidence: 1.0 });
+    }
+    spans[0].start = 0.0;
+    if let Some(last) = spans.last_mut() {
+        last.end = duration;
+    }
+
+    // Key from the duration-weighted, normalised beat chroma.
+    let mut sum = [0.0f32; 12];
+    for s in &segs {
+        let tn = s.treble.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let bn = s.bass.iter().cloned().fold(0.0f32, f32::max);
+        let d = (s.end - s.start) as f32;
+        for pc in 0..12 {
+            if tn > 1e-6 {
+                sum[pc] += d * s.treble[pc] / tn;
+            }
+            if bn > 1e-6 {
+                sum[pc] += 0.5 * d * s.bass[pc] / bn;
+            }
+        }
+    }
+    let key = chords::find_key(&sum);
+    let flats = key.as_ref().map(|k| k.uses_flats()).unwrap_or(false);
+
+    let phase = chords::downbeat_phase(&br.beats, &spans, &segs);
+    let downbeats: Vec<f64> =
+        br.beats.iter().enumerate().filter(|(i, _)| i % 4 == phase).map(|(_, b)| r3(*b)).collect();
+
+    let chords_out = spans
+        .iter()
+        .map(|s| ChordOut {
+            start: r3(s.start),
+            end: r3(s.end),
+            label: chords::label(s.state, flats),
+            confidence: r3(s.confidence as f64),
+        })
+        .collect();
+    progress(1.0);
+    Ok(Analysis {
+        key: key.map(|k| KeyOut {
+            root: k.root_name().to_string(),
+            mode: if k.minor { "minor".into() } else { "major".into() },
+            confidence: r3(k.confidence as f64),
+        }),
+        tempo_bpm: (br.tempo_bpm * 10.0).round() / 10.0,
+        beats: br.beats.iter().map(|b| r3(*b)).collect(),
+        downbeats,
+        chords: chords_out,
+        tuning_cents: (chroma.tuning as f64 * 100.0).round(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use synth::{strummed, voicing};
+
+    const RATE: u32 = 22050;
+
+    fn run(chords: &[(Vec<i32>, usize)], bpm: f32) -> Analysis {
+        let x = strummed(chords, bpm, RATE);
+        analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap()
+    }
+
+    /// Labels of chords at least one beat long, in order.
+    fn labels(a: &Analysis) -> Vec<String> {
+        a.chords.iter().filter(|c| c.label != "N").map(|c| c.label.clone()).collect()
+    }
+
+    /// Label sounding at time t.
+    fn at(a: &Analysis, t: f64) -> String {
+        a.chords.iter().find(|c| c.start <= t && t < c.end).map(|c| c.label.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn detects_c_g_am_em_d7() {
+        let seq = vec![
+            (voicing(0, &[0, 4, 7]), 4),      // C
+            (voicing(7, &[0, 4, 7]), 4),      // G
+            (voicing(9, &[0, 3, 7]), 4),      // Am
+            (voicing(4, &[0, 3, 7]), 4),      // Em
+            (voicing(2, &[0, 4, 7, 10]), 4),  // D7
+        ];
+        let a = run(&seq, 120.0);
+        assert_eq!(labels(&a), vec!["C", "G", "Am", "Em", "D7"], "{:?}", a.chords);
+        // Each chord is found in the middle of its two seconds.
+        for (i, l) in ["C", "G", "Am", "Em", "D7"].iter().enumerate() {
+            assert_eq!(&at(&a, i as f64 * 2.0 + 1.0), l);
+        }
+        // Boundaries within a beat (0.5 s) of the truth.
+        for (i, c) in a.chords.iter().enumerate().skip(1) {
+            assert!((c.start - i as f64 * 2.0).abs() <= 0.5, "chord {i} starts at {}", c.start);
+        }
+        assert!((a.tempo_bpm - 120.0).abs() <= 2.0, "tempo {}", a.tempo_bpm);
+    }
+
+    #[test]
+    fn detects_sevenths_and_sus() {
+        let seq = vec![
+            (voicing(9, &[0, 3, 7, 10]), 4), // Am7
+            (voicing(5, &[0, 4, 7, 11]), 4), // Fmaj7
+            (voicing(2, &[0, 5, 7]), 4),     // Dsus4
+            (voicing(2, &[0, 4, 7]), 4),     // D
+            (voicing(4, &[0, 4, 7, 10]), 4), // E7
+        ];
+        let a = run(&seq, 100.0);
+        assert_eq!(labels(&a), vec!["Am7", "Fmaj7", "Dsus4", "D", "E7"], "{:?}", a.chords);
+    }
+
+    #[test]
+    fn key_of_g_major_progression() {
+        let seq = vec![
+            (voicing(7, &[0, 4, 7]), 4),
+            (voicing(0, &[0, 4, 7]), 4),
+            (voicing(2, &[0, 4, 7]), 4),
+            (voicing(7, &[0, 4, 7]), 4),
+            (voicing(4, &[0, 3, 7]), 4),
+            (voicing(2, &[0, 4, 7]), 4),
+            (voicing(7, &[0, 4, 7]), 4),
+        ];
+        let a = run(&seq, 110.0);
+        let k = a.key.unwrap();
+        assert_eq!((k.root.as_str(), k.mode.as_str()), ("G", "major"));
+    }
+
+    #[test]
+    fn key_of_a_minor_progression() {
+        let seq = vec![
+            (voicing(9, &[0, 3, 7]), 4),
+            (voicing(2, &[0, 3, 7]), 4),
+            (voicing(4, &[0, 4, 7]), 4),
+            (voicing(9, &[0, 3, 7]), 4),
+        ];
+        let a = run(&seq, 100.0);
+        let k = a.key.unwrap();
+        assert_eq!((k.root.as_str(), k.mode.as_str()), ("A", "minor"), "{:?}", a.chords);
+    }
+
+    #[test]
+    fn flat_key_spells_flats() {
+        // F – Bb – C – F in F major.
+        let seq = vec![
+            (voicing(5, &[0, 4, 7]), 4),
+            (voicing(10, &[0, 4, 7]), 4),
+            (voicing(0, &[0, 4, 7]), 4),
+            (voicing(5, &[0, 4, 7]), 4),
+        ];
+        let a = run(&seq, 120.0);
+        assert_eq!(a.key.as_ref().unwrap().root, "F");
+        assert_eq!(labels(&a), vec!["F", "Bb", "C", "F"]);
+    }
+
+    #[test]
+    fn detuned_song_still_detected() {
+        // Whole signal 35 cents flat: synthesise with detuned voicings.
+        let seq = [(vec![48, 60, 64, 67], 2.0f32), (vec![43, 55, 59, 62], 2.0), (vec![45, 57, 60, 64], 2.0)];
+        let mut x = Vec::new();
+        for (notes, secs) in &seq {
+            x.extend(synth::chord_tone(notes, *secs, RATE, -0.35));
+        }
+        let a = analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!((a.tuning_cents + 35.0).abs() <= 8.0, "tuning {}", a.tuning_cents);
+        assert_eq!(labels(&a), vec!["C", "G", "Am"], "{:?}", a.chords);
+    }
+
+    #[test]
+    fn downbeats_follow_chord_changes() {
+        // Chords change every 4 beats starting at beat 0.
+        let seq: Vec<(Vec<i32>, usize)> = [0, 7, 9, 5, 0, 7]
+            .iter()
+            .map(|&r| (voicing(r, if r == 9 { &[0, 3, 7] } else { &[0, 4, 7] }), 4))
+            .collect();
+        let a = run(&seq, 120.0);
+        for d in &a.downbeats {
+            let bar = d / 2.0;
+            assert!((bar - bar.round()).abs() * 2.0 < 0.1, "downbeat {d} not on a bar line");
+        }
+        assert!(a.downbeats.len() >= 4);
+    }
+
+    #[test]
+    fn silence_is_no_chord() {
+        let x = vec![0.0f32; RATE as usize * 4];
+        let a = analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(a.chords.iter().all(|c| c.label == "N"), "{:?}", a.chords);
+        assert!(a.key.is_none());
+    }
+
+    #[test]
+    fn cancel_is_honoured() {
+        let x = vec![0.1f32; RATE as usize * 4];
+        let e = analyse(&x, RATE, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn tiny_track_still_has_one_chord_span() {
+        for n in [0usize, 1, 10, 3000] {
+            let x = vec![0.1f32; n];
+            let a = analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            assert!(!a.chords.is_empty(), "n={n}");
+            assert_eq!(a.chords[0].start, 0.0);
+            assert_eq!(a.chords.last().unwrap().end, r3(n as f64 / RATE as f64));
+        }
+    }
+
+    #[test]
+    fn infinite_input_keeps_numeric_tuning() {
+        let mut x = synth::chord_tone(&[48, 60, 64, 67], 2.0, RATE, 0.0);
+        x[5000] = f32::INFINITY;
+        let a = analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(a.tuning_cents.is_finite());
+    }
+}

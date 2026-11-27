@@ -1,0 +1,874 @@
+//! Command dispatch. The stdin loop calls [`Engine::handle_line`], which never
+//! blocks: load/analyse run on job threads, playback on the player thread.
+
+use crate::analysis;
+use crate::capture::{self, Backend, Ctl, Format, SessionSink, StopReason};
+use crate::decode::{self, ANALYSIS_RATE, FORMATS};
+use crate::player::{self, MAX_SPEED, MIN_SPEED, PlayAudio, PlayerHandle, PlayerMsg};
+use crate::protocol::{EResult, EngineError, ErrorCode, Out, Request, err, event, parse_request};
+use crate::youtube;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The loaded track.
+pub struct Track {
+    pub mono: Vec<f32>,
+    pub duration: f64,
+    pub sample_rate: u32,
+    pub channels: usize,
+    pub audio_path: PathBuf,
+    pub title: Option<String>,
+    /// YouTube only: true when `audio.m4a` already existed (no download).
+    pub reused: Option<bool>,
+    /// `"capture"` for a Listen recording.
+    pub source: Option<&'static str>,
+    pub analysis: Mutex<Option<Value>>,
+}
+
+struct Job {
+    cancel: Arc<AtomicBool>,
+}
+
+pub enum Control {
+    Continue,
+    Quit,
+}
+
+pub struct Engine {
+    out: Out,
+    player: PlayerHandle,
+    track: Arc<Mutex<Option<Arc<Track>>>>,
+    job: Arc<Mutex<Option<Arc<Job>>>>,
+    capture: Arc<Mutex<Option<Sender<Ctl>>>>,
+    backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
+}
+
+/// Throttled `progress` events for one stage.
+fn progress_sender(out: Out, stage: &'static str) -> impl FnMut(f64) {
+    let mut last = -1.0f64;
+    let mut last_t = Instant::now();
+    move |f: f64| {
+        let f = f.clamp(0.0, 1.0);
+        if f >= 1.0 && last >= 1.0 {
+            return;
+        }
+        if f - last >= 0.01 || f >= 1.0 || last_t.elapsed().as_millis() >= 250 {
+            last = f;
+            last_t = Instant::now();
+            out.send(event("progress", json!({"stage": stage, "fraction": (f * 1000.0).round() / 1000.0})));
+        }
+    }
+}
+
+impl Engine {
+    pub fn new(out: Out) -> Self {
+        Self::with_backend(out, Arc::new(|| Box::new(capture::PipeWireBackend::new()) as Box<dyn Backend>))
+    }
+
+    /// Engine with a custom capture source (tests feed synthetic frames).
+    pub fn with_backend(out: Out, backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>) -> Self {
+        let player = player::spawn(out.clone());
+        Engine {
+            out,
+            player,
+            track: Arc::new(Mutex::new(None)),
+            job: Arc::new(Mutex::new(None)),
+            capture: Arc::new(Mutex::new(None)),
+            backend,
+        }
+    }
+
+    fn capturing(&self) -> bool {
+        self.capture.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
+    pub fn handle_line(&self, line: &str) -> Control {
+        if line.trim().is_empty() {
+            return Control::Continue;
+        }
+        let req = match parse_request(line) {
+            Ok(r) => r,
+            Err(reply) => {
+                self.out.send(reply);
+                return Control::Continue;
+            }
+        };
+        match req.cmd.as_str() {
+            "hello" => self.out.reply(
+                &req.id,
+                Ok(json!({"version": VERSION, "formats": FORMATS, "youtube": true})),
+            ),
+            "load" => {
+                if let Err(e) = self.start_load(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
+            "analyse" | "analyze" => {
+                if let Err(e) = self.start_analyse(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
+            "play" if self.capturing() => self.out.reply(
+                &req.id,
+                err(ErrorCode::Busy, "a capture is running; stop it before playing"),
+            ),
+            "play" => self.player.send(PlayerMsg::Play(req.id)),
+            "capture_start" => {
+                if let Err(e) = self.start_capture(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
+            "capture_stop" | "capture_cancel" => {
+                let tx = self.capture.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                match tx {
+                    Some(tx) => {
+                        let msg = if req.cmd == "capture_stop" {
+                            Ctl::Stop(req.id.clone())
+                        } else {
+                            Ctl::Cancel(req.id.clone())
+                        };
+                        if tx.send(msg).is_err() {
+                            self.out.reply(&req.id, err(ErrorCode::NotCapturing, "no capture is running"));
+                        }
+                    }
+                    None => self.out.reply(&req.id, err(ErrorCode::NotCapturing, "no capture is running")),
+                }
+            }
+            "pause" => self.player.send(PlayerMsg::Pause(req.id)),
+            "seek" => match req.f64_param("position") {
+                Ok(Some(p)) => self.player.send(PlayerMsg::Seek(req.id, p)),
+                Ok(None) => self.out.reply(&req.id, err(ErrorCode::BadRequest, "seek needs `position`")),
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
+            "speed" => match req.f64_param("factor") {
+                Ok(Some(f)) if (MIN_SPEED - 1e-9..=MAX_SPEED + 1e-9).contains(&f) => {
+                    self.player.send(PlayerMsg::Speed(req.id, f.clamp(MIN_SPEED, MAX_SPEED)))
+                }
+                Ok(_) => self.out.reply(
+                    &req.id,
+                    err(ErrorCode::BadRequest, "speed needs `factor` between 0.5 and 1.0"),
+                ),
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
+            "loop" => match Self::loop_params(&req) {
+                Ok(ab) => self.player.send(PlayerMsg::Loop(req.id, ab)),
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
+            "cancel" => {
+                // Set under the slot lock so a finishing job sees it (finish_job).
+                let running = {
+                    let slot = self.job.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(j) = slot.as_ref() {
+                        j.cancel.store(true, Ordering::SeqCst);
+                    }
+                    slot.is_some()
+                };
+                self.out.reply(&req.id, Ok(json!({"cancelled": running})));
+            }
+            "quit" => {
+                self.out.reply(&req.id, Ok(json!({})));
+                self.player.send(PlayerMsg::Shutdown);
+                return Control::Quit;
+            }
+            other => self.out.reply(
+                &req.id,
+                err(ErrorCode::UnknownCmd, format!("unknown command `{other}`")),
+            ),
+        }
+        Control::Continue
+    }
+
+    /// `{a, b}` → loop; both missing / null, or `"loop": null` → clear.
+    fn loop_params(req: &Request) -> EResult<Option<(f64, f64)>> {
+        let (a, b) = (req.f64_param("a")?, req.f64_param("b")?);
+        match (a, b) {
+            (Some(a), Some(b)) if b > a => Ok(Some((a, b))),
+            (Some(_), Some(_)) => err(ErrorCode::BadRequest, "loop needs b > a"),
+            (None, None) => Ok(None),
+            _ => err(ErrorCode::BadRequest, "loop needs both `a` and `b`, or neither"),
+        }
+    }
+
+    /// Reserve the single job slot.
+    fn begin_job(&self) -> EResult<Arc<Job>> {
+        let mut slot = self.job.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_some() {
+            return err(ErrorCode::Busy, "another load or analyse is running");
+        }
+        let job = Arc::new(Job { cancel: Arc::new(AtomicBool::new(false)) });
+        *slot = Some(job.clone());
+        Ok(job)
+    }
+
+    /// Finish a job atomically with `cancel`: under the slot lock, a job that
+    /// was cancelled answers `cancelled` (and `commit` is not run), otherwise
+    /// `commit` runs; the slot is freed either way.
+    fn finish_job<T>(
+        slot: &Mutex<Option<Arc<Job>>>,
+        job: &Arc<Job>,
+        r: EResult<T>,
+        commit: impl FnOnce(T) -> Value,
+    ) -> EResult<Value> {
+        let mut s = slot.lock().unwrap_or_else(|p| p.into_inner());
+        let out = match r {
+            Ok(_) if job.cancel.load(Ordering::SeqCst) => err(ErrorCode::Cancelled, "cancelled"),
+            Ok(t) => Ok(commit(t)),
+            Err(e) => Err(e),
+        };
+        if s.as_ref().is_some_and(|j| Arc::ptr_eq(j, job)) {
+            *s = None;
+        }
+        out
+    }
+
+    /// Run `work` on a job thread; a panic becomes an `internal` error and
+    /// the job slot is always released. A failed spawn releases it too.
+    fn spawn_job<T: 'static>(
+        &self,
+        name: &str,
+        job: Arc<Job>,
+        id: Value,
+        work: impl FnOnce(&Arc<Job>) -> EResult<T> + Send + 'static,
+        commit: impl FnOnce(T) -> Value + Send + 'static,
+    ) -> EResult<()> {
+        let (out, slot) = (self.out.clone(), self.job.clone());
+        let job2 = job.clone();
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&job)))
+                .unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the engine"));
+            let reply = Engine::finish_job(&slot, &job, r, commit);
+            out.reply(&id, reply);
+        });
+        if let Err(e) = spawned {
+            let mut s = self.job.lock().unwrap_or_else(|p| p.into_inner());
+            if s.as_ref().is_some_and(|j| Arc::ptr_eq(j, &job2)) {
+                *s = None;
+            }
+            return err(ErrorCode::Internal, format!("thread: {e}"));
+        }
+        Ok(())
+    }
+
+    fn start_load(&self, req: &Request) -> EResult<()> {
+        let path = req.str_param("path")?.map(PathBuf::from);
+        let url = req.str_param("url")?.map(str::to_string);
+        let dest_dir = req.str_param("dest_dir")?.map(PathBuf::from);
+        let source = match (path, url) {
+            (Some(p), None) => Source::File(p),
+            (None, Some(u)) => {
+                youtube::video_id(&u)?;
+                let Some(d) = dest_dir else {
+                    return err(ErrorCode::BadRequest, "a YouTube load needs `dest_dir`");
+                };
+                if !d.is_absolute() {
+                    return err(ErrorCode::BadRequest, "`dest_dir` must be an absolute path");
+                }
+                Source::Youtube(u, d)
+            }
+            _ => return err(ErrorCode::BadRequest, "load needs either `path` or `url`"),
+        };
+        let job = self.begin_job()?;
+        let (out, track_slot, player_tx) = (self.out.clone(), self.track.clone(), self.player.sender());
+        self.spawn_job(
+            "load",
+            job,
+            req.id.clone(),
+            move |job| load_job(&source, &job.cancel, &out),
+            move |(track, pcm)| {
+                let mut v = load_reply(&track);
+                install_track(track, pcm, &player_tx, &track_slot, &mut v);
+                v
+            },
+        )
+    }
+
+    fn start_capture(&self, req: &Request) -> EResult<()> {
+        let Some(dir) = req.str_param("dest_dir")?.map(PathBuf::from) else {
+            return err(ErrorCode::BadRequest, "capture_start needs `dest_dir`");
+        };
+        if !dir.is_absolute() {
+            return err(ErrorCode::BadRequest, "`dest_dir` must be an absolute path");
+        }
+        let max_seconds = req.f64_param("max_seconds")?.unwrap_or(capture::MAX_CAPTURE_SECONDS);
+        if !(max_seconds > 0.0 && max_seconds <= capture::MAX_CAPTURE_SECONDS) {
+            return err(ErrorCode::BadRequest, "`max_seconds` must be in 1..900");
+        }
+        let stop_on_silence = match req.params.get("stop_on_silence") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return err(ErrorCode::BadRequest, "`stop_on_silence` must be true or false"),
+        };
+        crate::fsutil::ensure_real_dir(&dir)?;
+        let (ctl_tx, ctl_rx) = mpsc::channel();
+        {
+            let mut slot = self.capture.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.is_some() {
+                return err(ErrorCode::Busy, "a capture is already running");
+            }
+            *slot = Some(ctl_tx);
+        }
+        // Our own playback must not end up in the recording.
+        self.player.send(PlayerMsg::PauseQuiet);
+        let sink = CaptureSink {
+            out: self.out.clone(),
+            dest_dir: dir,
+            player_tx: self.player.sender(),
+            track_slot: self.track.clone(),
+            capture_slot: self.capture.clone(),
+        };
+        let (factory, id) = (self.backend.clone(), req.id.clone());
+        let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || {
+            let mut backend = factory();
+            // ~10 s of 48 kHz blocks of 1024 frames.
+            let (tx, rx) = mpsc::sync_channel(512);
+            match backend.start(tx) {
+                Ok(f) => {
+                    sink.out.reply(&id, Ok(json!({"rate": f.rate, "channels": f.channels})));
+                    capture::run_session(backend, rx, f, max_seconds, stop_on_silence, ctl_rx, &sink);
+                }
+                Err(e) => {
+                    sink.clear();
+                    sink.out.reply(&id, Err(e));
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            *self.capture.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return err(ErrorCode::Internal, format!("thread: {e}"));
+        }
+        Ok(())
+    }
+
+    fn start_analyse(&self, req: &Request) -> EResult<()> {
+        // A running load/analyse comes first: the track may be replaced.
+        if self.job.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            return err(ErrorCode::Busy, "another load or analyse is running");
+        }
+        let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(track) = track else { return err(ErrorCode::NoTrack, "no track loaded") };
+        if let Some(v) = track.analysis.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            self.out.reply(&req.id, Ok(v));
+            return Ok(());
+        }
+        let job = self.begin_job()?;
+        let out = self.out.clone();
+        let t2 = track.clone();
+        self.spawn_job(
+            "analyse",
+            job,
+            req.id.clone(),
+            move |job| {
+                let mut progress = progress_sender(out, "analyse");
+                analysis::analyse(&track.mono, ANALYSIS_RATE, &job.cancel, &mut progress).and_then(|a| {
+                    serde_json::to_value(a).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+                })
+            },
+            move |v: Value| {
+                *t2.analysis.lock().unwrap_or_else(|p| p.into_inner()) = Some(v.clone());
+                v
+            },
+        )
+    }
+}
+
+/// Make `track` the current one and hand its PCM to the player. Adds the
+/// optional reply fields (`title`, `reused`, `source`) to `v`.
+fn install_track(
+    track: Track,
+    pcm: Vec<f32>,
+    player_tx: &Sender<PlayerMsg>,
+    track_slot: &Mutex<Option<Arc<Track>>>,
+    v: &mut Value,
+) {
+    if let Some(t) = &track.title {
+        v["title"] = json!(t);
+    }
+    if let Some(r) = track.reused {
+        v["reused"] = json!(r);
+    }
+    if let Some(s) = track.source {
+        v["source"] = json!(s);
+    }
+    let _ = player_tx.send(PlayerMsg::SetTrack(PlayAudio {
+        pcm: Arc::new(pcm),
+        channels: track.channels,
+        rate: track.sample_rate,
+    }));
+    *track_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(track));
+}
+
+fn load_reply(track: &Track) -> Value {
+    json!({
+        "duration": (track.duration * 1000.0).round() / 1000.0,
+        "sample_rate": track.sample_rate,
+        "channels": track.channels,
+        "audio_path": track.audio_path.to_string_lossy(),
+    })
+}
+
+/// Reports of a capture session → protocol.
+struct CaptureSink {
+    out: Out,
+    dest_dir: PathBuf,
+    player_tx: Sender<PlayerMsg>,
+    track_slot: Arc<Mutex<Option<Arc<Track>>>>,
+    capture_slot: Arc<Mutex<Option<Sender<Ctl>>>>,
+}
+
+impl CaptureSink {
+    fn clear(&self) {
+        *self.capture_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn save(&self, pcm: Vec<f32>, f: Format) -> EResult<Value> {
+        // At most two channels for playback.
+        let (pcm, channels) = if f.channels <= 2 {
+            (pcm, f.channels)
+        } else {
+            let st: Vec<f32> = pcm
+                .chunks_exact(f.channels)
+                .flat_map(|fr| [fr[0], fr[1]])
+                .collect();
+            (st, 2)
+        };
+        let path = capture::write_wav(&self.dest_dir, &pcm, channels, f.rate)?;
+        let mono = decode::resample(&decode::to_mono(&pcm, channels), 1, f.rate, ANALYSIS_RATE)?;
+        let frames = pcm.len() / channels;
+        let track = Track {
+            mono,
+            duration: frames as f64 / f.rate as f64,
+            sample_rate: f.rate,
+            channels,
+            audio_path: path,
+            title: None,
+            reused: None,
+            source: Some("capture"),
+            analysis: Mutex::new(None),
+        };
+        let mut v = load_reply(&track);
+        install_track(track, pcm, &self.player_tx, &self.track_slot, &mut v);
+        Ok(v)
+    }
+}
+
+impl SessionSink for CaptureSink {
+    fn level(&self, seconds: f64, rms: f32, silent: bool) {
+        self.out.send(event(
+            "capture",
+            json!({
+                "seconds": (seconds * 100.0).round() / 100.0,
+                "level_rms": ((rms as f64) * 10000.0).round() / 10000.0,
+                "silent": silent,
+            }),
+        ));
+    }
+
+    fn auto_stopped(&self, reason: StopReason, seconds: f64) {
+        self.out.send(event(
+            "capture_stopped",
+            json!({"reason": reason.as_str(), "seconds": (seconds * 100.0).round() / 100.0}),
+        ));
+    }
+
+    fn finished(&self, id: Value, result: EResult<(Vec<f32>, Format)>) {
+        let r = result.and_then(|(pcm, f)| self.save(pcm, f));
+        self.clear();
+        self.out.reply(&id, r);
+    }
+
+    fn cancelled(&self, id: Value) {
+        self.clear();
+        self.out.reply(&id, Ok(json!({"cancelled": true})));
+    }
+}
+
+enum Source {
+    File(PathBuf),
+    Youtube(String, PathBuf),
+}
+
+/// Download (YouTube), decode and prepare the analysis signal.
+fn load_job(source: &Source, cancel: &AtomicBool, out: &Out) -> EResult<(Track, Vec<f32>)> {
+    let (path, yt_title, reused) = match source {
+        Source::File(p) => (p.clone(), None, None),
+        Source::Youtube(url, dir) => {
+            let mut progress = progress_sender(out.clone(), "download");
+            let d = youtube::download(url, dir, cancel, &mut progress)?;
+            (d.path, d.title, Some(d.reused))
+        }
+    };
+    let mut progress = progress_sender(out.clone(), "decode");
+    let mut decode_progress = |f: f64| progress(0.9 * f);
+    let dec = decode::decode_file(&path, cancel, &mut decode_progress)?;
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
+    let mono = decode::analysis_signal(&dec)?;
+    progress(1.0);
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
+    let audio_path = std::fs::canonicalize(&path).unwrap_or(path);
+    let track = Track {
+        mono,
+        duration: dec.duration(),
+        sample_rate: dec.sample_rate,
+        channels: dec.channels,
+        audio_path,
+        title: yt_title.or(dec.title.clone()),
+        reused,
+        source: None,
+        analysis: Mutex::new(None),
+    };
+    Ok((track, dec.samples))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::tests::{temp_dir, write_wav};
+    use std::time::Duration;
+
+    struct Harness {
+        engine: Engine,
+        lines: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let l2 = lines.clone();
+            let out = Out::new(move |s| l2.lock().unwrap().push(serde_json::from_str(&s).unwrap()));
+            Harness { engine: Engine::new(out), lines }
+        }
+
+        fn send(&self, line: &str) {
+            self.engine.handle_line(line);
+        }
+
+        /// Wait for the reply with this id.
+        fn reply(&self, id: i64) -> Value {
+            let start = Instant::now();
+            loop {
+                if let Some(v) = self.lines.lock().unwrap().iter().find(|v| v["id"] == json!(id)) {
+                    return v.clone();
+                }
+                assert!(start.elapsed() < Duration::from_secs(120), "no reply for id {id}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn events(&self, name: &str) -> Vec<Value> {
+            self.lines.lock().unwrap().iter().filter(|v| v["event"] == json!(name)).cloned().collect()
+        }
+    }
+
+    fn song_wav(dir: &std::path::Path) -> PathBuf {
+        use crate::analysis::synth::{strummed, voicing};
+        let seq = vec![
+            (voicing(7, &[0, 4, 7]), 4),
+            (voicing(4, &[0, 3, 7]), 4),
+            (voicing(0, &[0, 4, 7]), 4),
+            (voicing(2, &[0, 4, 7]), 4),
+        ];
+        let x = strummed(&seq, 120.0, 44100);
+        let p = dir.join("song.wav");
+        write_wav(&p, &x, 1, 44100);
+        p
+    }
+
+    #[test]
+    fn hello_unknown_and_bad_lines() {
+        let h = Harness::new();
+        h.send(r#"{"id":1,"cmd":"hello"}"#);
+        let r = h.reply(1);
+        assert_eq!(r["ok"], json!(true));
+        assert_eq!(r["youtube"], json!(true));
+        assert_eq!(r["version"], json!(VERSION));
+        assert!(r["formats"].as_array().unwrap().contains(&json!("m4a")));
+        h.send(r#"{"id":2,"cmd":"fly"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("unknown_cmd"));
+        h.send("garbage");
+        assert!(h.lines.lock().unwrap().iter().any(|v| v["id"].is_null() && v["error"]["code"] == json!("bad_request")));
+        h.send("   ");
+    }
+
+    #[test]
+    fn commands_without_track() {
+        let h = Harness::new();
+        h.send(r#"{"id":1,"cmd":"analyse"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_track"));
+        h.send(r#"{"id":2,"cmd":"play"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("no_track"));
+        h.send(r#"{"id":3,"cmd":"seek","position":3}"#);
+        assert_eq!(h.reply(3)["error"]["code"], json!("no_track"));
+        h.send(r#"{"id":4,"cmd":"speed","factor":0.75}"#);
+        assert_eq!(h.reply(4)["ok"], json!(true));
+        h.send(r#"{"id":5,"cmd":"speed","factor":1.5}"#);
+        assert_eq!(h.reply(5)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":6,"cmd":"cancel"}"#);
+        assert_eq!(h.reply(6)["cancelled"], json!(false));
+        h.send(r#"{"id":7,"cmd":"seek"}"#);
+        assert_eq!(h.reply(7)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":8,"cmd":"loop","a":2}"#);
+        assert_eq!(h.reply(8)["error"]["code"], json!("bad_request"));
+    }
+
+    #[test]
+    fn load_errors() {
+        let h = Harness::new();
+        h.send(r#"{"id":1,"cmd":"load","path":"/nonexistent/song.mp3"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("io"));
+        h.send(r#"{"id":2,"cmd":"load","url":"http://www.youtube.com/watch?v=dQw4w9WgXcQ","dest_dir":"/tmp"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":3,"cmd":"load","url":"https://youtu.be/dQw4w9WgXcQ"}"#);
+        assert_eq!(h.reply(3)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":4,"cmd":"load"}"#);
+        assert_eq!(h.reply(4)["error"]["code"], json!("bad_request"));
+        let dir = temp_dir("eng-bad");
+        let p = dir.join("x.mp3");
+        std::fs::write(&p, vec![7u8; 5000]).unwrap();
+        h.send(&json!({"id":5,"cmd":"load","path":p}).to_string());
+        assert_eq!(h.reply(5)["error"]["code"], json!("unsupported_format"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn load_analyse_seek_loop() {
+        let h = Harness::new();
+        let dir = temp_dir("eng-song");
+        let p = song_wav(&dir);
+        h.send(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        let r = h.reply(1);
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(r["sample_rate"], json!(44100));
+        assert_eq!(r["channels"], json!(1));
+        assert!((r["duration"].as_f64().unwrap() - 8.5).abs() < 0.01);
+        assert!(r["audio_path"].as_str().unwrap().ends_with("song.wav"));
+        assert!(h.events("progress").iter().any(|e| e["stage"] == json!("decode") && e["fraction"] == json!(1.0)));
+
+        h.send(r#"{"id":2,"cmd":"analyse"}"#);
+        let a = h.reply(2);
+        assert_eq!(a["ok"], json!(true), "{a}");
+        let labels: Vec<&str> = a["chords"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .filter(|l| *l != "N")
+            .collect();
+        assert_eq!(labels, vec!["G", "Em", "C", "D"]);
+        assert_eq!(a["key"]["root"], json!("G"));
+        assert_eq!(a["key"]["mode"], json!("major"));
+        assert!((a["tempo_bpm"].as_f64().unwrap() - 120.0).abs() <= 2.0);
+        assert!(!a["beats"].as_array().unwrap().is_empty());
+        let c0 = &a["chords"][0];
+        for k in ["start", "end", "label", "confidence"] {
+            assert!(!c0[k].is_null(), "chord field {k}");
+        }
+        // Second analyse is served from the cache.
+        h.send(r#"{"id":3,"cmd":"analyse"}"#);
+        assert_eq!(h.reply(3)["chords"], a["chords"]);
+
+        h.send(r#"{"id":4,"cmd":"seek","position":2.5}"#);
+        let s = h.reply(4);
+        assert_eq!(s["ok"], json!(true));
+        assert!((s["position"].as_f64().unwrap() - 2.5).abs() < 1e-3);
+        let start = Instant::now();
+        while h.events("position").is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ev = h.events("position").last().unwrap().clone();
+        assert_eq!(ev["playing"], json!(false));
+        assert!((ev["t"].as_f64().unwrap() - 2.5).abs() < 1e-3);
+
+        h.send(r#"{"id":5,"cmd":"loop","a":1.0,"b":3.0}"#);
+        assert_eq!(h.reply(5)["loop"], json!({"a":1.0,"b":3.0}));
+        h.send(r#"{"id":6,"cmd":"loop","a":null,"b":null}"#);
+        assert_eq!(h.reply(6)["loop"], Value::Null);
+        h.send(r#"{"id":7,"cmd":"seek","position":99}"#);
+        assert!((h.reply(7)["position"].as_f64().unwrap() - 8.5).abs() < 0.01);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn busy_and_cancel() {
+        let h = Harness::new();
+        let dir = temp_dir("eng-long");
+        let p = dir.join("long.wav");
+        // Five minutes of a quiet tone: slow enough to cancel in time.
+        let rate = 44100u32;
+        let x: Vec<f32> = (0..rate as usize * 300).map(|i| 0.1 * (i as f32 * 0.05).sin()).collect();
+        write_wav(&p, &x, 1, rate);
+        h.send(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        h.send(&json!({"id":2,"cmd":"load","path":p}).to_string());
+        assert_eq!(h.reply(2)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":3,"cmd":"cancel"}"#);
+        assert_eq!(h.reply(3)["cancelled"], json!(true));
+        assert_eq!(h.reply(1)["error"]["code"], json!("cancelled"));
+        // The slot is free again.
+        h.send(r#"{"id":4,"cmd":"analyse"}"#);
+        assert_eq!(h.reply(4)["error"]["code"], json!("no_track"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn quit_replies_and_stops() {
+        let h = Harness::new();
+        assert!(matches!(h.engine.handle_line(r#"{"id":9,"cmd":"quit"}"#), Control::Quit));
+        assert_eq!(h.reply(9)["ok"], json!(true));
+    }
+
+    fn fake_harness(script: Vec<Vec<f32>>) -> Harness {
+        use crate::capture::tests::FakeBackend;
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let out = Out::new(move |s| l2.lock().unwrap().push(serde_json::from_str(&s).unwrap()));
+        let script = Arc::new(Mutex::new(Some(script)));
+        let factory = Arc::new(move || {
+            let s = script.lock().unwrap().take().unwrap_or_default();
+            Box::new(FakeBackend::new(s, Format { rate: 8000, channels: 2 }, Duration::from_millis(1)))
+                as Box<dyn Backend>
+        });
+        Harness { engine: Engine::with_backend(out, factory), lines }
+    }
+
+    fn stereo_tone(secs: f64, amp: f32) -> Vec<f32> {
+        (0..(secs * 8000.0) as usize)
+            .flat_map(|i| {
+                let v = amp * (i as f32 * 0.3).sin();
+                [v, v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn capture_records_saves_and_loads() {
+        let mut script: Vec<Vec<f32>> = (0..30).map(|_| stereo_tone(0.1, 0.5)).collect();
+        script.extend((0..2000).map(|_| stereo_tone(0.1, 0.0)));
+        let h = fake_harness(script);
+        let dir = temp_dir("cap");
+        h.send(r#"{"id":1,"cmd":"capture_stop"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("not_capturing"));
+        h.send(&json!({"id":2,"cmd":"capture_start","dest_dir":dir,"max_seconds":60}).to_string());
+        assert_eq!(h.reply(2), json!({"id":2,"ok":true,"rate":8000,"channels":2}));
+        h.send(&json!({"id":3,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(3)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":4,"cmd":"play"}"#);
+        assert_eq!(h.reply(4)["error"]["code"], json!("busy"));
+        // Auto-stop after 10 s of silence following the 3 s of sound.
+        let t0 = Instant::now();
+        while h.events("capture_stopped").is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(30), "no auto stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(h.events("capture_stopped")[0]["reason"], json!("silence"));
+        let levels = h.events("capture");
+        assert!(levels.len() >= 60, "{} level events", levels.len());
+        assert_eq!(levels[0]["silent"], json!(false));
+        assert!(levels[0]["level_rms"].as_f64().unwrap() > 0.3);
+        assert_eq!(levels.last().unwrap()["silent"], json!(true));
+        h.send(r#"{"id":5,"cmd":"capture_stop"}"#);
+        let r = h.reply(5);
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(r["source"], json!("capture"));
+        assert_eq!(r["sample_rate"], json!(8000));
+        assert!((r["duration"].as_f64().unwrap() - 4.0).abs() < 0.25, "{r}");
+        assert!(dir.join("audio.wav").is_file());
+        assert_eq!(r["audio_path"], json!(dir.join("audio.wav")));
+        // It is the current track now.
+        h.send(r#"{"id":6,"cmd":"seek","position":1.0}"#);
+        assert_eq!(h.reply(6)["ok"], json!(true));
+        h.send(r#"{"id":7,"cmd":"capture_cancel"}"#);
+        assert_eq!(h.reply(7)["error"]["code"], json!("not_capturing"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn capture_cancel_and_bad_params() {
+        let script: Vec<Vec<f32>> = (0..5000).map(|_| stereo_tone(0.1, 0.5)).collect();
+        let h = fake_harness(script);
+        let dir = temp_dir("cap2");
+        h.send(r#"{"id":1,"cmd":"capture_start"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("bad_request"));
+        h.send(&json!({"id":2,"cmd":"capture_start","dest_dir":dir,"max_seconds":901}).to_string());
+        assert_eq!(h.reply(2)["error"]["code"], json!("bad_request"));
+        h.send(&json!({"id":3,"cmd":"capture_start","dest_dir":"rel/dir"}).to_string());
+        assert_eq!(h.reply(3)["error"]["code"], json!("bad_request"));
+        h.send(&json!({"id":4,"cmd":"capture_start","dest_dir":dir,"stop_on_silence":false}).to_string());
+        assert_eq!(h.reply(4)["ok"], json!(true));
+        std::thread::sleep(Duration::from_millis(50));
+        h.send(r#"{"id":5,"cmd":"capture_cancel"}"#);
+        assert_eq!(h.reply(5)["cancelled"], json!(true));
+        assert!(!dir.join("audio.wav").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn cancelled_job_never_commits() {
+        let slot = Mutex::new(None);
+        let job = Arc::new(Job { cancel: Arc::new(AtomicBool::new(false)) });
+        *slot.lock().unwrap() = Some(job.clone());
+        // The job finished its work, then cancel arrived before the commit.
+        job.cancel.store(true, Ordering::SeqCst);
+        let mut committed = false;
+        let r = Engine::finish_job(&slot, &job, Ok(1), |_| {
+            committed = true;
+            json!({})
+        });
+        assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(!committed);
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn panicking_job_replies_internal_and_frees_the_slot() {
+        let h = Harness::new();
+        let job = h.engine.begin_job().unwrap();
+        h.engine
+            .spawn_job("t", job, json!(77), |_| -> EResult<i32> { panic!("boom") }, |_| json!({}))
+            .unwrap();
+        assert_eq!(h.reply(77)["error"]["code"], json!("internal"));
+        h.send(r#"{"id":78,"cmd":"analyse"}"#);
+        assert_eq!(h.reply(78)["error"]["code"], json!("no_track"));
+    }
+
+    #[test]
+    fn analyse_is_busy_while_loading() {
+        let h = Harness::new();
+        let dir = temp_dir("eng-busy-an");
+        let p = dir.join("long.wav");
+        write_wav(&p, &vec![0.05; 44100 * 300], 1, 44100);
+        h.send(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        h.send(r#"{"id":2,"cmd":"analyse"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":3,"cmd":"cancel"}"#);
+        h.reply(1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn nan_wav_does_not_wedge_the_engine() {
+        let h = Harness::new();
+        let dir = temp_dir("eng-nan");
+        let p = dir.join("nan.wav");
+        let mut v: Vec<f32> = (0..44100).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        v[10] = f32::NAN;
+        let data: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        crate::decode::tests::write_wav_raw(&p, &data, 1, 44100, 3, 32);
+        h.send(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(r#"{"id":2,"cmd":"analyse"}"#);
+        let a = h.reply(2);
+        assert_eq!(a["ok"], json!(true));
+        assert!(a["tuning_cents"].is_number());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

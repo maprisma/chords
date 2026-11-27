@@ -1,0 +1,240 @@
+# maprisma-chords-engine
+
+Audio engine of Maprisma Chords. A long-running child process of the window. It speaks
+JSON lines on stdin and stdout, decodes audio files, fetches YouTube audio, records what the
+desktop plays ("Listen"), finds chords, beats, tempo and key, and plays the song with
+slow-down (pitch kept) and an A–B loop.
+
+No external programs are used. Everything is Rust crates linked into the binary. The
+system libraries are `libasound`, `libpipewire-0.3` and `libc`.
+
+| Area | Crate | Notes |
+|---|---|---|
+| Decoding | `symphonia` 0.6 (`all-codecs`, `all-formats`) | wav, flac, mp3, ogg/vorbis, mp4/m4a AAC (also aiff, caf, mkv, alac) |
+| Resampling | `rubato` 5 (`Fft`) | to 22050 Hz mono for analysis; to the device rate if needed |
+| FFT | `rustfft` 6 | |
+| Playback | `cpal` 0.18 (ALSA) | PipeWire through its ALSA plugin (`pipewire-alsa`), which is the default device |
+| Listen (capture) | `pipewire` 0.10 (libpipewire) | monitor of the default sink |
+| YouTube | `reqwest` 0.12 (`rustls`, webpki roots) + `tokio` | our own minimal Innertube client, see *YouTube* |
+| JSON | `serde`, `serde_json` | |
+| Process | `libc` | `prctl(PR_SET_PDEATHSIG)` |
+
+## Build and test
+
+```sh
+cargo build --release          # target/release/maprisma-chords-engine
+cargo test                     # no audio device, no network
+cargo test -- --ignored        # adds the real YouTube download test (network)
+cargo clippy --all-targets
+```
+
+Build needs the ALSA and PipeWire headers (`alsa-lib`, `libpipewire`) and clang
+(bindgen for the PipeWire bindings). Runtime needs `libasound.so.2` and
+`libpipewire-0.3.so.0`.
+
+`maprisma-chords-engine --version` prints the version and exits.
+
+## Process rules
+
+- Exits on stdin EOF, on `quit`, and when the parent dies (`PR_SET_PDEATHSIG` = `SIGTERM`;
+  checked again right after setting it). A broken stdout pipe also ends the process.
+  On EOF, `quit` and a broken pipe, half-written temporary files are removed first.
+- Job threads (load/analyse) are panic-guarded: a panic answers `internal` and frees the
+  job slot. `cancel` and the job's final commit are atomic: once `cancel` answered
+  `cancelled: true`, the job answers `cancelled` and never replaces the track.
+- A request line may be at most 64 KiB; longer lines are skipped and answered with
+  `{"id":null,"ok":false,"error":{"code":"bad_request",…}}`.
+- The stdin loop never blocks. `load` and `analyse` run on a job thread (one job at a time),
+  playback commands go to the player thread, which owns the audio stream and answers them.
+- Replies may arrive out of order (a `seek` reply can come before an earlier `load` reply).
+  Match them by `id`.
+
+## Protocol
+
+Requests: `{"id":N,"cmd":"…", …params}`. `id` must be a number (a string is also accepted)
+and is echoed back unchanged.
+
+Replies: `{"id":N,"ok":true, …fields}` or
+`{"id":N,"ok":false,"error":{"code":"…","message":"…"}}`.
+
+Events (no id): `{"event":"…", …fields}`.
+
+### Commands
+
+| cmd | params | reply fields (`ok:true`) |
+|---|---|---|
+| `hello` | – | `version` (string), `formats` (`["wav","flac","mp3","ogg","oga","m4a","mp4","aac"]`), `youtube` (`true`) |
+| `load` | `path` (local file) **or** `url` (YouTube link) + `dest_dir` (absolute path, required with `url`) | `duration` (s), `sample_rate` (original Hz), `channels` (1 or 2), `audio_path` (absolute), `title` (only when known), `reused` (YouTube only: `true` when `dest_dir/audio.m4a` already existed and nothing was downloaded) |
+| `analyse` (also `analyze`) | – (current track) | see *Analysis result*; cached per track, a second call answers at once (but `busy` while a load runs) |
+| `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs |
+| `pause` | – | `position` (s) |
+| `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
+| `speed` | `factor` 0.5…1.0 | `factor`. Works without a track (kept for the next one) |
+| `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
+| `cancel` | – | `cancelled`: `true` when a load/analyse was running. The cancelled request then answers with error `cancelled` |
+| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default and max 900), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
+| `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"` |
+| `capture_cancel` | – | `cancelled: true`; nothing is saved |
+| `quit` | – | `{}`, then the process exits |
+
+`load` replaces the current track only when it succeeds; playback of the old track stops.
+For YouTube the audio is saved as `dest_dir/audio.m4a` and reused offline on the next load
+of the same folder (only when it is a regular, non-empty file, never a symlink).
+`load` of a local file never copies the file (the Library does that).
+
+**File safety** (downloads and recordings): `dest_dir` must be a real directory, not a
+symlink (created with mode 0700 when missing). Files are written to a fresh temporary file
+next to the target (`.<name>.<pid>.<ns>.part`, `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and
+renamed over the target, so a symlink at the target is replaced, never followed. Temporary
+files are removed on errors, `cancel`, `quit` and stdin EOF.
+
+### Events
+
+| event | fields | when |
+|---|---|---|
+| `progress` | `stage` (`download` \| `decode` \| `analyse`), `fraction` (0…1) | during `load` / `analyse`: on every 1 % step, and at least every 250 ms while a stage reports |
+| `position` | `t` (s, 3 decimals), `playing` (bool) | every ~30 ms while playing, and after `play`, `pause`, `seek` and at the end |
+| `ended` | – | playback reached the end (no loop); a `position` with `playing:false` comes first |
+| `playback_error` | `error`: `{code:"no_audio_device", message}` | the audio stream failed while playing (device gone); playback stopped |
+| `capture` | `seconds` (recorded so far), `level_rms` (0…1), `silent` (bool, RMS < 0.001 = −60 dBFS) | every 200 ms (≈5/s) while recording |
+| `capture_stopped` | `reason` (`max_seconds` \| `silence` \| `source_ended`), `seconds` | the recording stopped by itself; send `capture_stop` to save and load it (or `capture_cancel`) |
+
+### Analysis result
+
+```json
+{"id":3,"ok":true,
+ "key":{"root":"G","mode":"major","confidence":0.82},
+ "tempo_bpm":120.0,
+ "beats":[0.51,1.01,…],
+ "downbeats":[0.51,2.51,…],
+ "chords":[{"start":0.0,"end":2.01,"label":"G","confidence":0.97},…],
+ "tuning_cents":-1.0}
+```
+
+- `key` is `null` for silence. `root` is spelled the usual way for the key (`F#`, `Bb`,
+  `C#` minor, `Eb` minor …), `mode` is `major` or `minor`, `confidence` 0…1 (Pearson r).
+- `label`: root + `""` (major), `m`, `7`, `m7`, `maj7`, `sus2`, `sus4`, or `N` (no chord).
+  Roots use flats in flat keys (F, Bb, Eb, Ab, Db major; D, G, C, F, Bb, Eb minor), sharps
+  otherwise. Chords cover the whole track from 0 to `duration` without gaps.
+- `confidence` of a chord is the mean posterior of its beats (0…1).
+- `downbeats` is every 4th beat (4/4 assumed); the phase is where chord changes happen most.
+- `tuning_cents` is the estimated offset of the recording from A4 = 440 Hz (−50…+50).
+- All times are seconds with 3 decimals.
+
+### Errors
+
+| code | meaning |
+|---|---|
+| `unsupported_format` | not audio / codec or container not supported / nothing decodable / sample rate outside 8000…384000 Hz |
+| `youtube_unavailable` | video private, deleted, live, no m4a stream, or YouTube cut the download (see below) |
+| `network` | connection, timeout, HTTP error |
+| `too_long` | longer than 15 minutes, or a YouTube download over 60 MB |
+| `no_audio_device` | no output device / stream could not be opened or started; for `capture_start`: PipeWire not running or no capture stream |
+| `cancelled` | the job was cancelled |
+| `bad_request` | invalid JSON, missing/wrong parameter, `http://` or non-YouTube URL, line too long |
+| `unknown_cmd` | unknown `cmd` |
+| `no_track` | `analyse`, `play`, `pause`, `seek`, `loop` before a successful `load` |
+| `busy` | `load`/`analyse` while another load/analyse is running (send `cancel` first); `capture_start` while recording; `play` while recording |
+| `not_capturing` | `capture_stop` / `capture_cancel` without a running capture |
+| `nothing_captured` | `capture_stop` but the desktop played no sound (all silent) |
+| `io` | file not found / not readable / cannot write `dest_dir` |
+| `internal` | unexpected internal failure |
+
+## YouTube
+
+Accepted links (HTTPS only): `youtube.com/watch?v=ID`, `m.` and `music.youtube.com/watch?v=ID`,
+`youtube.com/shorts/ID`, `/embed/ID`, `/live/ID`, `youtu.be/ID`, `youtube-nocookie.com/embed/ID`.
+
+The engine sends its own Innertube `player` request (`https://www.youtube.com/youtubei/v1/player`)
+with a client that needs neither YouTube's player JavaScript nor a PO token, the same clients
+yt-dlp uses without a JS runtime (state 2026-11-27):
+
+1. `IOS_PRODUCER` (no visitor data needed),
+2. `VISIONOS` (with a visitor-data id from `https://music.youtube.com/`).
+
+If a client is refused (not playable, no stream, 403), the next one is tried. The engine takes
+the best audio-only `audio/mp4` (AAC) stream with a direct URL, without DRM, on the default
+audio track, and downloads it in 1 MiB HTTP ranges. Limits: HTTPS only; hosts only
+`youtube.com`, `*.youtube.com`, `*.googlevideo.com` (redirects elsewhere are refused);
+connect timeout 15 s, 60 s per range, 30 s per API call; API answers at most 8 MB; audio at
+most 60 MB (`too_long`); videos over 15 minutes refused before downloading (`too_long`);
+live streams refused. A server that sends the whole file (HTTP 200) in the middle of a ranged
+download, a short or empty download, all end with `network` (nothing is saved).
+
+When YouTube closes these clients, the old wall comes back: other clients get only about the
+first minute without a GVS PO token (HTTP 403 after ~1 MiB). The engine then answers
+`youtube_unavailable` with each client's reason. Making PO tokens (BotGuard in a linked JS
+engine) is not implemented; see the report of 2026-11-27.
+
+## Listen (desktop capture)
+
+`capture_start` opens a PipeWire capture stream with `stream.capture.sink = true` (the monitor
+of the default sink, so whatever the desktop plays, e.g. a browser), F32LE, 48000 Hz, stereo.
+The node is called `maprisma-chords-listen`. Our own playback is paused first and `play` is
+refused while recording, so the engine never records itself. Blocks go from the PipeWire
+thread to a session thread through a bounded queue (a block is dropped rather than blocking
+PipeWire); the stdin loop never waits.
+
+Recording stops by itself after `max_seconds` or, with `stop_on_silence`, after 10 s of
+silence that follows sound (silence before the first sound never stops it). `capture_stop`
+trims leading silence (keeping 0.5 s) and trailing silence (keeping 1 s), writes 16-bit WAV
+`dest_dir/audio.wav` (see *File safety*), and loads it as the current track. Without PipeWire
+`capture_start` answers `no_audio_device` (there is no ALSA/Pulse fallback).
+
+## Chord detection (own code, `src/analysis/`)
+
+0. Decoded samples are sanitised (NaN/Inf → 0, clamped to −1…1); sample rates outside
+   8000…384000 Hz are rejected. Every chord list covers 0 … duration (a tiny or silent
+   track gives one `N`).
+1. Mono 22050 Hz, Hann window 4096, hop 2048 → magnitude spectrum (rustfft).
+2. Spectral peaks (local maxima above −60 dB, frequency refined by parabolic interpolation of
+   the log magnitude) → **tuning estimate** (weighted circular mean of the peaks' deviation
+   from the 440 Hz grid, ±50 cents) → **semitone spectrum** MIDI 33 (A1) … 96 (C7).
+   **Harmonic weighting:** each bin loses the part that the 3rd, 5th and 7th harmonic of a
+   lower bin explains (+19, +28, +34 semitones; 0.3 / 0.35 / 0.25). Then log compression
+   `ln(1 + 100·v / max)` and **spectral whitening** (local mean over ±6 semitones removed).
+   Treble chroma from MIDI ≥ 45, bass chroma from MIDI ≤ 57 (lower notes weigh more).
+3. **Onset envelope:** STFT 1024 / hop 256 (86 frames/s), log-magnitude spectral flux up to
+   8 kHz, local mean (0.5 s) removed, half-wave rectified, unit variance. **Tempo:**
+   autocorrelation with metrical support (`r(l) + ½·r(2l) + ½·r(l/2)`, best neighbouring lag
+   for 2l and l/2) times a log-Gaussian
+   prior (120 BPM, σ = 0.7 octave), parabolic refinement. **Beats:** Ellis (2007) dynamic
+   programming (tightness 400); leading/trailing beats in silence are dropped; the reported
+   tempo is the least-squares slope of the beat times. Click tracks 60–140 BPM come out within
+   ±2 BPM, eighth-note tracks up to 150 BPM too; faster ones may come out at half tempo.
+4. **Beat-synchronous chroma:** median per beat (segments 0 → first beat → … → end; a 0.5 s
+   grid when there are no beats).
+5. **Templates:** 12 roots × major, minor, 7, m7, maj7, sus2, sus4 (84) + `N`. Score = cosine
+   similarity (treble) + 0.2 × bass chroma at the root − a small prior for the richer chords
+   (7/m7 0.03, maj7/sus 0.05). `N` scores 0.55, or 1.5 on silent beats. **Viterbi HMM**:
+   emissions 15 × score (weighted by beat length), switching costs 2.5 (self-transition bias),
+   equal neighbours merged, spans shorter than half a beat join a neighbour.
+6. **Key:** Krumhansl–Schmuckler (Krumhansl–Kessler profiles, Pearson correlation) on the
+   duration-weighted beat chroma (treble + ½ bass).
+
+## Playback (`src/player.rs`, `src/wsola.rs`)
+
+The player thread opens the default ALSA output on the first `play` of a track, at the
+track's own rate when the device offers it (PipeWire does), otherwise at the device's
+default rate after resampling the track once with rubato. Formats f32, i16 or i32; mono
+tracks go to both channels, extra device channels get silence.
+Speed below 1.0 uses our own **WSOLA**: ~46 ms Hann frames (2048 at 44.1 kHz), 50 % overlap,
+±¼-frame search for the best waveform match (coarse step 4, then fine), so the pitch stays
+the same. Position reports follow the source position. The A–B loop is checked every 256
+output frames.
+
+## Layout
+
+```
+src/main.rs           stdin loop, PDEATHSIG, exit rules
+src/protocol.rs       request parsing, replies, events, error codes, bounded line reader
+src/engine.rs         command dispatch, job threads (load/analyse), cancel
+src/decode.rs         symphonia decoding, rubato resampling
+src/youtube.rs        URL parsing, Innertube player request, ranged download
+src/capture.rs        Listen: recorder state machine, PipeWire backend, WAV output, session
+src/fsutil.rs         safe file writing (no symlinks, O_EXCL temp + rename, cleanup on exit)
+src/player.rs         cpal output, play/pause/seek/speed/loop, position events
+src/wsola.rs          WSOLA time stretch
+src/analysis/         spectrum.rs (STFT, peaks, tuning, chroma), beats.rs, chords.rs (templates,
+                      Viterbi, key), mod.rs (pipeline), synth.rs (test signals)
+```

@@ -1,0 +1,665 @@
+//! YouTube audio download, pure Rust: our own minimal Innertube "player"
+//! request (reqwest + rustls) with clients that need neither YouTube's player
+//! JavaScript nor a PO token, then a bounded, HTTPS-only, ranged download of
+//! the audio-only m4a/AAC stream into `dest_dir/audio.m4a`.
+//!
+//! Clients (state 2026-11-27, same as yt-dlp's JS-less defaults):
+//! 1. `IOS_PRODUCER` (no visitor data needed),
+//! 2. `VISIONOS` (needs a visitor-data id from the YouTube Music home page).
+//!
+//! Network goes only to youtube.com / music.youtube.com / *.googlevideo.com
+//! over HTTPS (redirects to other hosts are refused).
+
+use crate::decode::MAX_SECONDS;
+use crate::fsutil;
+use crate::protocol::{EResult, EngineError, ErrorCode, err};
+use reqwest::Url;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+pub const MAX_BYTES: u64 = 60 * 1024 * 1024;
+/// Range size per request (players fetch ~1 MB pieces too).
+const CHUNK: u64 = 1024 * 1024;
+const API_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Largest API / home page answer we read.
+const MAX_API_BYTES: usize = 8 * 1024 * 1024;
+pub const AUDIO_FILE: &str = "audio.m4a";
+
+/// Extract the 11-character video id from a YouTube watch / shorts /
+/// youtu.be / embed / live URL. Only `https://` is accepted.
+pub fn video_id(url: &str) -> EResult<String> {
+    let u = Url::parse(url.trim())
+        .map_err(|_| EngineError::new(ErrorCode::BadRequest, "not a valid URL"))?;
+    if u.scheme() != "https" {
+        return err(ErrorCode::BadRequest, "only https:// YouTube links are accepted");
+    }
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let segs: Vec<&str> = u.path_segments().map(|s| s.filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    let id = match host {
+        "youtu.be" => segs.first().map(|s| s.to_string()),
+        "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => {
+            match segs.first().copied() {
+                Some("watch") => u.query_pairs().find(|(k, _)| k == "v").map(|(_, v)| v.into_owned()),
+                Some("shorts") | Some("embed") | Some("live") | Some("v") => segs.get(1).map(|s| s.to_string()),
+                _ => None,
+            }
+        }
+        _ => return err(ErrorCode::BadRequest, "not a YouTube link"),
+    };
+    match id {
+        Some(id)
+            if id.len() == 11
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+        {
+            Ok(id)
+        }
+        _ => err(ErrorCode::BadRequest, "no video id in the YouTube link"),
+    }
+}
+
+/// Hosts the engine may talk to.
+pub fn allowed_url(u: &Url) -> bool {
+    if u.scheme() != "https" {
+        return false;
+    }
+    let h = u.host_str().unwrap_or("").to_ascii_lowercase();
+    h == "youtube.com" || h.ends_with(".youtube.com") || h.ends_with(".googlevideo.com")
+}
+
+struct Client {
+    name: &'static str,
+    number: &'static str,
+    version: &'static str,
+    user_agent: &'static str,
+    device_make: &'static str,
+    device_model: &'static str,
+    os_name: &'static str,
+    os_version: &'static str,
+    needs_visitor: bool,
+}
+
+const CLIENTS: [Client; 2] = [
+    Client {
+        name: "IOS_PRODUCER",
+        number: "92",
+        version: "0.147.945",
+        user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        device_make: "Apple",
+        device_model: "iPhone16,2",
+        os_name: "iPhone",
+        os_version: "18.3.2.22D82",
+        needs_visitor: false,
+    },
+    Client {
+        name: "VISIONOS",
+        number: "101",
+        version: "1.02",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        device_make: "Apple",
+        device_model: "RealityDevice17,1",
+        os_name: "visionOS",
+        os_version: "26.5.23O471",
+        needs_visitor: true,
+    },
+];
+
+/// One adaptive format from the player response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fmt {
+    pub itag: u64,
+    pub url: Option<String>,
+    pub mime: String,
+    pub bitrate: u64,
+    pub size: u64,
+    pub default_track: bool,
+    pub drm: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerInfo {
+    pub title: Option<String>,
+    pub length: f64,
+    pub live: bool,
+    pub formats: Vec<Fmt>,
+}
+
+fn unavailable(m: impl Into<String>) -> EngineError {
+    EngineError::new(ErrorCode::YoutubeUnavailable, m)
+}
+
+/// Parse an Innertube player response.
+pub fn parse_player(v: &Value) -> EResult<PlayerInfo> {
+    let ps = &v["playabilityStatus"];
+    let status = ps["status"].as_str().unwrap_or("");
+    if status != "OK" {
+        let reason = ps["reason"].as_str().unwrap_or("no reason given");
+        return Err(unavailable(format!("YouTube says {status}: {reason}")));
+    }
+    let vd = &v["videoDetails"];
+    let length = vd["lengthSeconds"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let live = vd["isLive"].as_bool().unwrap_or(false);
+    let formats = v["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|f| Fmt {
+                    itag: f["itag"].as_u64().unwrap_or(0),
+                    url: f["url"].as_str().map(str::to_string),
+                    mime: f["mimeType"].as_str().unwrap_or("").to_string(),
+                    bitrate: f["bitrate"].as_u64().unwrap_or(0),
+                    size: f["contentLength"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
+                    default_track: f["audioTrack"]["audioIsDefault"].as_bool().unwrap_or(true),
+                    drm: !f["drmFamilies"].is_null(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(PlayerInfo { title: vd["title"].as_str().map(str::to_string), length, live, formats })
+}
+
+/// Best audio-only AAC/MP4 stream with a direct URL, no DRM, default track.
+pub fn select_stream(formats: &[Fmt]) -> EResult<Fmt> {
+    let usable: Vec<&Fmt> = formats
+        .iter()
+        .filter(|f| f.mime.starts_with("audio/mp4") && f.url.is_some() && !f.drm && f.default_track)
+        .collect();
+    if usable.is_empty() {
+        return Err(unavailable("no m4a/AAC audio stream offered"));
+    }
+    usable
+        .iter()
+        .filter(|f| f.size <= MAX_BYTES)
+        .max_by_key(|f| f.bitrate)
+        .map(|f| (*f).clone())
+        .ok_or_else(|| EngineError::new(ErrorCode::TooLong, "audio is larger than 60 MB"))
+}
+
+pub struct Downloaded {
+    pub path: PathBuf,
+    pub title: Option<String>,
+    /// True when an existing `audio.m4a` was reused (no network).
+    pub reused: bool,
+}
+
+fn net_err(e: impl std::fmt::Display) -> EngineError {
+    EngineError::new(ErrorCode::Network, format!("network error: {e}"))
+}
+
+/// Resolve when `cancel` becomes true.
+async fn cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Download the audio of a YouTube video to `dest_dir/audio.m4a`
+/// (reused when a regular file is present). Blocking; runs its own small
+/// tokio runtime.
+pub fn download(
+    url: &str,
+    dest_dir: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Downloaded> {
+    let id = video_id(url)?;
+    fsutil::ensure_real_dir(dest_dir)?;
+    let path = dest_dir.join(AUDIO_FILE);
+    if fsutil::is_regular_nonempty(&path) {
+        progress(1.0);
+        return Ok(Downloaded { path, title: None, reused: true });
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| EngineError::new(ErrorCode::Internal, format!("runtime: {e}")))?;
+    let mut temp: Option<PathBuf> = None;
+    let r = rt.block_on(async {
+        tokio::select! {
+            r = fetch(&id, &path, cancel, progress, &mut temp) => r,
+            _ = cancelled(cancel) => err(ErrorCode::Cancelled, "cancelled"),
+        }
+    });
+    if r.is_err()
+        && let Some(t) = temp
+    {
+        fsutil::discard(&t);
+    }
+    r
+}
+
+fn http_client(user_agent: &str) -> EResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(user_agent)
+        .https_only(true)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(CHUNK_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(|a| {
+            if a.previous().len() >= 5 {
+                a.error("too many redirects")
+            } else if allowed_url(a.url()) {
+                a.follow()
+            } else {
+                a.stop()
+            }
+        }))
+        .build()
+        .map_err(net_err)
+}
+
+/// Read a response body, at most `cap` bytes.
+async fn read_capped(mut resp: reqwest::Response, cap: usize) -> EResult<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(c) = resp.chunk().await.map_err(net_err)? {
+        if out.len() + c.len() > cap {
+            return err(ErrorCode::Network, "answer too large");
+        }
+        out.extend_from_slice(&c);
+    }
+    Ok(out)
+}
+
+/// Visitor-data id from the YouTube Music home page.
+async fn visitor_data(http: &reqwest::Client) -> EResult<String> {
+    let resp = http
+        .get("https://music.youtube.com/")
+        .header(reqwest::header::COOKIE, "SOCS=CAISAiAD")
+        .timeout(API_TIMEOUT)
+        .send()
+        .await
+        .map_err(net_err)?;
+    for c in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+        if let Some(v) = c.to_str().ok().and_then(|c| c.strip_prefix("__Secure-YEC="))
+            && let Some(v) = v.split(';').next().filter(|v| valid_visitor(v))
+        {
+            return Ok(v.to_string());
+        }
+    }
+    let html = read_capped(resp, MAX_API_BYTES).await?;
+    find_visitor_data(&String::from_utf8_lossy(&html)).ok_or_else(|| unavailable("no visitor data on the YouTube page"))
+}
+
+fn valid_visitor(v: &str) -> bool {
+    !v.is_empty() && v.len() < 200 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-%=".contains(&b))
+}
+
+pub fn find_visitor_data(html: &str) -> Option<String> {
+    let key = "\"visitorData\":\"";
+    let i = html.find(key)? + key.len();
+    let end = html[i..].find('"')? + i;
+    let v = &html[i..end];
+    valid_visitor(v).then(|| v.to_string())
+}
+
+async fn player_request(http: &reqwest::Client, c: &Client, id: &str, visitor: Option<&str>) -> EResult<PlayerInfo> {
+    let mut client = json!({
+        "clientName": c.name, "clientVersion": c.version, "userAgent": c.user_agent,
+        "deviceMake": c.device_make, "deviceModel": c.device_model,
+        "osName": c.os_name, "osVersion": c.os_version, "hl": "en", "gl": "US",
+    });
+    if let Some(v) = visitor {
+        client["visitorData"] = json!(v);
+    }
+    let body = json!({"context": {"client": client}, "videoId": id, "contentCheckOk": true, "racyCheckOk": true});
+    let mut req = http
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header("X-YouTube-Client-Name", c.number)
+        .header("X-YouTube-Client-Version", c.version)
+        .timeout(API_TIMEOUT)
+        .body(body.to_string());
+    if let Some(v) = visitor {
+        req = req.header("X-Goog-Visitor-Id", v);
+    }
+    let resp = req.send().await.map_err(net_err)?;
+    if !resp.status().is_success() {
+        return err(ErrorCode::Network, format!("YouTube API: HTTP {}", resp.status()));
+    }
+    let bytes = read_capped(resp, MAX_API_BYTES).await?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| net_err("YouTube API answer is not JSON"))?;
+    parse_player(&v)
+}
+
+async fn fetch(
+    id: &str,
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+    temp: &mut Option<PathBuf>,
+) -> EResult<Downloaded> {
+    progress(0.0);
+    let mut problems: Vec<String> = Vec::new();
+    for c in CLIENTS.iter() {
+        let http = http_client(c.user_agent)?;
+        let visitor = if c.needs_visitor {
+            match visitor_data(&http).await {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    problems.push(format!("{}: {}", c.name, e.message));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let info = match player_request(&http, c, id, visitor.as_deref()).await {
+            Ok(i) => i,
+            Err(e) if e.code == ErrorCode::YoutubeUnavailable => {
+                problems.push(format!("{}: {}", c.name, e.message));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if info.live {
+            return err(ErrorCode::YoutubeUnavailable, "live streams are not supported");
+        }
+        if info.length > MAX_SECONDS {
+            return err(ErrorCode::TooLong, "video is longer than 15 minutes");
+        }
+        let stream = match select_stream(&info.formats) {
+            Ok(s) => s,
+            Err(e) if e.code == ErrorCode::YoutubeUnavailable => {
+                problems.push(format!("{}: {}", c.name, e.message));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let url = Url::parse(stream.url.as_deref().unwrap_or("")).map_err(|_| net_err("bad stream URL"))?;
+        if !allowed_url(&url) {
+            return err(ErrorCode::Network, "stream URL is not an https googlevideo.com address");
+        }
+        let (mut file, tmp) = fsutil::create_temp(path)?;
+        *temp = Some(tmp.clone());
+        let mut write = |b: &[u8]| {
+            file.write_all(b).map_err(|e| EngineError::new(ErrorCode::Io, format!("write error: {e}")))
+        };
+        let get = async |start: u64, end: u64| -> EResult<(u16, Vec<u8>)> {
+            let resp = http
+                .get(url.clone())
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .send()
+                .await
+                .map_err(net_err)?;
+            let st = resp.status().as_u16();
+            if st == 200 || st == 206 {
+                Ok((st, read_capped(resp, (CHUNK * 2) as usize).await?))
+            } else {
+                Ok((st, Vec::new()))
+            }
+        };
+        let r = fetch_ranges(stream.size, get, &mut write, cancel, progress).await;
+        match r {
+            Ok(_) => {
+                file.sync_all().ok();
+                drop(file);
+                fsutil::commit(&tmp, path)?;
+                *temp = None;
+                progress(1.0);
+                return Ok(Downloaded { path: path.to_path_buf(), title: info.title, reused: false });
+            }
+            Err(e) if e.code == ErrorCode::YoutubeUnavailable => {
+                drop(file);
+                fsutil::discard(&tmp);
+                *temp = None;
+                problems.push(format!("{}: {}", c.name, e.message));
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    err(ErrorCode::YoutubeUnavailable, format!("no YouTube client could get the audio ({})", problems.join("; ")))
+}
+
+/// Ranged download loop. `get(start, end)` returns (HTTP status, body);
+/// `total` 0 = unknown size.
+pub async fn fetch_ranges(
+    total: u64,
+    mut get: impl AsyncFnMut(u64, u64) -> EResult<(u16, Vec<u8>)>,
+    write: &mut dyn FnMut(&[u8]) -> EResult<()>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<u64> {
+    if total > MAX_BYTES {
+        return err(ErrorCode::TooLong, "audio is larger than 60 MB");
+    }
+    let mut done: u64 = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return err(ErrorCode::Cancelled, "cancelled");
+        }
+        let start = done;
+        let end = if total > 0 { (start + CHUNK).min(total) - 1 } else { start + CHUNK - 1 };
+        let (status, body) = get(start, end).await?;
+        let whole = match status {
+            206 => false,
+            200 if done == 0 => true,
+            200 => return err(ErrorCode::Network, "the server ignored the byte range mid-download"),
+            416 if done > 0 && total == 0 => break,
+            403 => {
+                let msg = if done > 0 {
+                    format!("YouTube stopped the download after {done} of {total} bytes")
+                } else {
+                    "YouTube refused the audio stream (HTTP 403)".to_string()
+                };
+                return err(ErrorCode::YoutubeUnavailable, msg);
+            }
+            s => return err(ErrorCode::Network, format!("download failed: HTTP {s}")),
+        };
+        if done + body.len() as u64 > MAX_BYTES {
+            return err(ErrorCode::TooLong, "audio is larger than 60 MB");
+        }
+        write(&body)?;
+        done += body.len() as u64;
+        if total > 0 {
+            progress((done as f64 / total as f64).min(1.0));
+        }
+        if whole || body.is_empty() || (total > 0 && done >= total) || (body.len() as u64) < end - start + 1 {
+            break;
+        }
+    }
+    if done == 0 {
+        return err(ErrorCode::Network, "the download was empty");
+    }
+    if total > 0 && done < total {
+        return err(ErrorCode::Network, format!("download incomplete ({done} of {total} bytes)"));
+    }
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_youtube_urls() {
+        let id = "dQw4w9WgXcQ";
+        for u in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=10",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD",
+            "https://youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ",
+            "  https://www.youtube.com/watch?v=dQw4w9WgXcQ  ",
+        ] {
+            assert_eq!(video_id(u).unwrap(), id, "{u}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_https_and_foreign_urls() {
+        for u in [
+            "http://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=short",
+            "https://www.youtube.com/watch?v=dQw4w9WgXc!",
+            "https://www.youtube.com/channel/abc",
+            "ftp://youtu.be/dQw4w9WgXcQ",
+            "not a url",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(video_id(u).unwrap_err().code, ErrorCode::BadRequest, "{u}");
+        }
+    }
+
+    #[test]
+    fn only_youtube_hosts_over_https() {
+        for (u, ok) in [
+            ("https://rr3---sn-abc.googlevideo.com/videoplayback?x=1", true),
+            ("https://www.youtube.com/youtubei/v1/player", true),
+            ("https://music.youtube.com/", true),
+            ("http://rr3---sn-abc.googlevideo.com/videoplayback", false),
+            ("https://googlevideo.com.evil.net/x", false),
+            ("https://evil.net/?h=youtube.com", false),
+        ] {
+            assert_eq!(allowed_url(&Url::parse(u).unwrap()), ok, "{u}");
+        }
+    }
+
+    fn fmt(itag: u64, mime: &str, bitrate: u64, size: u64) -> Value {
+        json!({"itag": itag, "url": format!("https://x.googlevideo.com/{itag}"), "mimeType": mime,
+               "bitrate": bitrate, "contentLength": size.to_string()})
+    }
+
+    #[test]
+    fn player_response_and_stream_choice() {
+        let v = json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"title": "Song", "lengthSeconds": "200"},
+            "streamingData": {"adaptiveFormats": [
+                fmt(140, "audio/mp4; codecs=\"mp4a.40.2\"", 130000, 3_000_000),
+                fmt(139, "audio/mp4; codecs=\"mp4a.40.5\"", 48000, 1_000_000),
+                fmt(251, "audio/webm; codecs=\"opus\"", 160000, 3_500_000),
+                {"itag": 141, "signatureCipher": "s=..", "mimeType": "audio/mp4", "bitrate": 256000, "contentLength": "6000000"},
+            ]}
+        });
+        let p = parse_player(&v).unwrap();
+        assert_eq!(p.title.as_deref(), Some("Song"));
+        assert_eq!(p.length, 200.0);
+        assert!(!p.live);
+        assert_eq!(select_stream(&p.formats).unwrap().itag, 140);
+        let bad = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}});
+        let e = parse_player(&bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::YoutubeUnavailable);
+        assert!(e.message.contains("Sign in"));
+    }
+
+    #[test]
+    fn oversized_streams_are_too_long_not_unavailable() {
+        let v = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"lengthSeconds": "800"},
+            "streamingData": {"adaptiveFormats": [fmt(140, "audio/mp4", 130000, MAX_BYTES + 1)]}});
+        let p = parse_player(&v).unwrap();
+        assert_eq!(select_stream(&p.formats).unwrap_err().code, ErrorCode::TooLong);
+        let none = parse_player(&json!({"playabilityStatus": {"status": "OK"}})).unwrap();
+        assert_eq!(select_stream(&none.formats).unwrap_err().code, ErrorCode::YoutubeUnavailable);
+    }
+
+    #[test]
+    fn visitor_data_from_html() {
+        let html = r#"<script>ytcfg.set({"visitorData":"CgtabcDEF_-%3D%3D","x":1})</script>"#;
+        assert_eq!(find_visitor_data(html).as_deref(), Some("CgtabcDEF_-%3D%3D"));
+        assert_eq!(find_visitor_data(r#""visitorData":"bad<script>""#), None);
+    }
+
+    /// Run `fetch_ranges` against scripted (status, body) answers.
+    fn run_ranges(total: u64, answers: Vec<(u16, Vec<u8>)>) -> (EResult<u64>, Vec<u8>, Vec<(u64, u64)>) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut answers = answers.into_iter();
+        let mut asked = Vec::new();
+        let mut got = Vec::new();
+        let r = rt.block_on(async {
+            let get = async |s: u64, e: u64| {
+                asked.push((s, e));
+                Ok(answers.next().unwrap_or((500, Vec::new())))
+            };
+            let mut write = |b: &[u8]| {
+                got.extend_from_slice(b);
+                Ok(())
+            };
+            fetch_ranges(total, get, &mut write, &AtomicBool::new(false), &mut |_| {}).await
+        });
+        (r, got, asked)
+    }
+
+    #[test]
+    fn ranged_download_in_pieces() {
+        let total = CHUNK * 2 + 10;
+        let (r, got, asked) = run_ranges(
+            total,
+            vec![(206, vec![1; CHUNK as usize]), (206, vec![2; CHUNK as usize]), (206, vec![3; 10])],
+        );
+        assert_eq!(r.unwrap(), total);
+        assert_eq!(got.len() as u64, total);
+        assert_eq!(asked, vec![(0, CHUNK - 1), (CHUNK, 2 * CHUNK - 1), (2 * CHUNK, total - 1)]);
+    }
+
+    #[test]
+    fn download_edge_cases() {
+        // 403 after the first piece: the "first minute only" wall.
+        let (r, _, _) = run_ranges(CHUNK * 3, vec![(206, vec![0; CHUNK as usize]), (403, vec![])]);
+        assert_eq!(r.unwrap_err().code, ErrorCode::YoutubeUnavailable);
+        // 200 (whole file) in the middle would corrupt the file.
+        let (r, _, _) = run_ranges(CHUNK * 3, vec![(206, vec![0; CHUNK as usize]), (200, vec![0; 100])]);
+        assert_eq!(r.unwrap_err().code, ErrorCode::Network);
+        // An empty answer never becomes an empty audio file.
+        let (r, _, _) = run_ranges(0, vec![(206, vec![])]);
+        assert_eq!(r.unwrap_err().code, ErrorCode::Network);
+        // Over 60 MB.
+        let (r, _, _) = run_ranges(MAX_BYTES + 1, vec![]);
+        assert_eq!(r.unwrap_err().code, ErrorCode::TooLong);
+        // Whole file at once (no range support) is fine.
+        let (r, got, _) = run_ranges(500, vec![(200, vec![9; 500])]);
+        assert_eq!((r.unwrap(), got.len()), (500, 500));
+        // Short read before the declared size.
+        let (r, _, _) = run_ranges(CHUNK * 2, vec![(206, vec![0; 100])]);
+        assert_eq!(r.unwrap_err().code, ErrorCode::Network);
+    }
+
+    #[test]
+    fn existing_audio_is_reused_offline_but_symlinks_are_not() {
+        let dir = crate::decode::tests::temp_dir("yt-reuse");
+        std::fs::write(dir.join(AUDIO_FILE), b"x").unwrap();
+        let d = download("https://youtu.be/dQw4w9WgXcQ", &dir, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert!(d.reused);
+        assert_eq!(d.path, dir.join(AUDIO_FILE));
+        // A symlink named audio.m4a is never reused (cancelled before any network).
+        std::fs::remove_file(dir.join(AUDIO_FILE)).unwrap();
+        std::fs::write(dir.join("outside.wav"), b"x").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.wav"), dir.join(AUDIO_FILE)).unwrap();
+        let r = download("https://youtu.be/dQw4w9WgXcQ", &dir, &AtomicBool::new(true), &mut |_| {});
+        assert_eq!(r.err().map(|e| e.code), Some(ErrorCode::Cancelled));
+        // A symlinked dest_dir is refused.
+        let link = dir.join("lib-link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let r = download("https://youtu.be/dQw4w9WgXcQ", &link, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(r.err().map(|e| e.code), Some(ErrorCode::Io));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Real network, full-length song (~2.5 min): `cargo test -- --ignored youtube_real`.
+    #[test]
+    #[ignore]
+    fn youtube_real_download_full_song() {
+        let dir = crate::decode::tests::temp_dir("yt-real");
+        let d = download(
+            "https://www.youtube.com/watch?v=rm9coqlk8fY",
+            &dir,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!d.reused);
+        assert!(d.title.unwrap_or_default().contains("Heaven"));
+        let dec = crate::decode::decode_file(&d.path, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!((dec.duration() - 151.0).abs() < 3.0, "duration {}", dec.duration());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

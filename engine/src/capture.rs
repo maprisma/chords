@@ -1,0 +1,694 @@
+//! "Listen": record what the desktop plays (the monitor of the default
+//! PipeWire sink) through the linked libpipewire, then save it as FLAC.
+//!
+//! Split in three parts so the logic is testable without PipeWire:
+//! - [`Recorder`]: pure state machine fed with interleaved f32 blocks
+//!   (levels, silence detection, auto-stop, trimming);
+//! - [`Backend`]: where blocks come from ([`PipeWireBackend`] for real,
+//!   a synthetic backend in tests);
+//! - [`run_session`]: the session thread that joins both and talks protocol.
+
+use crate::protocol::{EResult, EngineError, ErrorCode, err};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::time::Duration;
+
+pub const MAX_CAPTURE_SECONDS: f64 = 900.0;
+/// Level window: 200 ms → ~5 `capture` events per second.
+pub const LEVEL_WINDOW_S: f64 = 0.2;
+/// RMS below this (−60 dBFS) counts as silence.
+pub const SILENCE_RMS: f32 = 0.001;
+pub const SILENCE_STOP_S: f64 = 10.0;
+/// Kept before the first and after the last sound when trimming.
+const LEAD_S: f64 = 0.5;
+const TAIL_S: f64 = 1.0;
+pub const AUDIO_FILE: &str = "audio.wav";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    MaxSeconds,
+    Silence,
+    SourceEnded,
+}
+
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopReason::MaxSeconds => "max_seconds",
+            StopReason::Silence => "silence",
+            StopReason::SourceEnded => "source_ended",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RecEvent {
+    Level { seconds: f64, rms: f32, silent: bool },
+    Stop(StopReason),
+}
+
+/// Recording state machine.
+pub struct Recorder {
+    pub rate: u32,
+    pub channels: usize,
+    samples: Vec<f32>,
+    max_frames: usize,
+    stop_on_silence: bool,
+    window: usize,
+    win_sumsq: f64,
+    win_n: usize,
+    heard: bool,
+    silent_run: usize,
+    first_sound: Option<usize>,
+    last_sound_end: usize,
+    stopped: Option<StopReason>,
+}
+
+impl Recorder {
+    pub fn new(rate: u32, channels: usize, max_seconds: f64, stop_on_silence: bool) -> Self {
+        let max_frames = (max_seconds.clamp(0.0, MAX_CAPTURE_SECONDS) * rate as f64) as usize;
+        Recorder {
+            rate,
+            channels: channels.max(1),
+            samples: Vec::new(),
+            max_frames,
+            stop_on_silence,
+            window: ((rate as f64 * LEVEL_WINDOW_S) as usize).max(1),
+            win_sumsq: 0.0,
+            win_n: 0,
+            heard: false,
+            silent_run: 0,
+            first_sound: None,
+            last_sound_end: 0,
+            stopped: None,
+        }
+    }
+
+    pub fn frames(&self) -> usize {
+        self.samples.len() / self.channels
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.frames() as f64 / self.rate as f64
+    }
+
+    pub fn stop(&mut self, reason: StopReason) {
+        if self.stopped.is_none() {
+            self.stopped = Some(reason);
+        }
+    }
+
+    /// Feed interleaved samples; returns level and stop events.
+    pub fn push(&mut self, block: &[f32]) -> Vec<RecEvent> {
+        let mut ev = Vec::new();
+        if self.stopped.is_some() {
+            return ev;
+        }
+        let ch = self.channels;
+        for frame in block.chunks_exact(ch) {
+            if self.frames() >= self.max_frames {
+                self.stopped = Some(StopReason::MaxSeconds);
+                ev.push(RecEvent::Stop(StopReason::MaxSeconds));
+                return ev;
+            }
+            let start = self.samples.len();
+            self.samples.extend_from_slice(frame);
+            crate::decode::sanitize(&mut self.samples[start..]);
+            for s in &self.samples[start..] {
+                self.win_sumsq += (*s as f64) * (*s as f64);
+            }
+            self.win_n += 1;
+            if self.win_n >= self.window {
+                let rms = (self.win_sumsq / (self.win_n * ch) as f64).sqrt() as f32;
+                let silent = rms < SILENCE_RMS;
+                let end = self.frames();
+                if silent {
+                    self.silent_run += self.win_n;
+                } else {
+                    self.silent_run = 0;
+                    self.heard = true;
+                    if self.first_sound.is_none() {
+                        self.first_sound = Some(end - self.win_n);
+                    }
+                    self.last_sound_end = end;
+                }
+                self.win_sumsq = 0.0;
+                self.win_n = 0;
+                ev.push(RecEvent::Level { seconds: self.seconds(), rms, silent });
+                if self.stop_on_silence
+                    && self.heard
+                    && self.silent_run as f64 >= SILENCE_STOP_S * self.rate as f64
+                {
+                    self.stopped = Some(StopReason::Silence);
+                    ev.push(RecEvent::Stop(StopReason::Silence));
+                    return ev;
+                }
+            }
+        }
+        ev
+    }
+
+    /// The recording without leading/trailing silence (0.5 s / 1 s kept).
+    pub fn finish(self) -> EResult<Vec<f32>> {
+        let Some(first) = self.first_sound else {
+            return err(ErrorCode::NothingCaptured, "nothing was heard: the desktop played no sound");
+        };
+        let lead = (LEAD_S * self.rate as f64) as usize;
+        let tail = (TAIL_S * self.rate as f64) as usize;
+        let start = first.saturating_sub(lead);
+        let end = (self.last_sound_end + tail).min(self.frames());
+        let ch = self.channels;
+        let mut s = self.samples;
+        s.truncate(end * ch);
+        s.drain(..start * ch);
+        Ok(s)
+    }
+}
+
+/// Format the backend delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    pub rate: u32,
+    pub channels: usize,
+}
+
+/// A source of interleaved f32 blocks.
+pub trait Backend: Send {
+    /// Start delivering blocks into `tx`; returns the format. Blocks stop
+    /// (and `tx` is dropped) after [`Backend::stop`] or when the source ends.
+    fn start(&mut self, tx: SyncSender<Vec<f32>>) -> EResult<Format>;
+    fn stop(&mut self);
+}
+
+// ---------------------------------------------------------------- PipeWire
+
+/// Capture of the default sink's monitor (`stream.capture.sink = true`).
+pub struct PipeWireBackend {
+    quit: Option<pipewire::channel::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeWireBackend {
+    pub fn new() -> Self {
+        PipeWireBackend { quit: None, thread: None }
+    }
+}
+
+const PW_RATE: u32 = 48000;
+const PW_CHANNELS: u32 = 2;
+
+fn pw_thread(
+    tx: SyncSender<Vec<f32>>,
+    ready: std::sync::mpsc::Sender<EResult<Format>>,
+    quit_rx: pipewire::channel::Receiver<()>,
+) {
+    use pipewire as pw;
+    use pw::{properties::properties, spa};
+    use spa::param::format::{MediaSubtype, MediaType};
+    use spa::param::format_utils;
+    use spa::pod::Pod;
+
+    let fail = |m: String| EngineError::new(ErrorCode::NoAudioDevice, m);
+    pw::init();
+    let mainloop = match pw::main_loop::MainLoopRc::new(None) {
+        Ok(m) => m,
+        Err(e) => return drop(ready.send(Err(fail(format!("PipeWire: {e}"))))),
+    };
+    let context = match pw::context::ContextRc::new(&mainloop, None) {
+        Ok(c) => c,
+        Err(e) => return drop(ready.send(Err(fail(format!("PipeWire context: {e}"))))),
+    };
+    let core = match context.connect_rc(None) {
+        Ok(c) => c,
+        Err(e) => return drop(ready.send(Err(fail(format!("PipeWire is not running: {e}"))))),
+    };
+    let props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::MEDIA_ROLE => "Music",
+        *pw::keys::STREAM_CAPTURE_SINK => "true",
+        *pw::keys::NODE_NAME => "maprisma-chords-listen",
+        *pw::keys::APP_NAME => "Maprisma Chords",
+    };
+    let stream = match pw::stream::StreamBox::new(&core, "maprisma-chords-listen", props) {
+        Ok(s) => s,
+        Err(e) => return drop(ready.send(Err(fail(format!("PipeWire stream: {e}"))))),
+    };
+
+    struct Ud {
+        tx: SyncSender<Vec<f32>>,
+        ready: Option<std::sync::mpsc::Sender<EResult<Format>>>,
+        channels: u32,
+    }
+    let ud = Ud { tx, ready: Some(ready.clone()), channels: 0 };
+    let ml = mainloop.clone();
+    let listener = stream
+        .add_local_listener_with_user_data(ud)
+        .param_changed(|_, ud, id, param| {
+            let Some(param) = param else { return };
+            if id != pw::spa::param::ParamType::Format.as_raw() {
+                return;
+            }
+            let Ok((mt, ms)) = format_utils::parse_format(param) else { return };
+            if mt != MediaType::Audio || ms != MediaSubtype::Raw {
+                return;
+            }
+            let mut info = spa::param::audio::AudioInfoRaw::new();
+            if info.parse(param).is_err() {
+                return;
+            }
+            ud.channels = info.channels();
+            if let Some(r) = ud.ready.take() {
+                let _ = r.send(Ok(Format { rate: info.rate(), channels: info.channels() as usize }));
+            }
+        })
+        .process(|stream, ud| {
+            let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            if ud.channels == 0 {
+                return;
+            }
+            let datas = buffer.datas_mut();
+            let Some(data) = datas.first_mut() else { return };
+            let size = data.chunk().size() as usize;
+            let offset = data.chunk().offset() as usize;
+            if let Some(bytes) = data.data() {
+                let end = (offset + size).min(bytes.len());
+                let bytes = &bytes[offset.min(end)..end];
+                let block: Vec<f32> =
+                    bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+                // Never block the PipeWire thread; drop a block if the
+                // session thread is behind.
+                let _ = ud.tx.try_send(block);
+            }
+        })
+        .register();
+    let _listener = match listener {
+        Ok(l) => l,
+        Err(e) => return drop(ready.send(Err(fail(format!("PipeWire listener: {e}"))))),
+    };
+
+    let mut info = spa::param::audio::AudioInfoRaw::new();
+    info.set_format(spa::param::audio::AudioFormat::F32LE);
+    info.set_rate(PW_RATE);
+    info.set_channels(PW_CHANNELS);
+    let mut pos = [0u32; spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
+    pos[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
+    pos[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+    info.set_position(pos);
+    let obj = pw::spa::pod::Object {
+        type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: pw::spa::param::ParamType::EnumFormat.as_raw(),
+        properties: info.into(),
+    };
+    let values: Vec<u8> = match pw::spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &pw::spa::pod::Value::Object(obj),
+    ) {
+        Ok(v) => v.0.into_inner(),
+        Err(e) => return drop(ready.send(Err(fail(format!("PipeWire format: {e:?}"))))),
+    };
+    let Some(pod) = Pod::from_bytes(&values) else {
+        return drop(ready.send(Err(fail("PipeWire format pod".into()))));
+    };
+    let mut params = [pod];
+    if let Err(e) = stream.connect(
+        spa::utils::Direction::Input,
+        None,
+        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+        &mut params,
+    ) {
+        return drop(ready.send(Err(fail(format!("PipeWire connect: {e}")))));
+    }
+    let _quit = quit_rx.attach(mainloop.loop_(), move |_| ml.quit());
+    mainloop.run();
+    let _ = stream.disconnect();
+}
+
+impl Backend for PipeWireBackend {
+    fn start(&mut self, tx: SyncSender<Vec<f32>>) -> EResult<Format> {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (quit_tx, quit_rx) = pipewire::channel::channel::<()>();
+        let th = std::thread::Builder::new()
+            .name("pipewire".into())
+            .spawn(move || pw_thread(tx, ready_tx, quit_rx))
+            .map_err(|e| EngineError::new(ErrorCode::Internal, format!("thread: {e}")))?;
+        self.quit = Some(quit_tx);
+        self.thread = Some(th);
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(f)) => Ok(f),
+            Ok(Err(e)) => {
+                self.stop();
+                Err(e)
+            }
+            Err(_) => {
+                self.stop();
+                err(ErrorCode::NoAudioDevice, "PipeWire did not start the capture stream")
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(q) = self.quit.take() {
+            let _ = q.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for PipeWireBackend {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// ---------------------------------------------------------------- WAV file
+
+/// 16-bit PCM WAV bytes.
+pub fn wav_bytes(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let ch = channels as u16;
+    let mut b: Vec<u8> = Vec::with_capacity(44 + data_len as usize);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data_len).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&ch.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * ch as u32 * 2).to_le_bytes());
+    b.extend_from_slice(&(ch * 2).to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+/// Write `dir/audio.wav` atomically: a fresh temporary file
+/// (O_EXCL | O_NOFOLLOW, mode 0600) renamed over the target. `dir` itself
+/// must be a real directory, not a symlink.
+pub fn write_wav(dir: &Path, samples: &[f32], channels: usize, rate: u32) -> EResult<PathBuf> {
+    crate::fsutil::check_real_dir(dir)?;
+    let target = dir.join(AUDIO_FILE);
+    crate::fsutil::write_atomic(&target, &wav_bytes(samples, channels, rate))?;
+    Ok(target)
+}
+
+// ---------------------------------------------------------------- session
+
+/// Control messages for a running session.
+pub enum Ctl {
+    /// Stop, save, load as track; the session answers with this id.
+    Stop(serde_json::Value),
+    Cancel(serde_json::Value),
+}
+
+/// What the session reports to the engine.
+pub trait SessionSink: Send {
+    fn level(&self, seconds: f64, rms: f32, silent: bool);
+    fn auto_stopped(&self, reason: StopReason, seconds: f64);
+    /// Recording ended with `Stop`: the trimmed PCM (or an error).
+    fn finished(&self, id: serde_json::Value, result: EResult<(Vec<f32>, Format)>);
+    fn cancelled(&self, id: serde_json::Value);
+}
+
+/// Run one capture session until `Stop` or `Cancel` (blocking; call on its
+/// own thread). `blocks` is the receiving end the backend writes to.
+pub fn run_session(
+    mut backend: Box<dyn Backend>,
+    blocks: Receiver<Vec<f32>>,
+    format: Format,
+    max_seconds: f64,
+    stop_on_silence: bool,
+    ctl: Receiver<Ctl>,
+    sink: &dyn SessionSink,
+) {
+    let mut rec = Recorder::new(format.rate, format.channels, max_seconds, stop_on_silence);
+    let mut backend_running = true;
+    loop {
+        // Control first, so Stop/Cancel are never starved by data.
+        match ctl.try_recv() {
+            Ok(Ctl::Stop(id)) => {
+                if backend_running {
+                    backend.stop();
+                }
+                // Take what is still queued.
+                while let Ok(b) = blocks.try_recv() {
+                    rec.push(&b);
+                }
+                sink.finished(id, rec.finish().map(|pcm| (pcm, format)));
+                return;
+            }
+            Ok(Ctl::Cancel(id)) => {
+                if backend_running {
+                    backend.stop();
+                }
+                sink.cancelled(id);
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                backend.stop();
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        if !backend_running {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        match blocks.recv_timeout(Duration::from_millis(20)) {
+            Ok(b) => {
+                for e in rec.push(&b) {
+                    match e {
+                        RecEvent::Level { seconds, rms, silent } => sink.level(seconds, rms, silent),
+                        RecEvent::Stop(reason) => {
+                            backend.stop();
+                            backend_running = false;
+                            sink.auto_stopped(reason, rec.seconds());
+                        }
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                backend_running = false;
+                rec.stop(StopReason::SourceEnded);
+                sink.auto_stopped(StopReason::SourceEnded, rec.seconds());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+
+    fn tone(secs: f64, rate: u32, amp: f32) -> Vec<f32> {
+        (0..(secs * rate as f64) as usize)
+            .flat_map(|i| {
+                let v = amp * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin();
+                [v, v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn levels_come_five_times_a_second() {
+        let mut r = Recorder::new(1000, 2, 60.0, true);
+        let ev = r.push(&tone(2.0, 1000, 0.5));
+        let levels: Vec<_> = ev.iter().filter(|e| matches!(e, RecEvent::Level { .. })).collect();
+        assert_eq!(levels.len(), 10);
+        if let RecEvent::Level { rms, silent, seconds } = levels[0] {
+            assert!((rms - 0.3535).abs() < 0.02, "rms {rms}");
+            assert!(!silent);
+            assert!((seconds - 0.2).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn stops_after_ten_seconds_of_silence_following_sound() {
+        let rate = 1000;
+        let mut r = Recorder::new(rate, 2, 900.0, true);
+        // Leading silence never stops the recording.
+        let ev = r.push(&tone(15.0, rate, 0.0));
+        assert!(!ev.iter().any(|e| matches!(e, RecEvent::Stop(_))));
+        r.push(&tone(3.0, rate, 0.5));
+        let ev = r.push(&tone(12.0, rate, 0.0));
+        assert!(ev.contains(&RecEvent::Stop(StopReason::Silence)));
+        assert!((r.seconds() - 28.0).abs() < 0.25, "stopped at {}", r.seconds());
+        let pcm = r.finish().unwrap();
+        // Trimmed to 0.5 s lead + 3 s sound + 1 s tail.
+        let secs = pcm.len() as f64 / 2.0 / rate as f64;
+        assert!((secs - 4.5).abs() < 0.25, "trimmed {secs}");
+    }
+
+    #[test]
+    fn silence_stop_can_be_switched_off() {
+        let mut r = Recorder::new(1000, 2, 900.0, false);
+        r.push(&tone(1.0, 1000, 0.5));
+        let ev = r.push(&tone(20.0, 1000, 0.0));
+        assert!(!ev.iter().any(|e| matches!(e, RecEvent::Stop(_))));
+    }
+
+    #[test]
+    fn stops_at_max_seconds() {
+        let mut r = Recorder::new(1000, 2, 5.0, true);
+        let ev = r.push(&tone(8.0, 1000, 0.5));
+        assert!(ev.contains(&RecEvent::Stop(StopReason::MaxSeconds)));
+        assert_eq!(r.frames(), 5000);
+        // max_seconds is capped at 900.
+        assert_eq!(Recorder::new(10, 1, 5000.0, true).max_frames, 9000);
+    }
+
+    #[test]
+    fn non_finite_capture_samples_are_sanitized() {
+        let mut r = Recorder::new(1000, 2, 60.0, true);
+        let mut b = tone(1.0, 1000, 0.5);
+        b[10] = f32::NAN;
+        b[11] = f32::INFINITY;
+        r.push(&b);
+        assert!(r.finish().unwrap().iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn nothing_heard_is_an_error() {
+        let mut r = Recorder::new(1000, 2, 60.0, true);
+        r.push(&tone(3.0, 1000, 0.0));
+        assert_eq!(r.finish().unwrap_err().code, ErrorCode::NothingCaptured);
+    }
+
+    #[test]
+    fn wav_is_written_atomically_and_decodes() {
+        let dir = crate::decode::tests::temp_dir("wav");
+        let pcm = tone(1.0, 48000, 0.5);
+        let p = write_wav(&dir, &pcm, 2, 48000).unwrap();
+        assert_eq!(p, dir.join(AUDIO_FILE));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        let d = crate::decode::decode_file(&p, &Default::default(), &mut |_| {}).unwrap();
+        assert_eq!((d.sample_rate, d.channels, d.frames()), (48000, 2, 48000));
+        assert!((d.samples[2 * 100] - pcm[2 * 100]).abs() < 1e-3);
+        // No temp files left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A symlink at the target is replaced, not followed.
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(&victim, &p).unwrap();
+        write_wav(&dir, &pcm, 2, 48000).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(!std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+        // A symlinked directory is refused.
+        let link = dir.join("linkdir");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert_eq!(write_wav(&link, &pcm, 2, 48000).unwrap_err().code, ErrorCode::Io);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Synthetic backend: plays a script of blocks from a thread.
+    pub struct FakeBackend {
+        pub script: Vec<Vec<f32>>,
+        pub format: Format,
+        pub pace: Duration,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        th: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeBackend {
+        pub fn new(script: Vec<Vec<f32>>, format: Format, pace: Duration) -> Self {
+            FakeBackend { script, format, pace, stop: Default::default(), th: None }
+        }
+    }
+
+    impl Backend for FakeBackend {
+        fn start(&mut self, tx: SyncSender<Vec<f32>>) -> EResult<Format> {
+            let script = std::mem::take(&mut self.script);
+            let (stop, pace) = (self.stop.clone(), self.pace);
+            self.th = Some(std::thread::spawn(move || {
+                for b in script {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    if tx.send(b).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(pace);
+                }
+            }));
+            Ok(self.format)
+        }
+        fn stop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(t) = self.th.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Log(Mutex<Vec<String>>, Mutex<Option<usize>>);
+    impl SessionSink for Log {
+        fn level(&self, _: f64, _: f32, silent: bool) {
+            self.0.lock().unwrap().push(format!("level {silent}"));
+        }
+        fn auto_stopped(&self, r: StopReason, _: f64) {
+            self.0.lock().unwrap().push(format!("auto {}", r.as_str()));
+        }
+        fn finished(&self, _: serde_json::Value, r: EResult<(Vec<f32>, Format)>) {
+            *self.1.lock().unwrap() = r.ok().map(|(p, _)| p.len());
+            self.0.lock().unwrap().push("finished".into());
+        }
+        fn cancelled(&self, _: serde_json::Value) {
+            self.0.lock().unwrap().push("cancelled".into());
+        }
+    }
+
+    #[test]
+    fn session_auto_stops_then_saves_on_stop() {
+        let f = Format { rate: 1000, channels: 2 };
+        let mut script = vec![tone(2.0, 1000, 0.5)];
+        script.extend((0..12).map(|_| tone(1.0, 1000, 0.0)));
+        let mut be = Box::new(FakeBackend::new(script, f, Duration::from_millis(1)));
+        let (tx, rx) = mpsc::sync_channel(64);
+        be.start(tx).unwrap();
+        let (ctl_tx, ctl_rx) = mpsc::channel();
+        let log = Arc::new(Log::default());
+        let l2 = log.clone();
+        let th = std::thread::spawn(move || run_session(be, rx, f, 900.0, true, ctl_rx, &*l2));
+        let t0 = std::time::Instant::now();
+        while !log.0.lock().unwrap().iter().any(|s| s.starts_with("auto")) {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(log.0.lock().unwrap().contains(&"auto silence".to_string()));
+        ctl_tx.send(Ctl::Stop(serde_json::json!(1))).unwrap();
+        th.join().unwrap();
+        // 0.5 s lead is not available (sound starts at 0) → 2 s + 1 s tail.
+        assert_eq!(*log.1.lock().unwrap(), Some(3000 * 2));
+    }
+
+    #[test]
+    fn session_cancel_discards() {
+        let f = Format { rate: 1000, channels: 2 };
+        let script: Vec<Vec<f32>> = (0..1000).map(|_| tone(0.1, 1000, 0.5)).collect();
+        let mut be = Box::new(FakeBackend::new(script, f, Duration::from_millis(2)));
+        let (tx, rx) = mpsc::sync_channel(64);
+        be.start(tx).unwrap();
+        let (ctl_tx, ctl_rx) = mpsc::channel();
+        let log = Arc::new(Log::default());
+        let l2 = log.clone();
+        let th = std::thread::spawn(move || run_session(be, rx, f, 900.0, true, ctl_rx, &*l2));
+        std::thread::sleep(Duration::from_millis(50));
+        ctl_tx.send(Ctl::Cancel(serde_json::json!(2))).unwrap();
+        th.join().unwrap();
+        assert!(log.0.lock().unwrap().contains(&"cancelled".to_string()));
+        assert_eq!(*log.1.lock().unwrap(), None);
+    }
+}
