@@ -7,15 +7,107 @@ pub const SHARP_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", 
 pub const FLAT_NAMES: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
 
 /// Chord qualities: label suffix, intervals, score prior (penalty).
+/// The richer chords must beat the triad by this margin to be chosen.
 pub const QUALITIES: [(&str, &[usize], f32); 7] = [
     ("", &[0, 4, 7], 0.0),
     ("m", &[0, 3, 7], 0.0),
-    ("7", &[0, 4, 7, 10], 0.03),
-    ("m7", &[0, 3, 7, 10], 0.03),
-    ("maj7", &[0, 4, 7, 11], 0.05),
-    ("sus2", &[0, 2, 7], 0.05),
-    ("sus4", &[0, 5, 7], 0.05),
+    ("7", &[0, 4, 7, 10], 0.04),
+    ("m7", &[0, 3, 7, 10], 0.04),
+    ("maj7", &[0, 4, 7, 11], 0.07),
+    ("sus2", &[0, 2, 7], 0.06),
+    ("sus4", &[0, 5, 7], 0.06),
 ];
+const Q_MAJ: usize = 0;
+const Q_MIN: usize = 1;
+const Q_7: usize = 2;
+const Q_M7: usize = 3;
+const Q_MAJ7: usize = 4;
+const Q_SUS2: usize = 5;
+const Q_SUS4: usize = 6;
+
+/// Template weight of an interval: the third decides major/minor, so it
+/// weighs most; the fifth (shared by both, and a strong harmonic) least.
+fn interval_weight(iv: usize) -> f32 {
+    match iv {
+        0 => 1.0,
+        3 | 4 => 1.2,
+        7 => 0.8,
+        10 | 11 => 0.9,
+        _ => 1.0,
+    }
+}
+
+/// A 7th / maj7 / sus chord needs its defining tone (the 7th, the 2nd, the
+/// 4th) to be at least this strong relative to the third/fifth, else it pays
+/// `GATE_PENALTY`: spurious 7ths come from harmonics and neighbour chords,
+/// which are weaker than a played chord tone.
+const GATE_RATIO: f32 = 0.6;
+const GATE_PENALTY: f32 = 0.15;
+
+fn defining_interval(q: usize) -> Option<usize> {
+    match q {
+        Q_7 | Q_M7 => Some(10),
+        Q_MAJ7 => Some(11),
+        Q_SUS2 => Some(2),
+        Q_SUS4 => Some(5),
+        _ => None,
+    }
+}
+
+/// Gate penalty for a state on one beat's treble chroma.
+pub fn gate_penalty(treble: &[f32; 12], st: usize) -> f32 {
+    if st == N_STATE {
+        return 0.0;
+    }
+    let q = state_quality(st);
+    let Some(iv) = defining_interval(q) else { return 0.0 };
+    let r = state_root(st);
+    // Compare with a tone that is rarely doubled: the third (7th chords) or
+    // the fifth (sus chords). The root is often doubled by the bass.
+    let reference = match q {
+        Q_7 | Q_MAJ7 => 4,
+        Q_M7 => 3,
+        _ => 7,
+    };
+    let base = treble[(r + reference) % 12];
+    if base <= 1e-9 || treble[(r + iv) % 12] >= GATE_RATIO * base { 0.0 } else { GATE_PENALTY }
+}
+
+/// Bonus for chords that belong to the key (diatonic), scaled by the key
+/// confidence: triads 0.06, sevenths and sus chords 0.03.
+const KEY_TRIAD_BONUS: f32 = 0.05;
+const KEY_EXT_BONUS: f32 = 0.03;
+/// Chords outside the key pay a little (scaled by the key confidence).
+const KEY_OUTSIDE_PENALTY: f32 = 0.06;
+
+/// (degree, quality) pairs that belong to a major / minor key.
+const MAJOR_DIATONIC: &[(usize, usize)] = &[
+    (0, Q_MAJ), (2, Q_MIN), (4, Q_MIN), (5, Q_MAJ), (7, Q_MAJ), (9, Q_MIN),
+    (7, Q_7), (0, Q_MAJ7), (5, Q_MAJ7), (2, Q_M7), (4, Q_M7), (9, Q_M7),
+    (0, Q_SUS2), (0, Q_SUS4), (5, Q_SUS2), (7, Q_SUS4), (7, Q_SUS2), (2, Q_SUS4), (2, Q_SUS2),
+];
+const MINOR_DIATONIC: &[(usize, usize)] = &[
+    // natural minor plus the major V and IV (harmonic / dorian minor, common in songs)
+    (0, Q_MIN), (3, Q_MAJ), (5, Q_MIN), (5, Q_MAJ), (7, Q_MIN), (7, Q_MAJ), (8, Q_MAJ), (10, Q_MAJ),
+    (7, Q_7), (7, Q_M7), (10, Q_7), (0, Q_M7), (5, Q_M7), (3, Q_MAJ7), (8, Q_MAJ7),
+    (0, Q_SUS2), (0, Q_SUS4), (7, Q_SUS4), (10, Q_SUS2), (5, Q_SUS4), (5, Q_SUS2),
+];
+
+/// Key bonus for a chord state.
+pub fn key_bonus(key: &Key, st: usize) -> f32 {
+    if st == N_STATE || key.confidence < 0.5 {
+        return 0.0;
+    }
+    let degree = (state_root(st) + 12 - key.root) % 12;
+    let q = state_quality(st);
+    let set = if key.minor { MINOR_DIATONIC } else { MAJOR_DIATONIC };
+    if set.contains(&(degree, q)) {
+        let b = if q == Q_MAJ || q == Q_MIN { KEY_TRIAD_BONUS } else { KEY_EXT_BONUS };
+        b * key.confidence
+    } else {
+        -KEY_OUTSIDE_PENALTY * key.confidence
+    }
+}
 
 /// Index of the "no chord" state.
 pub const N_STATE: usize = 12 * QUALITIES.len();
@@ -24,6 +116,9 @@ pub const N_STATES: usize = N_STATE + 1;
 /// Emission sharpness, switch penalty and bass weight.
 const KAPPA: f32 = 15.0;
 const SWITCH_PENALTY: f32 = 2.5;
+/// With known downbeats: switching on a bar line is cheap, inside a bar dear.
+const SWITCH_ON_DOWNBEAT: f32 = 1.5;
+const SWITCH_IN_BAR: f32 = 5.0;
 const BASS_WEIGHT: f32 = 0.2;
 /// Score of the "N" state on non-silent beats.
 const N_SCORE: f32 = 0.55;
@@ -50,9 +145,9 @@ fn templates() -> Vec<[f32; 12]> {
         for root in 0..12 {
             let mut v = [0.0f32; 12];
             for iv in ivs.iter() {
-                v[(root + iv) % 12] = 1.0;
+                v[(root + iv) % 12] = interval_weight(*iv);
             }
-            let norm = (ivs.len() as f32).sqrt();
+            let norm = l2(&v);
             for x in v.iter_mut() {
                 *x /= norm;
             }
@@ -127,7 +222,7 @@ pub fn beat_sync(
 }
 
 /// Score matrix `[segment][state]` (cosine similarity + bass bonus − prior).
-pub fn scores(segs: &[Segment]) -> Vec<[f32; N_STATES]> {
+pub fn scores(segs: &[Segment], key: Option<&Key>) -> Vec<[f32; N_STATES]> {
     let tpl = templates();
     let mut energies: Vec<f32> = segs.iter().map(|s| s.energy).collect();
     let med_energy = median(&mut energies);
@@ -145,7 +240,8 @@ pub fn scores(segs: &[Segment]) -> Vec<[f32; N_STATES]> {
                 let t = &tpl[st];
                 let cos: f32 = (0..12).map(|i| s.treble[i] * t[i]).sum::<f32>() / tn;
                 let bass = if bmax > 1e-6 { s.bass[state_root(st)] / bmax } else { 0.0 };
-                out[st] = cos + BASS_WEIGHT * bass - QUALITIES[state_quality(st)].2;
+                out[st] = cos + BASS_WEIGHT * bass - QUALITIES[state_quality(st)].2 - gate_penalty(&s.treble, st)
+                    + key.map(|k| key_bonus(k, st)).unwrap_or(0.0);
             }
             out[N_STATE] = if silent { 1.5 } else { N_SCORE };
             out
@@ -156,7 +252,7 @@ pub fn scores(segs: &[Segment]) -> Vec<[f32; N_STATES]> {
 /// Viterbi path through the chord states. Emissions `KAPPA * score`
 /// (weighted by segment length relative to the median), switching costs
 /// `SWITCH_PENALTY`.
-pub fn viterbi(sc: &[[f32; N_STATES]], weights: &[f32]) -> Vec<usize> {
+pub fn viterbi(sc: &[[f32; N_STATES]], weights: &[f32], penalties: &[f32]) -> Vec<usize> {
     let n = sc.len();
     if n == 0 {
         return Vec::new();
@@ -171,7 +267,7 @@ pub fn viterbi(sc: &[[f32; N_STATES]], weights: &[f32]) -> Vec<usize> {
         let mut next = [0.0f32; N_STATES];
         for s in 0..N_STATES {
             let stay = delta[s];
-            let switch = best_v - SWITCH_PENALTY;
+            let switch = best_v - penalties[i];
             let (v, from) = if stay >= switch { (stay, s) } else { (switch, best_prev) };
             next[s] = v + KAPPA * weights[i] * sc[i][s];
             back[i][s] = from as u8;
@@ -207,13 +303,21 @@ pub struct ChordSpan {
     pub confidence: f32,
 }
 
-/// Decode segments into merged chord spans.
-pub fn decode(segs: &[Segment]) -> (Vec<ChordSpan>, Vec<usize>) {
-    let sc = scores(segs);
+/// Decode segments into merged chord spans. `key` adds the diatonic bonus;
+/// `downbeat[i]` (segment i starts a bar) makes bar-line changes cheaper.
+pub fn decode(segs: &[Segment], key: Option<&Key>, downbeat: Option<&[bool]>) -> (Vec<ChordSpan>, Vec<usize>) {
+    let sc = scores(segs, key);
+    let penalties: Vec<f32> = (0..segs.len())
+        .map(|i| match downbeat {
+            Some(d) if d.get(i).copied().unwrap_or(false) => SWITCH_ON_DOWNBEAT,
+            Some(_) => SWITCH_IN_BAR,
+            None => SWITCH_PENALTY,
+        })
+        .collect();
     let mut lens: Vec<f32> = segs.iter().map(|s| (s.end - s.start) as f32).collect();
     let med = median(&mut lens).max(1e-3);
     let weights: Vec<f32> = segs.iter().map(|s| ((s.end - s.start) as f32 / med).min(1.5)).collect();
-    let path = viterbi(&sc, &weights);
+    let path = viterbi(&sc, &weights, &penalties);
     let mut spans: Vec<ChordSpan> = Vec::new();
     let mut acc: Vec<f32> = Vec::new();
     for (i, &st) in path.iter().enumerate() {
@@ -336,7 +440,7 @@ mod tests {
     }
 
     fn best(s: &Segment) -> String {
-        let sc = scores(std::slice::from_ref(s));
+        let sc = scores(std::slice::from_ref(s), None);
         let st = (0..N_STATES).max_by(|a, b| sc[0][*a].partial_cmp(&sc[0][*b]).unwrap()).unwrap();
         label(st, false)
     }
@@ -367,7 +471,7 @@ mod tests {
                 s
             })
             .collect();
-        let (spans, _) = decode(&segs);
+        let (spans, _) = decode(&segs, None, None);
         assert_eq!(spans.len(), 1, "{spans:?}");
         assert_eq!(label(spans[0].state, false), "C");
     }

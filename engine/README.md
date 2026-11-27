@@ -105,6 +105,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 {"id":3,"ok":true,
  "key":{"root":"G","mode":"major","confidence":0.82},
  "tempo_bpm":120.0,
+ "tempo_alternatives":[60.0,240.0],
  "beats":[0.51,1.01,…],
  "downbeats":[0.51,2.51,…],
  "chords":[{"start":0.0,"end":2.01,"label":"G","confidence":0.97},…],
@@ -117,6 +118,9 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
   Roots use flats in flat keys (F, Bb, Eb, Ab, Db major; D, G, C, F, Bb, Eb minor), sharps
   otherwise. Chords cover the whole track from 0 to `duration` without gaps.
 - `confidence` of a chord is the mean posterior of its beats (0…1).
+- `tempo_alternatives`: half and double tempo (only values within 40…240 BPM). Slow strummed
+  songs are often tracked at double tempo (Knockin' on Heaven's Door: 139.8 instead of ~70);
+  the window can offer "half time".
 - `downbeats` is every 4th beat (4/4 assumed); the phase is where chord changes happen most.
 - `tuning_cents` is the estimated offset of the recording from A4 = 440 Hz (−50…+50).
 - All times are seconds with 3 decimals.
@@ -204,11 +208,18 @@ trims leading silence (keeping 0.5 s) and trailing silence (keeping 1 s), writes
    ±2 BPM, eighth-note tracks up to 150 BPM too; faster ones may come out at half tempo.
 4. **Beat-synchronous chroma:** median per beat (segments 0 → first beat → … → end; a 0.5 s
    grid when there are no beats).
-5. **Templates:** 12 roots × major, minor, 7, m7, maj7, sus2, sus4 (84) + `N`. Score = cosine
-   similarity (treble) + 0.2 × bass chroma at the root − a small prior for the richer chords
-   (7/m7 0.03, maj7/sus 0.05). `N` scores 0.55, or 1.5 on silent beats. **Viterbi HMM**:
-   emissions 15 × score (weighted by beat length), switching costs 2.5 (self-transition bias),
-   equal neighbours merged, spans shorter than half a beat join a neighbour.
+5. **Key first:** Krumhansl–Schmuckler on the beat chroma (step 6) runs before the chords.
+   **Templates:** 12 roots × major, minor, 7, m7, maj7, sus2, sus4 (84) + `N`, weighted by
+   interval (root 1.0, third 1.2, fifth 0.8, seventh 0.9, 2nd/4th 1.0). Score = cosine
+   similarity (treble) + 0.2 × bass chroma at the root − a prior for the richer chords
+   (7/m7 0.04, maj7 0.07, sus 0.06) − a **gate** of 0.15 when the defining tone (7th, 2nd,
+   4th) is weaker than 0.6 × the third (7ths) or the fifth (sus) + a **key term** (chords of
+   the key +0.05 for triads, +0.03 for 7th/sus chords; other chords −0.06; all × key
+   confidence, none below confidence 0.5; minor keys also accept the major IV and V).
+   `N` scores 0.55, or 1.5 on silent beats. **Viterbi HMM**, two passes: pass 1 (switching
+   cost 2.5) finds the bar lines (downbeat phase); pass 2 makes changes on a bar line cheap
+   (2.0) and inside a bar dear (4.5). Emissions 15 × score (weighted by beat length); equal
+   neighbours merged; spans shorter than ¾ beat join a neighbour (minimum one beat).
 6. **Key:** Krumhansl–Schmuckler (Krumhansl–Kessler profiles, Pearson correlation) on the
    duration-weighted beat chroma (treble + ½ bass).
 

@@ -45,7 +45,9 @@ pub struct Engine {
     player: PlayerHandle,
     track: Arc<Mutex<Option<Arc<Track>>>>,
     job: Arc<Mutex<Option<Arc<Job>>>>,
-    capture: Arc<Mutex<Option<Sender<Ctl>>>>,
+    capture: Arc<Mutex<Option<CapState>>>,
+    /// Job slot reserved by `capture_stop` for saving (see CaptureSink).
+    capture_job: Arc<Mutex<Option<Arc<Job>>>>,
     backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
 }
 
@@ -80,6 +82,7 @@ impl Engine {
             track: Arc::new(Mutex::new(None)),
             job: Arc::new(Mutex::new(None)),
             capture: Arc::new(Mutex::new(None)),
+            capture_job: Arc::new(Mutex::new(None)),
             backend,
         }
     }
@@ -125,19 +128,8 @@ impl Engine {
                 }
             }
             "capture_stop" | "capture_cancel" => {
-                let tx = self.capture.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                match tx {
-                    Some(tx) => {
-                        let msg = if req.cmd == "capture_stop" {
-                            Ctl::Stop(req.id.clone())
-                        } else {
-                            Ctl::Cancel(req.id.clone())
-                        };
-                        if tx.send(msg).is_err() {
-                            self.out.reply(&req.id, err(ErrorCode::NotCapturing, "no capture is running"));
-                        }
-                    }
-                    None => self.out.reply(&req.id, err(ErrorCode::NotCapturing, "no capture is running")),
+                if let Err(e) = self.capture_ctl(&req) {
+                    self.out.reply(&req.id, Err(e));
                 }
             }
             "pause" => self.player.send(PlayerMsg::Pause(req.id)),
@@ -269,7 +261,7 @@ impl Engine {
                 if !d.is_absolute() {
                     return err(ErrorCode::BadRequest, "`dest_dir` must be an absolute path");
                 }
-                Source::Youtube(u, d)
+                Source::Youtube(u, crate::fsutil::clean_dir(&d)?)
             }
             _ => return err(ErrorCode::BadRequest, "load needs either `path` or `url`"),
         };
@@ -288,6 +280,31 @@ impl Engine {
         )
     }
 
+    /// `capture_stop` / `capture_cancel`. Every request gets exactly one
+    /// reply: from here (errors) or from the capture thread. A stop reserves
+    /// the job slot, so saving never races a load or analyse.
+    fn capture_ctl(&self, req: &Request) -> EResult<()> {
+        let stop = req.cmd == "capture_stop";
+        let mut cap = self.capture.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = match cap.as_ref() {
+            None => return err(ErrorCode::NotCapturing, "no capture is running"),
+            Some(CapState::Finishing) => return err(ErrorCode::Busy, "the capture is being stopped"),
+            Some(CapState::Running(tx)) => tx.clone(),
+        };
+        if stop {
+            let job = self.begin_job()?;
+            *self.capture_job.lock().unwrap_or_else(|p| p.into_inner()) = Some(job);
+        }
+        let msg = if stop { Ctl::Stop(req.id.clone()) } else { Ctl::Cancel(req.id.clone()) };
+        if tx.send(msg).is_err() {
+            *cap = None;
+            release_capture_job(&self.capture_job, &self.job);
+            return err(ErrorCode::NotCapturing, "no capture is running");
+        }
+        *cap = Some(CapState::Finishing);
+        Ok(())
+    }
+
     fn start_capture(&self, req: &Request) -> EResult<()> {
         let Some(dir) = req.str_param("dest_dir")?.map(PathBuf::from) else {
             return err(ErrorCode::BadRequest, "capture_start needs `dest_dir`");
@@ -296,7 +313,7 @@ impl Engine {
             return err(ErrorCode::BadRequest, "`dest_dir` must be an absolute path");
         }
         let max_seconds = req.f64_param("max_seconds")?.unwrap_or(capture::MAX_CAPTURE_SECONDS);
-        if !(max_seconds > 0.0 && max_seconds <= capture::MAX_CAPTURE_SECONDS) {
+        if !(1.0..=capture::MAX_CAPTURE_SECONDS).contains(&max_seconds) {
             return err(ErrorCode::BadRequest, "`max_seconds` must be in 1..900");
         }
         let stop_on_silence = match req.params.get("stop_on_silence") {
@@ -304,6 +321,7 @@ impl Engine {
             Some(Value::Bool(b)) => *b,
             Some(_) => return err(ErrorCode::BadRequest, "`stop_on_silence` must be true or false"),
         };
+        let dir = crate::fsutil::clean_dir(&dir)?;
         crate::fsutil::ensure_real_dir(&dir)?;
         let (ctl_tx, ctl_rx) = mpsc::channel();
         {
@@ -311,7 +329,7 @@ impl Engine {
             if slot.is_some() {
                 return err(ErrorCode::Busy, "a capture is already running");
             }
-            *slot = Some(ctl_tx);
+            *slot = Some(CapState::Running(ctl_tx));
         }
         // Our own playback must not end up in the recording.
         self.player.send(PlayerMsg::PauseQuiet);
@@ -321,20 +339,41 @@ impl Engine {
             player_tx: self.player.sender(),
             track_slot: self.track.clone(),
             capture_slot: self.capture.clone(),
+            save_job: self.capture_job.clone(),
+            job_slot: self.job.clone(),
         };
         let (factory, id) = (self.backend.clone(), req.id.clone());
         let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || {
-            let mut backend = factory();
-            // ~10 s of 48 kHz blocks of 1024 frames.
-            let (tx, rx) = mpsc::sync_channel(512);
-            match backend.start(tx) {
-                Ok(f) => {
-                    sink.out.reply(&id, Ok(json!({"rate": f.rate, "channels": f.channels})));
-                    capture::run_session(backend, rx, f, max_seconds, stop_on_silence, ctl_rx, &sink);
+            let replied = AtomicBool::new(false);
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut backend = factory();
+                // ~10 s of 48 kHz blocks of 1024 frames.
+                let (tx, rx) = mpsc::sync_channel(512);
+                let started = backend.start(tx).and_then(|f| match capture::validate_format(f) {
+                    Ok(f) => Ok(f),
+                    Err(e) => {
+                        backend.stop();
+                        Err(e)
+                    }
+                });
+                match started {
+                    Ok(f) => {
+                        replied.store(true, Ordering::SeqCst);
+                        sink.out.reply(&id, Ok(json!({"rate": f.rate, "channels": f.channels})));
+                        capture::run_session(backend, rx, f, max_seconds, stop_on_silence, &ctl_rx, &sink);
+                    }
+                    Err(e) => {
+                        replied.store(true, Ordering::SeqCst);
+                        sink.fail_pending(&ctl_rx, &e.message);
+                        sink.out.reply(&id, Err(e));
+                    }
                 }
-                Err(e) => {
-                    sink.clear();
-                    sink.out.reply(&id, Err(e));
+            }));
+            if run.is_err() {
+                let msg = "internal error (panic) in the capture";
+                sink.fail_pending(&ctl_rx, msg);
+                if !replied.load(Ordering::SeqCst) {
+                    sink.out.reply(&id, err(ErrorCode::Internal, msg));
                 }
             }
         });
@@ -412,13 +451,31 @@ fn load_reply(track: &Track) -> Value {
     })
 }
 
+/// Capture slot: recording, or a stop/cancel already sent.
+enum CapState {
+    Running(Sender<Ctl>),
+    Finishing,
+}
+
+/// Free the job slot that `capture_stop` reserved (if any).
+fn release_capture_job(save_job: &Mutex<Option<Arc<Job>>>, job_slot: &Mutex<Option<Arc<Job>>>) {
+    if let Some(job) = save_job.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let mut s = job_slot.lock().unwrap_or_else(|p| p.into_inner());
+        if s.as_ref().is_some_and(|j| Arc::ptr_eq(j, &job)) {
+            *s = None;
+        }
+    }
+}
+
 /// Reports of a capture session → protocol.
 struct CaptureSink {
     out: Out,
     dest_dir: PathBuf,
     player_tx: Sender<PlayerMsg>,
     track_slot: Arc<Mutex<Option<Arc<Track>>>>,
-    capture_slot: Arc<Mutex<Option<Sender<Ctl>>>>,
+    capture_slot: Arc<Mutex<Option<CapState>>>,
+    save_job: Arc<Mutex<Option<Arc<Job>>>>,
+    job_slot: Arc<Mutex<Option<Arc<Job>>>>,
 }
 
 impl CaptureSink {
@@ -426,7 +483,20 @@ impl CaptureSink {
         *self.capture_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
-    fn save(&self, pcm: Vec<f32>, f: Format) -> EResult<Value> {
+    /// The capture ended without a session (start failed or panicked):
+    /// free the slots and answer every queued stop/cancel.
+    fn fail_pending(&self, ctl: &mpsc::Receiver<Ctl>, why: &str) {
+        self.clear();
+        release_capture_job(&self.save_job, &self.job_slot);
+        while let Ok(m) = ctl.try_recv() {
+            let id = match m {
+                Ctl::Stop(id) | Ctl::Cancel(id) => id,
+            };
+            self.out.reply(&id, err(ErrorCode::NotCapturing, format!("the capture did not run: {why}")));
+        }
+    }
+
+    fn prepare(&self, pcm: Vec<f32>, f: Format) -> EResult<(Track, Vec<f32>)> {
         // At most two channels for playback.
         let (pcm, channels) = if f.channels <= 2 {
             (pcm, f.channels)
@@ -439,7 +509,7 @@ impl CaptureSink {
         };
         let path = capture::write_wav(&self.dest_dir, &pcm, channels, f.rate)?;
         let mono = decode::resample(&decode::to_mono(&pcm, channels), 1, f.rate, ANALYSIS_RATE)?;
-        let frames = pcm.len() / channels;
+        let frames = pcm.len() / channels.max(1);
         let track = Track {
             mono,
             duration: frames as f64 / f.rate as f64,
@@ -451,9 +521,7 @@ impl CaptureSink {
             source: Some("capture"),
             analysis: Mutex::new(None),
         };
-        let mut v = load_reply(&track);
-        install_track(track, pcm, &self.player_tx, &self.track_slot, &mut v);
-        Ok(v)
+        Ok((track, pcm))
     }
 }
 
@@ -477,12 +545,27 @@ impl SessionSink for CaptureSink {
     }
 
     fn finished(&self, id: Value, result: EResult<(Vec<f32>, Format)>) {
-        let r = result.and_then(|(pcm, f)| self.save(pcm, f));
+        let prepared = result.and_then(|(pcm, f)| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.prepare(pcm, f)))
+                .unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) while saving"))
+        });
+        let job = self.save_job.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let commit = |(track, pcm): (Track, Vec<f32>)| {
+            let mut v = load_reply(&track);
+            install_track(track, pcm, &self.player_tx, &self.track_slot, &mut v);
+            v
+        };
+        // Commit under the job slot (a `cancel` during saving wins).
+        let r = match &job {
+            Some(job) => Engine::finish_job(&self.job_slot, job, prepared, commit),
+            None => prepared.map(commit),
+        };
         self.clear();
         self.out.reply(&id, r);
     }
 
     fn cancelled(&self, id: Value) {
+        release_capture_job(&self.save_job, &self.job_slot);
         self.clear();
         self.out.reply(&id, Ok(json!({"cancelled": true})));
     }
@@ -667,6 +750,7 @@ mod tests {
         assert_eq!(a["key"]["root"], json!("G"));
         assert_eq!(a["key"]["mode"], json!("major"));
         assert!((a["tempo_bpm"].as_f64().unwrap() - 120.0).abs() <= 2.0);
+        assert_eq!(a["tempo_alternatives"].as_array().unwrap().len(), 2, "half and double of 120");
         assert!(!a["beats"].as_array().unwrap().is_empty());
         let c0 = &a["chords"][0];
         for k in ["start", "end", "label", "confidence"] {
@@ -869,6 +953,134 @@ mod tests {
         let a = h.reply(2);
         assert_eq!(a["ok"], json!(true));
         assert!(a["tuning_cents"].is_number());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Backends that misbehave on start.
+    enum Bad {
+        FailAfter(Duration),
+        Panic,
+        ZeroChannels,
+    }
+    struct BadBackend(Bad);
+    impl Backend for BadBackend {
+        fn start(&mut self, _tx: mpsc::SyncSender<Vec<f32>>) -> EResult<Format> {
+            match self.0 {
+                Bad::FailAfter(d) => {
+                    std::thread::sleep(d);
+                    err(ErrorCode::NoAudioDevice, "PipeWire is not running")
+                }
+                Bad::Panic => panic!("backend panic"),
+                Bad::ZeroChannels => Ok(Format { rate: 48000, channels: 0 }),
+            }
+        }
+        fn stop(&mut self) {}
+    }
+
+    fn bad_harness(make: fn() -> Bad) -> Harness {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let out = Out::new(move |s| l2.lock().unwrap().push(serde_json::from_str(&s).unwrap()));
+        let factory = Arc::new(move || Box::new(BadBackend(make())) as Box<dyn Backend>);
+        Harness { engine: Engine::with_backend(out, factory), lines }
+    }
+
+    #[test]
+    fn stop_or_cancel_during_failed_start_gets_a_reply() {
+        let h = bad_harness(|| Bad::FailAfter(Duration::from_millis(200)));
+        let dir = temp_dir("cap-fail");
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir}).to_string());
+        h.send(r#"{"id":2,"cmd":"capture_cancel"}"#);
+        h.send(r#"{"id":3,"cmd":"capture_stop"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_audio_device"));
+        assert_eq!(h.reply(2)["ok"], json!(false));
+        assert_eq!(h.reply(3)["ok"], json!(false));
+        // Nothing stays reserved.
+        h.send(r#"{"id":4,"cmd":"analyse"}"#);
+        assert_eq!(h.reply(4)["error"]["code"], json!("no_track"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn panicking_capture_backend_does_not_wedge() {
+        let h = bad_harness(|| Bad::Panic);
+        let dir = temp_dir("cap-panic");
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(1)["error"]["code"], json!("internal"));
+        h.send(&json!({"id":2,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(2)["error"]["code"], json!("internal"), "not busy");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn zero_channel_capture_format_is_refused() {
+        let h = bad_harness(|| Bad::ZeroChannels);
+        let dir = temp_dir("cap-zero");
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_audio_device"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn second_stop_is_answered_and_saving_blocks_loads() {
+        let script: Vec<Vec<f32>> = (0..20000).map(|_| stereo_tone(0.1, 0.5)).collect();
+        let h = fake_harness(script);
+        let dir = temp_dir("cap-2stop");
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir,"max_seconds":900}).to_string());
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        std::thread::sleep(Duration::from_millis(300));
+        h.send(r#"{"id":2,"cmd":"capture_stop"}"#);
+        h.send(r#"{"id":3,"cmd":"capture_stop"}"#);
+        h.send(r#"{"id":4,"cmd":"capture_cancel"}"#);
+        assert_eq!(h.reply(2)["source"], json!("capture"));
+        for id in [3, 4] {
+            let code = h.reply(id)["error"]["code"].clone();
+            assert!(code == json!("busy") || code == json!("not_capturing"), "{id}: {code}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn capture_stop_waits_for_a_running_load() {
+        let script: Vec<Vec<f32>> = (0..20000).map(|_| stereo_tone(0.1, 0.5)).collect();
+        let h = fake_harness(script);
+        let dir = temp_dir("cap-load");
+        let p = dir.join("long.wav");
+        write_wav(&p, &vec![0.05; 44100 * 300], 1, 44100);
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(&json!({"id":2,"cmd":"load","path":p}).to_string());
+        h.send(r#"{"id":3,"cmd":"capture_stop"}"#);
+        assert_eq!(h.reply(3)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":4,"cmd":"cancel"}"#);
+        h.reply(2);
+        h.send(r#"{"id":5,"cmd":"capture_stop"}"#);
+        assert_eq!(h.reply(5)["source"], json!("capture"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tiny_max_seconds_is_rejected() {
+        let h = fake_harness(vec![]);
+        let dir = temp_dir("cap-tiny");
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir,"max_seconds":0.1}).to_string());
+        assert_eq!(h.reply(1)["error"]["code"], json!("bad_request"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn symlinked_dest_dir_with_trailing_slash_is_refused() {
+        let h = fake_harness(vec![]);
+        let dir = temp_dir("cap-link");
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), dir.join("link")).unwrap();
+        let d = format!("{}/link/", dir.display());
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":d}).to_string());
+        assert_eq!(h.reply(1)["error"]["code"], json!("io"));
+        std::fs::write(dir.join("outside/audio.m4a"), b"x").unwrap();
+        let d = format!("{}/link/.", dir.display());
+        h.send(&json!({"id":2,"cmd":"load","url":"https://youtu.be/dQw4w9WgXcQ","dest_dir":d}).to_string());
+        assert_eq!(h.reply(2)["error"]["code"], json!("io"));
         std::fs::remove_dir_all(dir).ok();
     }
 }

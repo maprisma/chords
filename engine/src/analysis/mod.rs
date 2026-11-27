@@ -29,6 +29,9 @@ pub struct ChordOut {
 pub struct Analysis {
     pub key: Option<KeyOut>,
     pub tempo_bpm: f64,
+    /// Half and double tempo (40…240 BPM) for a "half time / double time"
+    /// choice: slow strummed songs are often tracked at double tempo.
+    pub tempo_alternatives: Vec<f64>,
     pub beats: Vec<f64>,
     pub downbeats: Vec<f64>,
     pub chords: Vec<ChordOut>,
@@ -74,15 +77,47 @@ pub fn analyse(
     }
     bounds.push(duration);
     let segs = chords::beat_sync(&chroma.frames, chroma.hop_s, chroma.offset_s, &bounds);
-    let (mut spans, _) = chords::decode(&segs);
+    // Key from the duration-weighted, normalised beat chroma.
+    let mut sum = [0.0f32; 12];
+    for s in &segs {
+        let tn = s.treble.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let bn = s.bass.iter().cloned().fold(0.0f32, f32::max);
+        let d = (s.end - s.start) as f32;
+        for pc in 0..12 {
+            if tn > 1e-6 {
+                sum[pc] += d * s.treble[pc] / tn;
+            }
+            if bn > 1e-6 {
+                sum[pc] += 0.5 * d * s.bass[pc] / bn;
+            }
+        }
+    }
+    let key = chords::find_key(&sum);
+    // Pass 1 finds the bar lines, pass 2 prefers chord changes on them.
+    let (spans1, _) = chords::decode(&segs, key.as_ref(), None);
+    let phase1 = chords::downbeat_phase(&br.beats, &spans1, &segs);
+    let on_bar: Vec<bool> = segs
+        .iter()
+        .map(|s| {
+            br.beats
+                .iter()
+                .position(|b| (b - s.start).abs() < 1e-6)
+                .is_some_and(|j| j % 4 == phase1)
+        })
+        .collect();
+    let (mut spans, _) = if br.beats.len() >= 8 {
+        chords::decode(&segs, key.as_ref(), Some(&on_bar))
+    } else {
+        (spans1, Vec::new())
+    };
 
-    // Minimum length: half a beat; shorter spans join a neighbour.
+    // Minimum length: one beat (with jitter); shorter spans join a neighbour.
     let mut lens: Vec<f64> = segs.iter().map(|s| s.end - s.start).collect();
     lens.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let beat_len = lens.get(lens.len() / 2).copied().unwrap_or(0.5);
     let mut i = 0;
     while spans.len() > 1 && i < spans.len() {
-        if spans[i].end - spans[i].start < 0.5 * beat_len {
+        if spans[i].end - spans[i].start < 0.75 * beat_len {
             if i + 1 < spans.len() {
                 spans[i + 1].start = spans[i].start;
             } else {
@@ -108,22 +143,6 @@ pub fn analyse(
         last.end = duration;
     }
 
-    // Key from the duration-weighted, normalised beat chroma.
-    let mut sum = [0.0f32; 12];
-    for s in &segs {
-        let tn = s.treble.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let bn = s.bass.iter().cloned().fold(0.0f32, f32::max);
-        let d = (s.end - s.start) as f32;
-        for pc in 0..12 {
-            if tn > 1e-6 {
-                sum[pc] += d * s.treble[pc] / tn;
-            }
-            if bn > 1e-6 {
-                sum[pc] += 0.5 * d * s.bass[pc] / bn;
-            }
-        }
-    }
-    let key = chords::find_key(&sum);
     let flats = key.as_ref().map(|k| k.uses_flats()).unwrap_or(false);
 
     let phase = chords::downbeat_phase(&br.beats, &spans, &segs);
@@ -147,6 +166,11 @@ pub fn analyse(
             confidence: r3(k.confidence as f64),
         }),
         tempo_bpm: (br.tempo_bpm * 10.0).round() / 10.0,
+        tempo_alternatives: [br.tempo_bpm / 2.0, br.tempo_bpm * 2.0]
+            .into_iter()
+            .filter(|t| br.tempo_bpm > 0.0 && (40.0..=240.0).contains(t))
+            .map(|t| (t * 10.0).round() / 10.0)
+            .collect(),
         beats: br.beats.iter().map(|b| r3(*b)).collect(),
         downbeats,
         chords: chords_out,
@@ -208,7 +232,7 @@ mod tests {
             (voicing(4, &[0, 4, 7, 10]), 4), // E7
         ];
         let a = run(&seq, 100.0);
-        assert_eq!(labels(&a), vec!["Am7", "Fmaj7", "Dsus4", "D", "E7"], "{:?}", a.chords);
+        assert_eq!(labels(&a), vec!["Am7", "Fmaj7", "Dsus4", "D", "E7"], "{:?} {:?}", a.key, a.chords);
     }
 
     #[test]

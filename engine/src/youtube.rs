@@ -167,7 +167,9 @@ pub fn parse_player(v: &Value) -> EResult<PlayerInfo> {
 pub fn select_stream(formats: &[Fmt]) -> EResult<Fmt> {
     let usable: Vec<&Fmt> = formats
         .iter()
-        .filter(|f| f.mime.starts_with("audio/mp4") && f.url.is_some() && !f.drm && f.default_track)
+        // AAC only (mp4a): symphonia cannot decode ec-3 / ac-3 in MP4.
+        .filter(|f| f.mime.starts_with("audio/mp4") && f.mime.contains("mp4a"))
+        .filter(|f| f.url.is_some() && !f.drm && f.default_track)
         .collect();
     if usable.is_empty() {
         return Err(unavailable("no m4a/AAC audio stream offered"));
@@ -208,11 +210,15 @@ pub fn download(
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Downloaded> {
     let id = video_id(url)?;
+    let dest_dir = &fsutil::clean_dir(dest_dir)?;
     fsutil::ensure_real_dir(dest_dir)?;
     let path = dest_dir.join(AUDIO_FILE);
     if fsutil::is_regular_nonempty(&path) {
         progress(1.0);
         return Ok(Downloaded { path, title: None, reused: true });
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -230,6 +236,8 @@ pub fn download(
     {
         fsutil::discard(&t);
     }
+    // Do not wait for a hanging DNS lookup after a cancel.
+    rt.shutdown_background();
     r
 }
 
@@ -296,6 +304,22 @@ pub fn find_visitor_data(html: &str) -> Option<String> {
     valid_visitor(v).then(|| v.to_string())
 }
 
+/// A refused player request (4xx) lets the next client try; 5xx is a
+/// network problem.
+pub fn player_status_error(status: u16) -> EngineError {
+    if (400..500).contains(&status) {
+        unavailable(format!("YouTube API refused this client: HTTP {status}"))
+    } else {
+        EngineError::new(ErrorCode::Network, format!("YouTube API: HTTP {status}"))
+    }
+}
+
+/// Largest body we read for one answer: a whole file (HTTP 200 on the first
+/// request) may be up to the 60 MB limit, a range at most two chunks.
+pub fn body_cap(status: u16, start: u64) -> usize {
+    if status == 200 && start == 0 { MAX_BYTES as usize + 1 } else { (CHUNK * 2) as usize }
+}
+
 async fn player_request(http: &reqwest::Client, c: &Client, id: &str, visitor: Option<&str>) -> EResult<PlayerInfo> {
     let mut client = json!({
         "clientName": c.name, "clientVersion": c.version, "userAgent": c.user_agent,
@@ -318,7 +342,7 @@ async fn player_request(http: &reqwest::Client, c: &Client, id: &str, visitor: O
     }
     let resp = req.send().await.map_err(net_err)?;
     if !resp.status().is_success() {
-        return err(ErrorCode::Network, format!("YouTube API: HTTP {}", resp.status()));
+        return Err(player_status_error(resp.status().as_u16()));
     }
     let bytes = read_capped(resp, MAX_API_BYTES).await?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| net_err("YouTube API answer is not JSON"))?;
@@ -387,7 +411,7 @@ async fn fetch(
                 .map_err(net_err)?;
             let st = resp.status().as_u16();
             if st == 200 || st == 206 {
-                Ok((st, read_capped(resp, (CHUNK * 2) as usize).await?))
+                Ok((st, read_capped(resp, body_cap(st, start)).await?))
             } else {
                 Ok((st, Vec::new()))
             }
@@ -554,7 +578,7 @@ mod tests {
     #[test]
     fn oversized_streams_are_too_long_not_unavailable() {
         let v = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"lengthSeconds": "800"},
-            "streamingData": {"adaptiveFormats": [fmt(140, "audio/mp4", 130000, MAX_BYTES + 1)]}});
+            "streamingData": {"adaptiveFormats": [fmt(140, "audio/mp4; codecs=\"mp4a.40.2\"", 130000, MAX_BYTES + 1)]}});
         let p = parse_player(&v).unwrap();
         assert_eq!(select_stream(&p.formats).unwrap_err().code, ErrorCode::TooLong);
         let none = parse_player(&json!({"playabilityStatus": {"status": "OK"}})).unwrap();
@@ -661,5 +685,30 @@ mod tests {
         let dec = crate::decode::decode_file(&d.path, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert!((dec.duration() - 151.0).abs() < 3.0, "duration {}", dec.duration());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn refused_player_request_falls_through_to_next_client() {
+        for st in [400, 403, 429] {
+            assert_eq!(player_status_error(st).code, ErrorCode::YoutubeUnavailable, "{st}");
+        }
+        assert_eq!(player_status_error(503).code, ErrorCode::Network);
+    }
+
+    #[test]
+    fn whole_file_answer_may_be_large() {
+        assert!(body_cap(200, 0) > 6 * 1024 * 1024);
+        assert_eq!(body_cap(206, 0), (CHUNK * 2) as usize);
+        assert_eq!(body_cap(200, CHUNK), (CHUNK * 2) as usize);
+    }
+
+    #[test]
+    fn dolby_mp4_streams_are_not_chosen() {
+        let v = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"lengthSeconds": "200"},
+            "streamingData": {"adaptiveFormats": [
+                fmt(328, "audio/mp4; codecs=\"ec-3\"", 384000, 9_000_000),
+                fmt(140, "audio/mp4; codecs=\"mp4a.40.2\"", 130000, 3_000_000),
+            ]}});
+        assert_eq!(select_stream(&parse_player(&v).unwrap().formats).unwrap().itag, 140);
     }
 }

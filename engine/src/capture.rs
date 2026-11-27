@@ -1,5 +1,5 @@
 //! "Listen": record what the desktop plays (the monitor of the default
-//! PipeWire sink) through the linked libpipewire, then save it as FLAC.
+//! PipeWire sink) through the linked libpipewire, then save it as WAV.
 //!
 //! Split in three parts so the logic is testable without PipeWire:
 //! - [`Recorder`]: pure state machine fed with interleaved f32 blocks
@@ -172,6 +172,17 @@ pub struct Format {
     pub channels: usize,
 }
 
+/// Accept only formats the recorder and the player can handle.
+pub fn validate_format(f: Format) -> EResult<Format> {
+    if f.channels == 0 || f.channels > 8 {
+        return err(ErrorCode::NoAudioDevice, format!("capture has {} channels", f.channels));
+    }
+    if !(crate::decode::MIN_RATE..=crate::decode::MAX_RATE).contains(&f.rate) {
+        return err(ErrorCode::NoAudioDevice, format!("capture rate {} Hz is not supported", f.rate));
+    }
+    Ok(f)
+}
+
 /// A source of interleaved f32 blocks.
 pub trait Backend: Send {
     /// Start delivering blocks into `tx`; returns the format. Blocks stop
@@ -236,14 +247,41 @@ fn pw_thread(
     };
 
     struct Ud {
-        tx: SyncSender<Vec<f32>>,
+        tx: Option<SyncSender<Vec<f32>>>,
         ready: Option<std::sync::mpsc::Sender<EResult<Format>>>,
-        channels: u32,
+        format: Option<Format>,
+        ml: pw::main_loop::MainLoopRc,
     }
-    let ud = Ud { tx, ready: Some(ready.clone()), channels: 0 };
+    impl Ud {
+        /// Stop: fail the start, or end the recording (dropping `tx` makes
+        /// the session see `source_ended`).
+        fn end(&mut self, why: String) {
+            if let Some(r) = self.ready.take() {
+                let _ = r.send(Err(EngineError::new(ErrorCode::NoAudioDevice, why)));
+            }
+            self.tx = None;
+            self.ml.quit();
+        }
+    }
+    let ud = Ud { tx: Some(tx), ready: Some(ready.clone()), format: None, ml: mainloop.clone() };
     let ml = mainloop.clone();
+    // PipeWire going away (restart, crash) ends the capture.
+    let ml_core = mainloop.clone();
+    let _core_listener = core
+        .add_listener_local()
+        .error(move |id, _seq, _res, _msg| {
+            if id == pw::core::PW_ID_CORE {
+                ml_core.quit();
+            }
+        })
+        .register();
     let listener = stream
         .add_local_listener_with_user_data(ud)
+        .state_changed(|_, ud, _old, new| match new {
+            pw::stream::StreamState::Error(e) => ud.end(format!("PipeWire stream error: {e}")),
+            pw::stream::StreamState::Unconnected => ud.end("PipeWire disconnected the stream".into()),
+            _ => {}
+        })
         .param_changed(|_, ud, id, param| {
             let Some(param) = param else { return };
             if id != pw::spa::param::ParamType::Format.as_raw() {
@@ -257,16 +295,31 @@ fn pw_thread(
             if info.parse(param).is_err() {
                 return;
             }
-            ud.channels = info.channels();
-            if let Some(r) = ud.ready.take() {
-                let _ = r.send(Ok(Format { rate: info.rate(), channels: info.channels() as usize }));
+            let f = Format { rate: info.rate(), channels: info.channels() as usize };
+            if info.format() != spa::param::audio::AudioFormat::F32LE {
+                return ud.end(format!("PipeWire offered {:?}, not F32LE", info.format()));
+            }
+            if let Err(e) = validate_format(f) {
+                return ud.end(e.message);
+            }
+            match ud.format {
+                None => {
+                    ud.format = Some(f);
+                    if let Some(r) = ud.ready.take() {
+                        let _ = r.send(Ok(f));
+                    }
+                }
+                // A format change mid-recording ends it (the recorder keeps one format).
+                Some(old) if old != f => ud.end("the capture format changed".into()),
+                Some(_) => {}
             }
         })
         .process(|stream, ud| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            if ud.channels == 0 {
+            if ud.format.is_none() {
                 return;
             }
+            let Some(tx) = ud.tx.as_ref() else { return };
             let datas = buffer.datas_mut();
             let Some(data) = datas.first_mut() else { return };
             let size = data.chunk().size() as usize;
@@ -278,7 +331,7 @@ fn pw_thread(
                     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
                 // Never block the PipeWire thread; drop a block if the
                 // session thread is behind.
-                let _ = ud.tx.try_send(block);
+                let _ = tx.try_send(block);
             }
         })
         .register();
@@ -393,6 +446,7 @@ pub fn wav_bytes(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
 /// (O_EXCL | O_NOFOLLOW, mode 0600) renamed over the target. `dir` itself
 /// must be a real directory, not a symlink.
 pub fn write_wav(dir: &Path, samples: &[f32], channels: usize, rate: u32) -> EResult<PathBuf> {
+    let dir = &crate::fsutil::clean_dir(dir)?;
     crate::fsutil::check_real_dir(dir)?;
     let target = dir.join(AUDIO_FILE);
     crate::fsutil::write_atomic(&target, &wav_bytes(samples, channels, rate))?;
@@ -425,7 +479,7 @@ pub fn run_session(
     format: Format,
     max_seconds: f64,
     stop_on_silence: bool,
-    ctl: Receiver<Ctl>,
+    ctl: &Receiver<Ctl>,
     sink: &dyn SessionSink,
 ) {
     let mut rec = Recorder::new(format.rate, format.channels, max_seconds, stop_on_silence);
@@ -661,7 +715,7 @@ pub mod tests {
         let (ctl_tx, ctl_rx) = mpsc::channel();
         let log = Arc::new(Log::default());
         let l2 = log.clone();
-        let th = std::thread::spawn(move || run_session(be, rx, f, 900.0, true, ctl_rx, &*l2));
+        let th = std::thread::spawn(move || run_session(be, rx, f, 900.0, true, &ctl_rx, &*l2));
         let t0 = std::time::Instant::now();
         while !log.0.lock().unwrap().iter().any(|s| s.starts_with("auto")) {
             assert!(t0.elapsed() < Duration::from_secs(10));
@@ -684,7 +738,7 @@ pub mod tests {
         let (ctl_tx, ctl_rx) = mpsc::channel();
         let log = Arc::new(Log::default());
         let l2 = log.clone();
-        let th = std::thread::spawn(move || run_session(be, rx, f, 900.0, true, ctl_rx, &*l2));
+        let th = std::thread::spawn(move || run_session(be, rx, f, 900.0, true, &ctl_rx, &*l2));
         std::thread::sleep(Duration::from_millis(50));
         ctl_tx.send(Ctl::Cancel(serde_json::json!(2))).unwrap();
         th.join().unwrap();

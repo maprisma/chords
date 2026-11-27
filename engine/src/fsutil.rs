@@ -13,8 +13,30 @@ fn io(m: String) -> EngineError {
     EngineError::new(ErrorCode::Io, m)
 }
 
+/// Normalise a folder path: `..` is refused, `.` and trailing slashes are
+/// dropped. lstat(2) follows a symlink when the path ends in `/`, `/.` or
+/// `..`, so every symlink check must run on the cleaned path.
+pub fn clean_dir(dir: &Path) -> EResult<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in dir.components() {
+        match c {
+            Component::ParentDir => {
+                return err(ErrorCode::Io, format!("{}: `..` is not allowed", dir.display()));
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return err(ErrorCode::Io, "empty folder path");
+    }
+    Ok(out)
+}
+
 /// `dir` must exist as a real directory (not a symlink to one).
 pub fn check_real_dir(dir: &Path) -> EResult<()> {
+    let dir = &clean_dir(dir)?;
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_symlink() => err(ErrorCode::Io, format!("{} is a symlink", dir.display())),
         Ok(m) if m.is_dir() => Ok(()),
@@ -25,6 +47,7 @@ pub fn check_real_dir(dir: &Path) -> EResult<()> {
 
 /// Create `dir` (mode 0700) when missing, then check it is a real directory.
 pub fn ensure_real_dir(dir: &Path) -> EResult<()> {
+    let dir = &clean_dir(dir)?;
     if std::fs::symlink_metadata(dir).is_err() {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
@@ -158,6 +181,23 @@ mod tests {
         assert!(tmp.exists());
         cleanup_where(|p| p.starts_with(&dir));
         assert!(!tmp.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn trailing_slash_dot_and_dotdot_do_not_hide_a_symlink() {
+        let dir = crate::decode::tests::temp_dir("fs4");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        for p in ["link/", "link/.", "link/./", "link/sub/.."] {
+            let path = PathBuf::from(format!("{}/{p}", dir.display()));
+            assert_eq!(check_real_dir(&path).unwrap_err().code, ErrorCode::Io, "{p}");
+            assert!(ensure_real_dir(&path).is_err(), "{p}");
+        }
+        assert_eq!(clean_dir(Path::new("/a/./b/")).unwrap(), PathBuf::from("/a/b"));
+        assert!(check_real_dir(&PathBuf::from(format!("{}/outside/", dir.display()))).is_ok());
         std::fs::remove_dir_all(dir).ok();
     }
 }
