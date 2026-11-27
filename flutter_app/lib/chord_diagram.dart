@@ -26,7 +26,7 @@ class DiagramLayout {
   double get gridHeight => size.height - top - bottom;
   double get stringGap => gridWidth / 5;
   double get fretGap => gridHeight / frets;
-  double get dotRadius => min(stringGap, fretGap) * .38;
+  double get dotRadius => min(stringGap, fretGap) * .42;
 
   /// x of string [s] (0 = low E): low E at the left, or at the right when left-handed.
   double stringX(int s) => left + stringGap * (leftHanded ? 5 - s : s);
@@ -145,7 +145,7 @@ class ChordDiagramPainter extends CustomPainter {
           ..strokeWidth = stroke * 1.4);
       }
       if (showFingers && shape.fingers[s] > 0 && k > .6 && !(underBarre && s != b.toStringIndex)) {
-        _text(canvas, '${shape.fingers[s]}', c, r * 1.25, colors.onDot, center: true, bold: true);
+        _text(canvas, '${shape.fingers[s]}', c, r * 1.45, colors.onDot, center: true, bold: true);
       }
     }
   }
@@ -198,7 +198,7 @@ class ChordDiagram extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (showName)
-            Text(name, style: (width > 120 ? text.headlineSmall : text.titleSmall)?.copyWith(color: highlight ? Theme.of(context).colorScheme.primary : null, fontWeight: FontWeight.w600), maxLines: 1),
+            Text(name, style: (width > 140 ? text.headlineSmall : (width >= 88 ? text.titleMedium : text.titleSmall))?.copyWith(color: highlight ? Theme.of(context).colorScheme.primary : null, fontWeight: FontWeight.w600), maxLines: 1),
           if (shape == null)
             // an exotic chord without a voicing in the table
             Tooltip(

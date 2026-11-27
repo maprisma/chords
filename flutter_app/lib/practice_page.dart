@@ -112,7 +112,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     if (p == null || sheet == null) return const SizedBox.shrink();
     final subtitle = [
       if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
-      if (!p.hasAudio) trf('No audio: a clock plays the chords at {0} BPM', [(m.base!.tempo ?? 90).round()]),
+      if (!p.hasAudio) trf('No audio: a clock plays the chords at {0} BPM', [(m.shownTempo ?? 90).round()]),
       if (p.hasAudio && m.options.transpose != 0) tr('Transposed: the recording still sounds in its own key'),
     ].join(' · ');
     return Focus(
@@ -257,7 +257,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                 ),
               ),
               const SizedBox(height: AppSpace.md),
-              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _beatsAndStrum(context, p, beatInBar, beatFrac))),
+              _beatsAndStrum(context, p, beatInBar, beatFrac),
             ],
           ),
         );

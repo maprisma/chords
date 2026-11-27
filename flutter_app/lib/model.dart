@@ -31,6 +31,9 @@ class ImportJob {
 
   /// Listen started from a YouTube link.
   String? url;
+
+  /// Listen: the engine is recording (capture_start answered).
+  bool started = false;
   bool get listening => stage == 'capture';
 }
 
@@ -215,7 +218,6 @@ class ChordsModel extends ChangeNotifier {
       case PositionEvent(:final t, :final playing):
         practice?.enginePosition(t, playing);
       case CaptureEvent(:final seconds, :final level, :final silent):
-        _quietTicks = 0;
         final j = job;
         if (j != null && j.listening && !j.cancelled) {
           j.seconds = seconds;
@@ -225,6 +227,17 @@ class ChordsModel extends ChangeNotifier {
         }
       case CaptureStoppedEvent():
         if (job?.listening == true) unawaited(stopListening());
+      case EngineExitedEvent():
+        // nothing to tell the engine: it is gone (a request would start a new one)
+        _loaded = null;
+        practice?.enginePosition(practice!.position.value, false);
+        final j = job;
+        if (j != null && j.listening && !j.cancelled) {
+          j.cancelled = true;
+          _discard(j.entryId);
+          _endJob();
+          notice(tr('The audio engine stopped.'));
+        }
     }
   }
 
@@ -262,7 +275,6 @@ class ChordsModel extends ChangeNotifier {
     final j = job;
     if (j == null || j.cancelled) return;
     j.cancelled = true;
-    _captureWatch?.cancel();
     if (j.stage == 'ai') {
       services.ai.cancel();
     } else {
@@ -411,8 +423,8 @@ class ChordsModel extends ChangeNotifier {
         await engine.captureCancel().catchError((_) {});
         return;
       }
-      _quietTicks = 0;
-      _captureWatch = Timer.periodic(const Duration(seconds: 1), (_) => _watchCapture(j));
+      j.started = true;
+      notifyListeners();
     } on Object catch (e) {
       if (j.cancelled) return;
       _discard(j.entryId);
@@ -423,33 +435,12 @@ class ChordsModel extends ChangeNotifier {
 
   bool _stopping = false;
 
-  /// The engine sends `capture` about five times a second; when they stop coming the engine is
-  /// gone (it has no event for that): Listen ends instead of hanging.
-  Timer? _captureWatch;
-  /// Seconds (watch ticks) since the last capture event.
-  int _quietTicks = 0;
-  static const captureSilenceSeconds = 5;
-
-  void _watchCapture(ImportJob j) {
-    if (job != j || !j.listening || j.cancelled) {
-      _captureWatch?.cancel();
-      return;
-    }
-    if (++_quietTicks < captureSilenceSeconds) return;
-    _captureWatch?.cancel();
-    j.cancelled = true;
-    unawaited(engine.captureCancel().catchError((_) {}));
-    _discard(j.entryId);
-    _endJob();
-    notice(tr('The audio engine stopped.'));
-  }
-
   /// Stop: the recording is saved and analysed like any import.
   Future<void> stopListening() async {
     final j = job;
-    if (j == null || !j.listening || _stopping || j.entryId == null) return;
+    // Stop before the recording has started does nothing (the button waits for it too)
+    if (j == null || !j.listening || !j.started || _stopping || j.entryId == null) return;
     _stopping = true;
-    _captureWatch?.cancel();
     j.stage = 'decode';
     j.fraction = null;
     notifyListeners();
@@ -651,8 +642,8 @@ class ChordsModel extends ChangeNotifier {
     practice?.dispose();
     practice = null;
     currentId = id;
-    _load(id);
     practiceState = library.readPractice(id);
+    _load(id);
     options = SheetOptions.of(practiceState);
     tips = null;
     corrections = null;
@@ -664,12 +655,44 @@ class ChordsModel extends ChangeNotifier {
     final e = library.get(id)!;
     current = e;
     analysis = library.readAnalysis(id);
-    var song = library.readSong(id) ?? Song(title: e.title, artist: e.artist, key: e.key);
+    final saved = library.readSong(id);
+    var song = saved ?? Song(title: e.title, artist: e.artist, key: e.key);
     final a = analysis;
     if (a != null) {
-      song = song.copyWith(timeline: a.chords, key: song.key ?? a.key?.key, tempo: song.tempo ?? (a.tempoBpm > 0 ? a.tempoBpm : null));
+      final tempo = song.tempo ?? (a.tempoBpm > 0 ? a.tempoBpm : null);
+      final key = song.key ?? a.key?.key;
+      var timeline = a.chords;
+      if (mainChordsOnly) {
+        timeline = Simplifier.cleanTimeline(timeline, barSeconds: Simplifier.barSeconds(a.beats, tempo: a.tempoBpm), key: a.key?.key);
+        // a sheet made from the detection and not edited since is made again from the main chords
+        if (saved == null || _untouched(saved, a)) {
+          final made = Simplifier.fromTimeline(timeline, a.beats, downbeats: a.downbeats, title: song.title.isEmpty ? e.title : song.title, artist: song.artist, key: key, tempo: tempo);
+          song = made.copyWith(capo: song.capo);
+        }
+      }
+      song = song.copyWith(timeline: timeline, key: key, tempo: tempo);
     }
     base = song;
+  }
+
+  /// [saved] is the sheet the detection made (no words, the same chords in the same order).
+  static bool _untouched(Song saved, AnalysisResult a) {
+    if (songHasLyrics(saved)) return false;
+    final made = Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats);
+    return listEquals(saved.allChords, made.allChords);
+  }
+
+  /// Main chords only: stray detected chords folded into the song's main chords. Chosen per
+  /// song; until then on for detected songs (audio file, YouTube, Listen).
+  bool get mainChordsOnly =>
+      practiceState.mainChords ?? const {SourceKind.file, SourceKind.youtube, SourceKind.capture}.contains(current?.source.kind);
+
+  /// Whether the toggle means anything: the song has a detection.
+  bool get hasDetection => analysis != null && analysis!.chords.isNotEmpty;
+
+  void setMainChordsOnly(bool on) {
+    _savePractice(practiceState.copyWith(mainChords: on));
+    _reloadCurrent();
   }
 
   void _reloadCurrent() {
@@ -728,17 +751,19 @@ class ChordsModel extends ChangeNotifier {
   }
 
   /// The ChordPro editor's text saved as the sheet (chord names as ChordPro writes them).
-  bool saveText(String text) {
-    final id = currentId;
-    if (id == null) return false;
+  bool saveText(String text, {String? id}) {
+    id ??= currentId;
+    if (id == null || library.get(id) == null) return false;
     final song = ChordPro.parse(text);
     try {
-      library.writeSong(id, song.title.isEmpty ? song.copyWith(title: current?.title) : song);
+      library.writeSong(id, song.title.isEmpty ? song.copyWith(title: library.get(id)?.title) : song);
     } on Object catch (e) {
-      notice(errorText(e));
+      if (!_disposed) notice(errorText(e));
       return false;
     }
-    _reloadCurrent();
+    // the window may be closing: the draft is on disk, nothing more to show
+    if (_disposed) return true;
+    if (id == currentId) _reloadCurrent();
     refresh();
     return true;
   }
@@ -788,7 +813,7 @@ class ChordsModel extends ChangeNotifier {
   void applyCorrections() {
     final id = currentId, r = corrections, a = analysis;
     if (id == null || r == null || a == null) return;
-    final fixed = AnalysisResult(key: a.key, tempoBpm: a.tempoBpm, beats: a.beats, downbeats: a.downbeats, chords: r.applyTo(a.chords));
+    final fixed = AnalysisResult(key: a.key, tempoBpm: a.tempoBpm, beats: a.beats, downbeats: a.downbeats, chords: r.applyTo(a.chords), tempoAlternatives: a.tempoAlternatives);
     library.writeAnalysis(id, fixed);
     final old = library.readSong(id);
     if (old == null || !songHasLyrics(old)) library.writeSong(id, _fromAnalysis(fixed, library.get(id)!));
@@ -862,10 +887,12 @@ class ChordsModel extends ChangeNotifier {
     return t.isEmpty || t.startsWith('.') ? 'song' : (t.length > 80 ? t.substring(0, 80) : t);
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     practice?.dispose();
-    _captureWatch?.cancel();
     _engineEvents?.cancel();
     unawaited(_engine?.dispose());
     _notices.close();
@@ -916,7 +943,8 @@ class PracticeController extends ChangeNotifier {
     final s = m.sheet;
     final id = m.currentId;
     if (s == null || id == null) return;
-    final recorded = m.analysis?.chords ?? const <TimedChord>[];
+    // the detection as shown (main chords only when chosen)
+    final recorded = m.analysis == null ? const <TimedChord>[] : (m.base!.timeline ?? const <TimedChord>[]);
     hasAudio = m.library.audioFilePath(id) != null && recorded.isNotEmpty;
     strum = m.strum;
     if (hasAudio) {
@@ -925,7 +953,8 @@ class PracticeController extends ChangeNotifier {
       final d = m.current?.durationSeconds ?? 0;
       duration = d > 0 ? d : (timeline.isEmpty ? 0 : timeline.last.end);
     } else {
-      final bpm = (m.base!.tempo ?? 90).clamp(40, 220).toDouble();
+      // the clock plays at the tempo shown (half or double time included)
+      final bpm = ((m.base!.tempo ?? 90) * m.tempoFactor).clamp(20, 440).toDouble();
       final beat = 60 / bpm;
       final chords = s.played.allChords;
       timeline = [
@@ -934,11 +963,12 @@ class PracticeController extends ChangeNotifier {
       duration = timeline.isEmpty ? 0 : timeline.last.end;
       beats = [for (var t = 0.0; t < duration - 1e-6; t += beat) t];
     }
-    beats = scaleBeats(beats, m.tempoFactor);
+    // the recording's beats read at half or double time (the clock's are already)
+    if (hasAudio) beats = scaleBeats(beats, m.tempoFactor);
     if (position.value > duration) position.value = 0;
     // a loop saved for a longer version of the song is dropped
     final a = loopA, b = loopB;
-    if (a != null && (a >= duration || (b != null && (b <= a || b > duration + .01)))) {
+    if (a != null && (a < 0 || a >= duration || (b != null && (b <= a || b > duration + .01)))) {
       loopA = null;
       loopB = null;
       m._savePracticeTiming(clearLoop: true);
@@ -1020,7 +1050,10 @@ class PracticeController extends ChangeNotifier {
       await model.engine.play();
       if (stop()) {
         // too late to keep it from starting: stop it again
+        playing = false;
         await model.engine.pause();
+        // a "playing" report that was on its way meanwhile doesn't count
+        playing = false;
         return;
       }
       playing = true;

@@ -218,6 +218,7 @@ final class PracticeState {
     this.reduce = false,
     this.strum,
     this.tempoFactor = 1.0,
+    this.mainChords,
   });
 
   final double speed;
@@ -237,6 +238,9 @@ final class PracticeState {
   /// detected. Any other value counts as 1.0.
   final double tempoFactor;
 
+  /// Main chords only ([Simplifier.cleanTimeline] on detected songs); null: not chosen yet.
+  final bool? mainChords;
+
   /// The strumming pattern for Practice (from Ask AI's beginner tips), e.g. `D DU UDU`.
   final String? strum;
 
@@ -254,6 +258,7 @@ final class PracticeState {
     String? strum,
     bool clearStrum = false,
     double? tempoFactor,
+    bool? mainChords,
   }) => PracticeState(
     speed: (speed ?? this.speed).clamp(0.5, 1.0),
     loopStart: clearLoop ? null : (loopStart ?? this.loopStart),
@@ -265,6 +270,7 @@ final class PracticeState {
     reduce: reduce ?? this.reduce,
     strum: clearStrum ? null : (validStrum(strum) ? strum!.toUpperCase() : this.strum),
     tempoFactor: validTempoFactor(tempoFactor) ? tempoFactor! : this.tempoFactor,
+    mainChords: mainChords ?? this.mainChords,
   );
 
   Map<String, Object?> toJson() => {
@@ -276,6 +282,7 @@ final class PracticeState {
       'view': {'transpose': transpose, 'capo': ?capo, 'easy': easy, 'reduce': reduce},
     'strum': ?strum,
     if (tempoFactor != 1.0) 'tempo_factor': tempoFactor,
+    'main_chords': ?mainChords,
   };
 
   factory PracticeState.fromJson(Map<String, Object?> json) {
@@ -304,6 +311,11 @@ final class PracticeState {
       }
       loopStart = a is num ? a.toDouble() : null;
       loopEnd = b is num ? b.toDouble() : null;
+      // a loop must start at 0 or later and end after it starts; else there is none
+      if (loopStart == null || loopEnd == null || !loopStart.isFinite || !loopEnd.isFinite || loopStart < 0 || loopEnd <= loopStart) {
+        loopStart = null;
+        loopEnd = null;
+      }
     }
     // the sheet's view and the strum pattern: a broken value falls back to its default
     final view = json['view'] is Map ? json['view'] as Map : const {};
@@ -319,6 +331,7 @@ final class PracticeState {
       reduce: view['reduce'] == true,
       strum: validStrum(rawStrum) ? (rawStrum as String).toUpperCase() : null,
       tempoFactor: validTempoFactor(json['tempo_factor']) ? (json['tempo_factor'] as num).toDouble() : 1.0,
+      mainChords: json['main_chords'] is bool ? json['main_chords'] as bool : null,
     );
   }
 
@@ -334,10 +347,11 @@ final class PracticeState {
       easy == other.easy &&
       reduce == other.reduce &&
       strum == other.strum &&
-      tempoFactor == other.tempoFactor;
+      tempoFactor == other.tempoFactor &&
+      mainChords == other.mainChords;
 
   @override
-  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor);
+  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor, mainChords);
 }
 
 /// Metadata stored in `entry.json` for one song in the library.

@@ -35,7 +35,22 @@ class TestEngine implements EngineBackend {
   /// How long capture_start takes to answer.
   Duration captureStartDelay = Duration.zero;
 
-  /// No capture events at all (an engine that died while recording).
+  /// How long play() takes to answer (it reports playing first, as the engine does).
+  Duration playDelay = Duration.zero;
+
+  /// pause() sends no position event (a slow engine).
+  bool quietPause = false;
+
+  /// The engine process ends by itself.
+  void die([int code = 1]) {
+    _capture?.cancel();
+    _clock?.cancel();
+    capturing = false;
+    playing = false;
+    _emit(EngineExitedEvent(code));
+  }
+
+  /// No capture events at all (PipeWire delivers nothing while the sink is idle).
   bool silentCapture = false;
   bool capturing = false;
 
@@ -110,6 +125,10 @@ class TestEngine implements EngineBackend {
   Future<void> play() async {
     calls.add('play');
     playing = true;
+    if (playDelay > Duration.zero) {
+      _emit(PositionEvent(t: position, playing: true));
+      await Future<void>.delayed(playDelay);
+    }
     _clock?.cancel();
     _clock = Timer.periodic(tick, (_) {
       position += tick.inMicroseconds / 1e6 * factor;
@@ -129,7 +148,7 @@ class TestEngine implements EngineBackend {
     calls.add('pause');
     playing = false;
     _clock?.cancel();
-    _emit(PositionEvent(t: position, playing: false));
+    if (!quietPause) _emit(PositionEvent(t: position, playing: false));
   }
 
   @override

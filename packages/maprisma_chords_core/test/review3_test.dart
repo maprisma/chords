@@ -191,4 +191,52 @@ Future<void> main() async {
       expect(lib.list(sort: sort), isEmpty);
     }
   });
+
+  test('round 2: a loop starting below 0 or ending before it starts is no loop', () {
+    expect(PracticeState.fromJson({'loop': {'a': -5, 'b': 2}}).loopStart, isNull);
+    expect(PracticeState.fromJson({'loop': {'a': 3, 'b': 2}}).loopEnd, isNull);
+    final ok = PracticeState.fromJson({'loop': {'a': 1, 'b': 2}});
+    expect((ok.loopStart, ok.loopEnd), (1.0, 2.0));
+  });
+
+  test('round 2: the engine ending by itself is an event, and nothing respawns it', () async {
+    final tmp = Directory.systemTemp.createTempSync('chords-exit-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final spawns = File(p.join(tmp.path, 'spawns'));
+    final script = File(p.join(tmp.path, 'engine.dart'))
+      ..writeAsStringSync('''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  File(${jsonEncode(spawns.path)}).writeAsStringSync('x', mode: FileMode.append);
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final req = jsonDecode(line) as Map<String, dynamic>;
+    stdout.writeln(jsonEncode({'id': req['id'], 'ok': true, 'rate': 48000, 'channels': 2}));
+    await stdout.flush();
+    exit(1);
+  }
+}
+''');
+    final client = EngineClient(executable: Platform.resolvedExecutable, arguments: [script.path]);
+    addTearDown(client.dispose);
+    final events = <EngineEvent>[];
+    final sub = client.events.listen(events.add);
+    await client.captureStart(destDir: tmp.path);
+    for (var i = 0; i < 200 && events.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(events, [const EngineExitedEvent(1)]);
+    expect(spawns.readAsStringSync(), 'x', reason: 'one process; the event alone starts nothing');
+    final fake = FakeEngine();
+    final got = <EngineEvent>[];
+    final s2 = fake.events.listen(got.add);
+    await fake.captureStart(destDir: tmp.path);
+    fake.emitExited(3);
+    await Future<void>.delayed(Duration.zero);
+    expect(got, [const EngineExitedEvent(3)]);
+    expect(fake.capturing, isFalse);
+    await sub.cancel();
+    await s2.cancel();
+  });
 }

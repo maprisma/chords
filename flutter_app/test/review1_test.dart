@@ -114,13 +114,17 @@ void main() {
   });
 
   group('6: Listen', () {
-    testWidgets('no capture events (the engine died): Listen ends instead of hanging', (tester) async {
-      final w = await openWindow(tester, engine: TestEngine()..silentCapture = true);
+    testWidgets('the engine dying during Listen ends it (round 2: by the exit event, no respawn)', (tester) async {
+      final engine = TestEngine();
+      final w = await openWindow(tester, engine: engine);
       await tester.tap(find.byKey(const ValueKey('listen')));
-      await tester.pump(const Duration(seconds: 7));
+      await tester.pump(const Duration(seconds: 1));
+      engine.die();
+      await tester.pump(const Duration(milliseconds: 100));
       final m = w.state(tester).model;
       expect(m.busy, isFalse);
       expect(w.library.list(), isEmpty);
+      expect(engine.calls, isNot(contains('capture_cancel')), reason: 'a request would start a new engine');
       expect(find.text('The audio engine stopped.'), findsOneWidget);
       await tester.pumpAndSettle();
     });
@@ -329,6 +333,14 @@ void main() {
     home(tester, w).openWords(['--page', 'practice']);
     await tester.pumpAndSettle();
     expect(home(tester, w).section, Section.library);
+  });
+
+  testWidgets('18b: --page practice with a file: Practice once the import has opened the song', (tester) async {
+    final w = await openWindow(tester);
+    final src = File('${w.dir.path}/song.mp3')..writeAsBytesSync([1, 2, 3]);
+    home(tester, w).openWords(['--page', 'practice', src.path]);
+    await pumpUntil(tester, find.byKey(const ValueKey('practice-page')));
+    expect(home(tester, w).section, Section.practice);
   });
 
   testWidgets('20b: Listen instead while an import runs opens no browser', (tester) async {

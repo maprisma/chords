@@ -13,6 +13,24 @@ import 'chord_diagram.dart' show DiagramLayout;
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'sheet_page.dart' show sheetBlocks;
+
+/// The line under the PDF's title: key, capo and the tempo as shown (half/double time included).
+List<String> pdfFacts(SheetResult sheet, Song base, {double? tempo, NoteNaming noteNames = NoteNaming.standard}) => [
+  if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
+  if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
+  if ((tempo ?? base.tempo) != null) trf('{0} BPM', [(tempo ?? base.tempo)!.round()]),
+];
+
+/// Bars as lead-sheet rows for the monospace PDF: four bars a row, "| A      | F#m    |".
+List<String> leadSheetRows(List<List<Chord>> bars, String Function(Chord) name, {int perRow = 4}) {
+  final cells = [for (final b in bars) b.map(name).join(' ')];
+  final width = cells.fold<int>(6, (w, c) => c.length + 2 > w ? c.length + 2 : w);
+  return [
+    for (var r = 0; r < cells.length; r += perRow)
+      '| ${[for (final c in cells.skip(r).take(perRow)) c.padRight(width)].join('| ')}|',
+  ];
+}
 
 /// Fonts with wide character coverage when the system has them (no download, no program);
 /// else the PDF's built-in Helvetica/Courier with the text kept to Latin-1.
@@ -75,7 +93,7 @@ String _latin1(String s) => String.fromCharCodes(s.runes.map((r) => r <= 0xff ? 
   return (top.toString().trimRight(), lyric);
 }
 
-Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, NoteNaming noteNames = NoteNaming.standard, PdfFonts? fonts}) async {
+Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, NoteNaming noteNames = NoteNaming.standard, PdfFonts? fonts, double? tempo}) async {
   final f = fonts ?? PdfFonts.system();
   final clean = f.unicode ? (String s) => s : _latin1;
   final sans = f.sans ?? pw.Font.helvetica();
@@ -84,11 +102,7 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
   final monoBold = f.monoBold ?? f.mono ?? pw.Font.courierBold();
   final played = sheet.played;
   String name(Chord c) => chordName(c, noteNames);
-  final facts = [
-    if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
-    if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
-    if (base.tempo != null) trf('{0} BPM', [base.tempo!.round()]),
-  ];
+  final facts = pdfFacts(sheet, base, tempo: tempo, noteNames: noteNames);
   const ink = PdfColor.fromInt(0xff1c1c1c), soft = PdfColor.fromInt(0xff6b6b6b), accent = PdfColor.fromInt(0xff1f5fbf);
   final doc = pw.Document(title: clean(played.title), author: clean(played.artist), creator: 'Maprisma Chords');
   final chordStyle = pw.TextStyle(font: monoBold, fontSize: 10.5, color: accent);
@@ -123,19 +137,20 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
       pw.SizedBox(height: 16),
       for (final s in played.sections) ...[
         if (s.name.isNotEmpty) pw.Padding(padding: const pw.EdgeInsets.only(top: 8, bottom: 4), child: pw.Text(clean(s.name), style: pw.TextStyle(font: bold, fontSize: 11, color: accent))),
-        for (final l in s.lines)
-          if (l.comment != null)
-            pw.Text(clean(l.comment!), style: pw.TextStyle(font: sans, fontSize: 10, color: soft, fontStyle: pw.FontStyle.italic))
-          else if (!lineHasLyrics(l))
-            pw.Padding(padding: const pw.EdgeInsets.only(bottom: 3), child: pw.Text(clean('| ${[for (final c in l.chords) name(c.chord).padRight(6)].join('| ')}|'), style: chordStyle))
-          else
+        for (final block in sheetBlocks(s))
+          if (block is List<List<Chord>>)
+            for (final row in leadSheetRows(block, name))
+              pw.Padding(padding: const pw.EdgeInsets.only(bottom: 3), child: pw.Text(clean(row), style: chordStyle))
+          else if (block is SongLine && block.comment != null)
+            pw.Text(clean(block.comment!), style: pw.TextStyle(font: sans, fontSize: 10, color: soft, fontStyle: pw.FontStyle.italic))
+          else if (block is SongLine)
             pw.Padding(
               padding: const pw.EdgeInsets.only(bottom: 4),
               child: pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  if (l.chords.isNotEmpty) pw.Text(clean(chordLineFor(l, name).$1), style: chordStyle),
-                  pw.Text(clean(chordLineFor(l, name).$2), style: lyricStyle),
+                  if (block.chords.isNotEmpty) pw.Text(clean(chordLineFor(block, name).$1), style: chordStyle),
+                  pw.Text(clean(chordLineFor(block, name).$2), style: lyricStyle),
                 ],
               ),
             ),
@@ -209,7 +224,7 @@ Future<String?> exportSheet(BuildContext context, ChordsModel model, Map<String,
   if (sheet == null || base == null) return null;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: namingOf(settings['note_names'] as String?));
+    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: namingOf(settings['note_names'] as String?), tempo: model.shownTempo);
     final path = model.export(bytes);
     messenger
       ..hideCurrentSnackBar()

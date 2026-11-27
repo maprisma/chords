@@ -373,6 +373,122 @@ abstract final class Simplifier {
     );
   }
 
+  /// The length of a bar in seconds from [beats] (the median beat × [beatsPerBar]), else from
+  /// [tempo]; 2 s when neither is known.
+  static double barSeconds(List<double> beats, {double? tempo, int beatsPerBar = 4}) {
+    if (beats.length >= 3) {
+      final sorted = [...beats]..sort();
+      final gaps = [for (var i = 1; i < sorted.length; i++) sorted[i] - sorted[i - 1]]..sort();
+      final median = gaps[gaps.length ~/ 2];
+      if (median > 0) return median * beatsPerBar;
+    }
+    if (tempo != null && tempo > 0) return 60 / tempo * beatsPerBar;
+    return 2.0;
+  }
+
+  /// The detected timeline with its stray chords folded away: a chord that sounds less than
+  /// [minShare] of the song and never [minBars] bars in a row is replaced by the main chord it is
+  /// most like (most shared tones; then one in [key]'s scale; then a neighbour in the timeline;
+  /// then the longer-sounding one); a blip of at most a bar between two equal main chords
+  /// becomes that chord. Equal neighbours are joined. "No chord" stays as it is.
+  /// Nothing changes when no chord qualifies as main.
+  static List<TimedChord> cleanTimeline(
+    List<TimedChord> timeline, {
+    required double barSeconds,
+    MusicalKey? key,
+    double minShare = 0.04,
+    int minBars = 2,
+  }) {
+    final sorted = [...timeline]..sort((a, b) => a.start.compareTo(b.start));
+    final sounding = [for (final t in sorted) if (t.chord != null) t];
+    if (sounding.isEmpty) return sorted;
+    final total = sounding.fold<double>(0, (s, t) => s + t.duration);
+    if (total <= 0) return sorted;
+
+    // time per chord and its longest unbroken run
+    final time = <Chord, double>{};
+    final longest = <Chord, double>{};
+    Chord? runChord;
+    var run = 0.0;
+    for (final t in sorted) {
+      final c = t.chord;
+      if (c != null) time[c] = (time[c] ?? 0) + t.duration;
+      if (c != null && c == runChord) {
+        run += t.duration;
+      } else {
+        runChord = c;
+        run = t.duration;
+      }
+      if (c != null && run > (longest[c] ?? 0)) longest[c] = run;
+    }
+    final main = {
+      for (final c in time.keys)
+        if (time[c]! / total >= minShare || longest[c]! >= minBars * barSeconds * 0.9) c,
+    };
+    if (main.isEmpty || main.length == time.length) return _join(sorted);
+
+    final scale = key == null
+        ? null
+        : {
+            for (final i in key.mode == KeyMode.minor ? const [0, 2, 3, 5, 7, 8, 10] : const [0, 2, 4, 5, 7, 9, 11])
+              (key.root.pitchClass + i) % 12,
+          };
+    final out = <TimedChord>[];
+    for (var i = 0; i < sorted.length; i++) {
+      final t = sorted[i];
+      final c = t.chord;
+      if (c == null || main.contains(c)) {
+        out.add(t);
+        continue;
+      }
+      Chord? nearMain(int step) {
+        for (var j = i + step; j >= 0 && j < sorted.length; j += step) {
+          final n = sorted[j].chord;
+          if (n != null && main.contains(n)) return n;
+        }
+        return null;
+      }
+
+      final before = nearMain(-1), after = nearMain(1);
+      // a short blip inside one chord (the same before and after) is that chord
+      if (before != null && before == after && t.duration <= barSeconds * 1.05) {
+        out.add(TimedChord(start: t.start, end: t.end, chord: before, confidence: t.confidence));
+        continue;
+      }
+      final neighbours = {before, after}..remove(null);
+      double score(Chord m) =>
+          c.pitchClasses.intersection(m.pitchClasses).length * 10.0 +
+          (scale != null && scale.containsAll(m.pitchClasses) ? 3 : 0) +
+          (neighbours.contains(m) ? 2 : 0) +
+          time[m]! / total;
+      final best = main.reduce((a, b) => score(b) > score(a) ? b : a);
+      out.add(TimedChord(start: t.start, end: t.end, chord: best, confidence: t.confidence));
+    }
+    return _join(out);
+  }
+
+  /// The chords sounding most in the song, after [cleanTimeline], in order of first appearance.
+  static List<Chord> mainChords(List<TimedChord> timeline, {required double barSeconds, MusicalKey? key}) {
+    final seen = <Chord>{};
+    return [
+      for (final t in cleanTimeline(timeline, barSeconds: barSeconds, key: key))
+        if (t.chord != null && seen.add(t.chord!)) t.chord!,
+    ];
+  }
+
+  static List<TimedChord> _join(List<TimedChord> list) {
+    final out = <TimedChord>[];
+    for (final t in list) {
+      final last = out.isEmpty ? null : out.last;
+      if (last != null && last.chord == t.chord && (t.start - last.end).abs() < 1e-6) {
+        out[out.length - 1] = TimedChord(start: last.start, end: t.end, chord: last.chord, label: last.label, confidence: last.confidence < t.confidence ? last.confidence : t.confidence);
+      } else {
+        out.add(t);
+      }
+    }
+    return out;
+  }
+
   static List<double> _computeBarStarts({
     required List<double> beats,
     required List<double>? downbeats,

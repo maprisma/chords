@@ -106,16 +106,16 @@ String addSheet(ChordsTest w, {String text = sheetText}) {
 }
 
 /// An imported audio song: a kept fake audio file and the test engine's analysis.
-String addAudioSong(ChordsTest w, {String title = 'Audio Song'}) {
+String addAudioSong(ChordsTest w, {String title = 'Audio Song', AnalysisResult? analysis}) {
   final src = File('${w.dir.path}/song.wav')..writeAsBytesSync(List.filled(64, 1));
-  final a = TestEngine.demoAnalysis();
+  final a = analysis ?? TestEngine.demoAnalysis();
   final e = w.library.add(
     title: title,
     source: SongSource(kind: SourceKind.file, originalPath: src.path),
     audioSourcePath: src.path,
     durationSeconds: 32,
     analysis: a,
-    song: Simplifier.fromTimeline(a.chords, a.beats, title: title, key: a.key!.key, tempo: a.tempoBpm),
+    song: Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats, title: title, key: a.key!.key, tempo: a.tempoBpm),
   );
   return e.id;
 }

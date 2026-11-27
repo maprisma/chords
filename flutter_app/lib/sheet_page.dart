@@ -30,6 +30,9 @@ class _SheetPageState extends State<SheetPage> {
   Timer? _debounce;
   bool _dirty = false, _wasEditing = false;
 
+  /// The song the editor's text belongs to (another one may be opened meanwhile).
+  String? _editingId;
+
   /// The Ask AI menu: registered so Esc closes it first (it is no route).
   final aiMenu = MenuController();
 
@@ -52,8 +55,8 @@ class _SheetPageState extends State<SheetPage> {
     // tree is locked now and saving updates the pages)
     if (_dirty) {
       _dirty = false;
-      final text = editor.text, m = model;
-      WidgetsBinding.instance.addPostFrameCallback((_) => m.saveText(text));
+      final text = editor.text, m = model, id = _editingId;
+      WidgetsBinding.instance.addPostFrameCallback((_) => m.saveText(text, id: id));
     }
     _debounce?.cancel();
     editor.dispose();
@@ -61,6 +64,11 @@ class _SheetPageState extends State<SheetPage> {
   }
 
   void _changed() {
+    // another song was opened while editing: the draft goes to its own song first
+    if (_wasEditing && model.currentId != _editingId) {
+      _saveIfDirty();
+      _wasEditing = false;
+    }
     if (model.editing && !_wasEditing) _startEditing();
     // the editor closed (Back, Esc): what was typed is kept
     if (!model.editing && _wasEditing) {
@@ -71,6 +79,7 @@ class _SheetPageState extends State<SheetPage> {
 
   void _startEditing() {
     _wasEditing = true;
+    _editingId = model.currentId;
     final b = model.base;
     editor.text = b == null ? '' : ChordPro.write(b.copyWith(timeline: const []));
     preview = b;
@@ -80,7 +89,7 @@ class _SheetPageState extends State<SheetPage> {
   void _saveIfDirty() {
     if (!_dirty) return;
     _dirty = false;
-    model.saveText(editor.text);
+    model.saveText(editor.text, id: _editingId);
   }
 
   void _edited(String text) {
@@ -196,6 +205,17 @@ class _SheetPageState extends State<SheetPage> {
               onSelected: (v) => model.setOptions(o.copyWith(reduce: v)),
             ),
           ),
+          if (model.hasDetection)
+            Tooltip(
+              message: tr('Leaves out chords the detection heard only briefly; they are folded into the song’s main chords.'),
+              child: FilterChip(
+                key: const ValueKey('sheet-main-chords'),
+                avatar: const Icon(Icons.filter_list, size: 16),
+                label: Text(tr('Main chords only')),
+                selected: model.mainChordsOnly,
+                onSelected: model.setMainChordsOnly,
+              ),
+            ),
           if (model.base?.tempo != null) TempoChoice(model: model),
           if (sheet.capo > 0 && sheet.soundingKey != null)
             Text(trf('Capo {0}: you play these shapes, it sounds in {1}.', [sheet.capo, keyName(sheet.soundingKey, noteNames)]), style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
@@ -208,16 +228,21 @@ class _SheetPageState extends State<SheetPage> {
     final chords = played.distinctChords;
     if (chords.isEmpty) return const SizedBox.shrink();
     // the names and the "without the bass" line grow with the desktop's text size
-    final lines = MediaQuery.textScalerOf(context).scale(14) * 1.5;
-    return SizedBox(
-      key: const ValueKey('diagram-row'),
-      height: 72 * 1.15 + lines * 2 + AppSpace.xs,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: chords.length,
-        separatorBuilder: (_, _) => const SizedBox(width: AppSpace.md),
-        itemBuilder: (context, i) => ChordDiagram(key: ValueKey('diagram-${chords[i]}'), chord: chords[i], label: chordName(chords[i], noteNames), width: 72, leftHanded: leftHanded),
-      ),
+    final lines = MediaQuery.textScalerOf(context).scale(16) * 1.5;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final width = diagramWidth(box.maxWidth);
+        return SizedBox(
+          key: const ValueKey('diagram-row'),
+          height: width * 1.15 + lines * 2 + AppSpace.xs,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: chords.length,
+            separatorBuilder: (_, _) => const SizedBox(width: AppSpace.lg),
+            itemBuilder: (context, i) => ChordDiagram(key: ValueKey('diagram-${chords[i]}'), chord: chords[i], label: chordName(chords[i], noteNames), width: width, leftHanded: leftHanded),
+          ),
+        );
+      },
     );
   }
 
@@ -338,10 +363,64 @@ class SheetText extends StatelessWidget {
       children: [
         for (final s in song.sections) ...[
           if (s.name.isNotEmpty) Padding(padding: const EdgeInsets.only(top: AppSpace.md, bottom: AppSpace.xs), child: Text(s.name, style: text.titleSmall?.copyWith(color: scheme.primary))),
-          for (final l in s.lines) Padding(padding: const EdgeInsets.only(bottom: AppSpace.sm), child: _line(context, l)),
+          for (final block in sheetBlocks(s))
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpace.sm),
+              child: switch (block) {
+                SongLine l => _line(context, l),
+                List<List<Chord>> bars => _bars(context, bars),
+                _ => const SizedBox.shrink(),
+              },
+            ),
           const SizedBox(height: AppSpace.sm),
         ],
       ],
+    );
+  }
+
+  /// Bars as a lead sheet: four to a row (two when narrow), bar lines between.
+  Widget _bars(BuildContext context, List<List<Chord>> bars) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final chordStyle = text.titleMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700);
+    final line = BorderSide(color: scheme.outlineVariant, width: 2);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final perRow = barsPerRow(box.maxWidth);
+        return Column(
+          key: const ValueKey('lead-sheet'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var r = 0; r < bars.length; r += perRow)
+              Padding(
+                padding: const EdgeInsets.only(bottom: AppSpace.xs),
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = r; i < r + perRow; i++)
+                        Expanded(
+                          child: i >= bars.length
+                              ? const SizedBox.shrink()
+                              : Container(
+                                  key: ValueKey('bar-$i'),
+                                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: AppSpace.xs),
+                                  decoration: BoxDecoration(
+                                    border: Border(left: line, right: i == bars.length - 1 || i == r + perRow - 1 ? line : BorderSide.none),
+                                  ),
+                                  child: Wrap(
+                                    spacing: AppSpace.md,
+                                    children: [for (final c in bars[i]) Text(chordName(c, noteNames), style: chordStyle)],
+                                  ),
+                                ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -436,3 +515,36 @@ class TempoChoice extends StatelessWidget {
     );
   }
 }
+
+/// Bars in a row of the lead sheet: four, two on a narrow page.
+int barsPerRow(double width) => width < 520 ? 2 : 4;
+
+/// A section as blocks: lines with words (or comments) stay lines; runs of chord-only lines
+/// become bars. In a grid section (made from a detection) each line is a bar; elsewhere a line
+/// of three or more chords is one bar per chord, a shorter one a single bar.
+List<Object> sheetBlocks(SongSection s) {
+  final out = <Object>[];
+  List<List<Chord>>? bars;
+  for (final l in s.lines) {
+    if (l.isComment || lineHasLyrics(l) || l.chords.isEmpty) {
+      bars = null;
+      if (l.isComment || lineHasLyrics(l)) out.add(l);
+      continue;
+    }
+    if (bars == null) {
+      bars = <List<Chord>>[];
+      out.add(bars);
+    }
+    final chords = [for (final c in l.chords) c.chord];
+    if (s.kind == SectionKind.grid || chords.length < 3) {
+      bars.add(chords);
+    } else {
+      bars.addAll([for (final c in chords) [c]]);
+    }
+  }
+  return out;
+}
+
+/// The diagram row's diagrams: large enough for beginners (about 1.6× the old 72 px), smaller
+/// on a narrow page.
+double diagramWidth(double pageWidth) => (pageWidth / 7 - AppSpace.lg).clamp(96.0, 140.0);

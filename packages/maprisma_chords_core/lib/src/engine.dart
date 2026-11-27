@@ -214,12 +214,26 @@ final class CaptureStoppedEvent extends EngineEvent {
 /// Why the engine ends a recording by itself (engine/README.md).
 const captureStopReasons = {'max_seconds', 'silence', 'source_ended'};
 
+/// The engine process ended without being asked to (a crash, PipeWire gone, killed). The next
+/// request starts a new one.
+final class EngineExitedEvent extends EngineEvent {
+  const EngineExitedEvent(this.code);
+
+  final int code;
+
+  @override
+  bool operator ==(Object other) => other is EngineExitedEvent && code == other.code;
+
+  @override
+  int get hashCode => code.hashCode;
+}
+
 /// The longest Listen recording the engine takes (seconds).
 const maxCaptureSeconds = 900;
 
 /// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
 abstract interface class EngineBackend {
-  /// All engine events (`progress`, `position`, `capture`, `capture_stopped`).
+  /// All engine events (`progress`, `position`, `capture`, `capture_stopped`, and the process's end).
   Stream<EngineEvent> get events;
 
   /// Filtered stream of [ProgressEvent]s.
@@ -375,6 +389,8 @@ final class EngineClient implements EngineBackend {
           _failAllPending(
             EngineError('process_exited', 'Engine exited with code $code'),
           );
+          // nothing is waiting for a reply while Listen records or a song plays: say so
+          if (!_disposed && !_events.isClosed) _events.add(EngineExitedEvent(code));
         }
       }),
     );
@@ -893,6 +909,13 @@ final class FakeEngine implements EngineBackend {
 
   void emitCapture(double seconds, double level, {bool silent = false}) {
     if (!_events.isClosed) _events.add(CaptureEvent(seconds: seconds, level: level, silent: silent));
+  }
+
+  /// As if the engine process had ended by itself.
+  void emitExited([int code = 1]) {
+    playing = false;
+    capturing = false;
+    if (!_events.isClosed) _events.add(EngineExitedEvent(code));
   }
 
   void emitCaptureStopped({String reason = 'silence', double seconds = 30.0}) {

@@ -211,7 +211,7 @@ class _LibraryPageState extends State<LibraryPage> {
           spacing: AppSpace.sm,
           children: [
             OutlinedButton(key: const ValueKey('recording-cancel'), onPressed: model.cancelImport, child: Text(tr('Cancel'))),
-            FilledButton.icon(key: const ValueKey('recording-stop'), onPressed: model.stopListening, icon: const Icon(Icons.stop), label: Text(tr('Stop and find the chords'))),
+            FilledButton.icon(key: const ValueKey('recording-stop'), onPressed: job.started ? model.stopListening : null, icon: const Icon(Icons.stop), label: Text(tr('Stop and find the chords'))),
           ],
         ),
       ],

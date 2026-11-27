@@ -63,13 +63,21 @@ class ChordsHomeState extends State<ChordsHome> {
     });
   }
 
+  /// A page asked for on the command line before a song was open.
+  Section? pendingPage;
+
   /// The words of a start: `--page <name>`, a file or a YouTube link.
   void openWords(List<String> words) {
     for (var i = 0; i < words.length; i++) {
       final w = words[i];
       if (w == '--page' && i + 1 < words.length) {
         final page = Section.values.where((s) => s.name == words[i + 1]).firstOrNull;
-        if (page != null) open(page);
+        // Sheet or Practice before a song is open: shown once one opens (`--page practice song.m4a`)
+        if (page != null && (page == Section.sheet || page == Section.practice) && !model.hasSong) {
+          pendingPage = page;
+        } else if (page != null) {
+          open(page);
+        }
         i++;
       } else if (extractYouTubeVideoId(w) != null) {
         unawaited(model.importUrl(w));
@@ -84,7 +92,9 @@ class ChordsHomeState extends State<ChordsHome> {
     super.initState();
     model.addListener(_changed);
     model.onOpenPage = (page) {
-      final s = Section.values.where((x) => x.name == page).firstOrNull;
+      final pending = pendingPage;
+      pendingPage = null;
+      final s = pending ?? Section.values.where((x) => x.name == page).firstOrNull;
       if (s != null && mounted) open(s);
     };
     _notices = model.notices.listen(_showNotice);
@@ -189,8 +199,9 @@ class ChordsHomeState extends State<ChordsHome> {
   void dropped(DropDoneDetails d) {
     setState(() => dragging = false);
     // desktop_drop puts http(s) URIs of a text/uri-list drop into files too
-    final web = [for (final f in d.files) if (RegExp(r'^https?://').hasMatch(f.path)) f.path];
-    final local = [for (final f in d.files) if (!RegExp(r'^https?://').hasMatch(f.path)) f.path];
+    final isWeb = RegExp(r'^https?://', caseSensitive: false);
+    final web = [for (final f in d.files) if (isWeb.hasMatch(f.path)) f.path];
+    final local = [for (final f in d.files) if (!isWeb.hasMatch(f.path)) f.path];
     if (local.isEmpty && web.isNotEmpty) {
       unawaited(takeText(web.first));
       return;
@@ -388,7 +399,7 @@ class ChordsSidebar extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            entry('sidebar-toggle', collapsed ? Icons.menu : Icons.menu_open, collapsed ? tr('Show the sidebar') : tr('Hide the sidebar'), false, onCollapse),
+            entry('sidebar-toggle', collapsed ? Icons.menu : Icons.menu_open, collapsed ? tr('Show the sidebar') : tr('Collapse'), false, onCollapse),
             divider,
             Expanded(
               child: ListView(
