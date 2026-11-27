@@ -1,0 +1,22 @@
+/// Maprisma Chords' pure-Dart core: chord theory, Song model, ChordPro and
+/// chords-over-lyrics parsing, beginner simplifier, guitar voicing table,
+/// private song library, audio engine client, AI prompts, and CLI.
+library;
+
+export 'package:maprisma_core_kit/ai.dart' show readSharedHelper, sharedAiSettingsFile;
+export 'package:maprisma_core_kit/desktop.dart';
+export 'package:maprisma_core_kit/files.dart';
+export 'package:maprisma_core_kit/screenshot.dart';
+
+export 'src/ai/ask_ai.dart' show AskError, AskRunner, canSearchWeb, helperStates;
+export 'src/ai/prompts.dart';
+export 'src/ai/sanitize.dart' show clipLine, dropInvisible, frame, frameTag;
+export 'src/cli.dart' show CliArgs, UsageError, runCli;
+export 'src/engine.dart';
+export 'src/formats.dart';
+export 'src/library.dart';
+export 'src/paths.dart';
+export 'src/shapes.dart';
+export 'src/simplifier.dart';
+export 'src/song.dart';
+export 'src/theory.dart';
