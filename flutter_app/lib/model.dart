@@ -417,6 +417,8 @@ class ChordsModel extends ChangeNotifier {
       );
       j.entryId = entry.id;
       await practice?.pause();
+      // cancelled, or the engine gone, while the practice paused: nothing to start
+      if (j.cancelled) return;
       await engine.captureStart(destDir: library.entryDir(entry.id), maxSeconds: maxCaptureSeconds, stopOnSilence: true);
       if (j.cancelled) {
         // Cancel came while the recording was starting: make sure it stops
@@ -527,7 +529,8 @@ class ChordsModel extends ChangeNotifier {
     final entry = library.add(title: name, artist: song.artist, source: SongSource(kind: SourceKind.paste), song: song.copyWith(title: name));
     refresh();
     await open(entry.id);
-    editing = true;
+    // through setEditing, so an open Sheet page starts its editor for this song
+    setEditing(true);
     onOpenPage?.call('sheet');
     return true;
   }
@@ -678,7 +681,7 @@ class ChordsModel extends ChangeNotifier {
   /// [saved] is the sheet the detection made (no words, the same chords in the same order).
   static bool _untouched(Song saved, AnalysisResult a) {
     if (songHasLyrics(saved)) return false;
-    final made = Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats);
+    final made = Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats, tempo: a.tempoBpm > 0 ? a.tempoBpm : null);
     return listEquals(saved.allChords, made.allChords);
   }
 

@@ -38,6 +38,9 @@ class TestEngine implements EngineBackend {
   /// How long play() takes to answer (it reports playing first, as the engine does).
   Duration playDelay = Duration.zero;
 
+  /// How long pause() takes to answer.
+  Duration pauseDelay = Duration.zero;
+
   /// pause() sends no position event (a slow engine).
   bool quietPause = false;
 
@@ -146,6 +149,7 @@ class TestEngine implements EngineBackend {
   @override
   Future<void> pause() async {
     calls.add('pause');
+    await Future<void>.delayed(pauseDelay);
     playing = false;
     _clock?.cancel();
     if (!quietPause) _emit(PositionEvent(t: position, playing: false));

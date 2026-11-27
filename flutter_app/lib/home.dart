@@ -52,7 +52,11 @@ class ChordsHomeState extends State<ChordsHome> {
   });
 
   /// The window hides (Esc on the library, the close button): the practice stops.
-  void resetForClose() => unawaited(model.practice?.hold());
+  void resetForClose() {
+    // an open editor saves its text now (the window may end before another frame)
+    if (model.editing) model.setEditing(false);
+    unawaited(model.practice?.hold());
+  }
 
   /// A page; Sheet and Practice only with a song open (`--page sheet` without one stays put).
   void open(Section s) {
@@ -68,22 +72,33 @@ class ChordsHomeState extends State<ChordsHome> {
 
   /// The words of a start: `--page <name>`, a file or a YouTube link.
   void openWords(List<String> words) {
+    Section? page;
+    final imports = <Future<void> Function()>[];
     for (var i = 0; i < words.length; i++) {
       final w = words[i];
       if (w == '--page' && i + 1 < words.length) {
-        final page = Section.values.where((s) => s.name == words[i + 1]).firstOrNull;
-        // Sheet or Practice before a song is open: shown once one opens (`--page practice song.m4a`)
-        if (page != null && (page == Section.sheet || page == Section.practice) && !model.hasSong) {
-          pendingPage = page;
-        } else if (page != null) {
-          open(page);
-        }
+        page = Section.values.where((s) => s.name == words[i + 1]).firstOrNull ?? page;
         i++;
       } else if (extractYouTubeVideoId(w) != null) {
-        unawaited(model.importUrl(w));
+        imports.add(() => model.importUrl(w));
       } else if (!w.startsWith('-') && File(w).existsSync()) {
-        unawaited(model.importFile(File(w).absolute.path));
+        final path = File(w).absolute.path;
+        imports.add(() => model.importFile(path));
       }
+    }
+    if (imports.isEmpty) {
+      if (page != null) open(page);
+      return;
+    }
+    // with a song to import, Sheet or Practice is the page for that song once it has opened;
+    // an import that fails or is cancelled leaves nothing behind
+    if (page == Section.sheet || page == Section.practice) {
+      pendingPage = page;
+    } else if (page != null) {
+      open(page);
+    }
+    for (final run in imports) {
+      unawaited(run().whenComplete(() => pendingPage = null));
     }
   }
 

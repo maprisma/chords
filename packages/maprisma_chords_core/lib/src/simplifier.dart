@@ -410,10 +410,14 @@ abstract final class Simplifier {
     final longest = <Chord, double>{};
     Chord? runChord;
     var run = 0.0;
+    double? lastEnd;
     for (final t in sorted) {
       final c = t.chord;
       if (c != null) time[c] = (time[c] ?? 0) + t.duration;
-      if (c != null && c == runChord) {
+      // a gap in the timeline breaks a run
+      final joined = lastEnd != null && (t.start - lastEnd).abs() < 0.05;
+      lastEnd = t.end;
+      if (c != null && c == runChord && joined) {
         run += t.duration;
       } else {
         runChord = c;
@@ -444,7 +448,9 @@ abstract final class Simplifier {
       Chord? nearMain(int step) {
         for (var j = i + step; j >= 0 && j < sorted.length; j += step) {
           final n = sorted[j].chord;
-          if (n != null && main.contains(n)) return n;
+          // silence ("no chord") ends the search: the chord stands on its own there
+          if (n == null) return null;
+          if (main.contains(n)) return n;
         }
         return null;
       }
@@ -480,7 +486,8 @@ abstract final class Simplifier {
     final out = <TimedChord>[];
     for (final t in list) {
       final last = out.isEmpty ? null : out.last;
-      if (last != null && last.chord == t.chord && (t.start - last.end).abs() < 1e-6) {
+      // only sounding chords are joined ("no chord" stays as the engine gave it)
+      if (last != null && t.chord != null && last.chord == t.chord && (t.start - last.end).abs() < 1e-6) {
         out[out.length - 1] = TimedChord(start: last.start, end: t.end, chord: last.chord, label: last.label, confidence: last.confidence < t.confidence ? last.confidence : t.confidence);
       } else {
         out.add(t);

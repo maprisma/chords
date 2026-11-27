@@ -1,5 +1,6 @@
 // Regression tests for agy's core review 3 (capture dedup, strict capture events, strum
 // patterns, FakeEngine capture state) and the bounded stdout line splitter.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,6 +50,7 @@ void main() {
       final marker = p.join(tmp.path, 'written');
       final script = File(p.join(tmp.path, 'engine.dart'))
         ..writeAsStringSync('''
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -93,6 +95,7 @@ Future<void> main() async {
     addTearDown(() => tmp.deleteSync(recursive: true));
     final script = File(p.join(tmp.path, 'engine.dart'))
       ..writeAsStringSync(r'''
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -205,6 +208,7 @@ Future<void> main() async {
     final spawns = File(p.join(tmp.path, 'spawns'));
     final script = File(p.join(tmp.path, 'engine.dart'))
       ..writeAsStringSync('''
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -238,5 +242,69 @@ Future<void> main() async {
     expect(fake.capturing, isFalse);
     await sub.cancel();
     await s2.cancel();
+  });
+
+  group('round 3', () {
+    List<TimedChord> tl(List<(double, double, String)> rows) => [for (final (a, b, l) in rows) TimedChord(start: a, end: b, label: l)];
+
+    test('a stray chord between silences is judged by its tones, not by the chords beyond the silence', () {
+      final clean = Simplifier.cleanTimeline(tl([(0, 20, 'A'), (20, 30, 'N'), (30, 31, 'E7'), (31, 40, 'N'), (40, 60, 'A'), (60, 80, 'E')]), barSeconds: 2, key: MusicalKey.parse('A'));
+      expect(clean.firstWhere((t) => t.start == 30).label, 'E');
+    });
+
+    test('"no chord" is never joined; a gap breaks a run', () {
+      final clean = Simplifier.cleanTimeline(tl([(0, 20, 'G'), (20, 22, 'N'), (22, 24, 'N')]), barSeconds: 2);
+      expect(clean.map((t) => t.label), ['G', 'N', 'N']);
+      // Bb twice for a bar, 8 s apart: not two bars in a row, so not main
+      final gapped = Simplifier.mainChords(tl([(0, 2, 'Bb'), (10, 12, 'Bb'), (12, 112, 'A')]), barSeconds: 2);
+      expect(gapped.map((c) => '$c'), ['A']);
+    });
+
+    test('quit() is no EngineExitedEvent; a request racing the process end fails cleanly', () async {
+      final tmp = Directory.systemTemp.createTempSync('chords-quit-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final script = File(p.join(tmp.path, 'engine.dart'))
+        ..writeAsStringSync(r'''
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final req = jsonDecode(line) as Map<String, dynamic>;
+    if (req['cmd'] == 'quit') {
+      stdout.writeln(jsonEncode({'id': req['id'], 'ok': true}));
+      await stdout.flush();
+      exit(0);
+    }
+    if (req['cmd'] == 'pause') exit(1);
+    stdout.writeln(jsonEncode({'id': req['id'], 'ok': true, 'version': 'v', 'formats': [], 'youtube': false}));
+  }
+}
+''');
+      final client = EngineClient(executable: Platform.resolvedExecutable, arguments: [script.path]);
+      addTearDown(client.dispose);
+      final events = <EngineEvent>[];
+      final sub = client.events.listen(events.add);
+      await client.hello();
+      await client.quit();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(events, isEmpty, reason: 'asked to end');
+      expect(EngineExitedEvent(2).toString(), 'EngineExitedEvent(2)');
+      // pause kills the engine; a request sent right after must fail as an EngineError, not
+      // as an unhandled error
+      final unhandled = <Object>[];
+      await runZonedGuarded(() async {
+        final a = client.pause();
+        final b = client.captureStart(destDir: tmp.path).then<Object?>((_) => null, onError: (Object e) => e);
+        await expectLater(a, throwsA(isA<EngineError>()));
+        final outcome = await b;
+        // it failed as an EngineError, or a new engine answered it
+        expect(outcome == null || outcome is EngineError, isTrue, reason: '$outcome');
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }, (e, _) => unhandled.add(e));
+      expect(unhandled, isEmpty);
+      await sub.cancel();
+    });
   });
 }

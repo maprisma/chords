@@ -162,7 +162,8 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
             children: [
               SizedBox(
                 key: const ValueKey('chord-lane'),
-                height: 96,
+                // a low window: the lane gives up height first
+                height: min(96.0, box.maxHeight * .2),
                 child: CustomPaint(
                   size: Size.infinite,
                   painter: ChordLanePainter(
@@ -257,7 +258,11 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                 ),
               ),
               const SizedBox(height: AppSpace.md),
-              _beatsAndStrum(context, p, beatInBar, beatFrac),
+              ConstrainedBox(
+                // a low window: the beat dots and strum arrows shrink instead of overflowing
+                constraints: BoxConstraints(maxHeight: box.maxHeight * .3),
+                child: FittedBox(fit: BoxFit.scaleDown, child: _beatsAndStrum(context, p, beatInBar, beatFrac)),
+              ),
             ],
           ),
         );

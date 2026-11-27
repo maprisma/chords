@@ -222,6 +222,9 @@ final class EngineExitedEvent extends EngineEvent {
   final int code;
 
   @override
+  String toString() => 'EngineExitedEvent($code)';
+
+  @override
   bool operator ==(Object other) => other is EngineExitedEvent && code == other.code;
 
   @override
@@ -325,6 +328,8 @@ final class EngineClient implements EngineBackend {
   int get bufferedStdoutChars => _splitter.bufferedLength;
   var _nextId = 1;
   var _disposed = false;
+  var _quitting = false;
+  Future<void> _writes = Future.value();
   Future<void>? _starting;
 
   bool get isRunning => _process != null && !_disposed;
@@ -390,7 +395,8 @@ final class EngineClient implements EngineBackend {
             EngineError('process_exited', 'Engine exited with code $code'),
           );
           // nothing is waiting for a reply while Listen records or a song plays: say so
-          if (!_disposed && !_events.isClosed) _events.add(EngineExitedEvent(code));
+          if (!_disposed && !_quitting && !_events.isClosed) _events.add(EngineExitedEvent(code));
+          _quitting = false;
         }
       }),
     );
@@ -539,19 +545,28 @@ final class EngineClient implements EngineBackend {
     final id = _nextId++;
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
+    // listened to before anything is written: the process may end (and fail this request)
+    // while the line is still being flushed, and that error must not go unhandled
+    final limit = timeout ?? defaultTimeout;
+    final reply = completer.future.timeout(limit);
 
     final payload = <String, Object?>{'id': id, 'cmd': cmd, ...params};
     try {
-      proc.stdin.writeln(jsonEncode(payload));
-      await proc.stdin.flush();
+      // one write at a time: two flushes at once are refused by the sink
+      final write = _writes.then((_) async {
+        proc.stdin.writeln(jsonEncode(payload));
+        await proc.stdin.flush();
+      });
+      _writes = write.then((_) {}, onError: (_) {});
+      await write;
     } on Object catch (e) {
       _pending.remove(id);
+      reply.ignore();
       throw EngineError('process_exited', 'Failed writing to engine stdin: $e');
     }
 
-    final limit = timeout ?? defaultTimeout;
     try {
-      return await completer.future.timeout(limit);
+      return await reply;
     } on TimeoutException {
       _pending.remove(id);
       throw EngineError('timeout', 'Engine command "$cmd" timed out after ${limit.inMilliseconds}ms');
@@ -685,6 +700,8 @@ final class EngineClient implements EngineBackend {
   @override
   Future<void> quit() async {
     if (_process == null || _disposed) return;
+    // asked to end: that is no EngineExitedEvent
+    _quitting = true;
     try {
       await _request('quit', const {}, const Duration(seconds: 2));
     } on EngineError {
