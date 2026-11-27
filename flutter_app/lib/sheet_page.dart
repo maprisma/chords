@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'app_look.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
-import 'i18n.dart';
 import 'labels.dart';
 import 'model.dart';
 import 'pdf_export.dart';
@@ -30,7 +29,7 @@ class _SheetPageState extends State<SheetPage> {
   Timer? _debounce;
   bool _dirty = false, _wasEditing = false;
 
-  String get noteNames => widget.settings['note_names'] as String? ?? 'letters';
+  NoteNaming get noteNames => namingOf(widget.settings['note_names'] as String?);
   bool get leftHanded => widget.settings['left_handed'] == true;
 
   @override
@@ -130,7 +129,7 @@ class _SheetPageState extends State<SheetPage> {
     ),
     menuChildren: [
       MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.askTips, child: Text(tr('Beginner tips and strumming'))),
-      MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: b.timeline.isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
+      MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: (b.timeline ?? const []).isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
     ],
   );
 
@@ -218,7 +217,7 @@ class _SheetPageState extends State<SheetPage> {
     final text = Theme.of(context).textTheme;
     final out = <Widget>[];
     final t = model.tips;
-    if (t != null && (t.transitions.isNotEmpty || t.text.isNotEmpty)) {
+    if (t != null && (t.transitions.isNotEmpty || t.note.isNotEmpty)) {
       out.add(const SizedBox(height: AppSpace.lg));
       out.add(SectionCard(
         key: const ValueKey('tips-card'),
@@ -226,14 +225,14 @@ class _SheetPageState extends State<SheetPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(trf('Strumming: {0}', [t.strum]), style: text.bodyMedium?.copyWith(fontFamily: monoFont(context))),
-            if (t.text.isNotEmpty) ...[const SizedBox(height: AppSpace.xs), Text(t.text, style: text.bodyMedium)],
-            for (final s in t.transitions) Padding(padding: const EdgeInsets.only(top: AppSpace.xs), child: Text('• $s', style: text.bodySmall)),
+            Text(trf('Strumming: {0}', [t.strumming]), style: text.bodyMedium?.copyWith(fontFamily: monoFont(context))),
+            if (t.note.isNotEmpty) ...[const SizedBox(height: AppSpace.xs), Text(t.note, style: text.bodyMedium)],
+            for (final s in t.transitions) Padding(padding: const EdgeInsets.only(top: AppSpace.xs), child: Text('• ${chordName(s.from, noteNames)} → ${chordName(s.to, noteNames)}: ${s.tip}', style: text.bodySmall)),
           ],
         ),
       ));
     }
-    final c = model.corrections;
+    final c = model.corrections?.corrections;
     if (c != null && c.isNotEmpty) {
       out.add(const SizedBox(height: AppSpace.lg));
       out.add(SectionCard(
@@ -302,7 +301,7 @@ class _SheetPageState extends State<SheetPage> {
 class SheetText extends StatelessWidget {
   const SheetText({super.key, required this.song, required this.noteNames, this.current});
   final Song song;
-  final String noteNames;
+  final NoteNaming noteNames;
 
   /// A chord to highlight (Practice).
   final Chord? current;
@@ -332,7 +331,7 @@ class SheetText extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final chordStyle = text.bodyMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700);
     if (l.comment != null) return Text(l.comment!, style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic, color: scheme.onSurfaceVariant));
-    if (!l.hasLyrics) {
+    if (!lineHasLyrics(l)) {
       // bars: one box per chord
       return Wrap(
         spacing: 0,

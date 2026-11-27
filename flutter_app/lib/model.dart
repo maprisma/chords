@@ -8,12 +8,11 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'core_bridge.dart';
-import 'i18n.dart';
 import 'labels.dart';
 import 'services.dart';
 
-/// Audio the engine reads (plan §1 symphonia formats).
-const audioExtensions = {'.wav', '.flac', '.mp3', '.ogg', '.oga', '.m4a', '.mp4', '.aac', '.opus'};
+/// Audio the engine reads (the library's supported extensions).
+const audioExtensions = supportedAudioExtensions;
 
 /// Chord sheet files opened as text.
 const sheetExtensions = {'.cho', '.chopro', '.chordpro', '.crd', '.pro', '.txt'};
@@ -30,15 +29,12 @@ class ImportJob {
   double seconds = 0, level = 0;
   bool silent = false;
 
-  /// Listen started from a YouTube link that couldn't be downloaded.
+  /// Listen started from a YouTube link.
   String? url;
   bool get listening => stage == 'capture';
 }
 
-/// Listen records at most this long (the engine's limit, plan: ≤ 900 s).
-const maxCaptureSeconds = 900;
-
-/// A snack bar message, optionally with one action (Undo, Open).
+/// A snack bar message, optionally with one action (Undo, Listen instead).
 class Notice {
   const Notice(this.text, {this.action, this.onAction});
   final String text;
@@ -46,60 +42,85 @@ class Notice {
   final VoidCallback? onAction;
 }
 
-/// How the sheet is shown: transposed, capo, Easy (the simplifier picks the capo), Reduce.
+/// How the sheet is shown: transposed (the sound moves), a capo ([capo] null: the song's own),
+/// Easy (the simplifier picks the capo), Reduce. Kept in the song's practice.json.
 class SheetOptions {
-  const SheetOptions({this.transpose = 0, this.capo = 0, this.easy = false, this.reduce = false});
-  final int transpose, capo;
+  const SheetOptions({this.transpose = 0, this.capo, this.easy = false, this.reduce = false});
+  final int transpose;
+  final int? capo;
   final bool easy, reduce;
 
   SheetOptions copyWith({int? transpose, int? capo, bool? easy, bool? reduce}) =>
       SheetOptions(transpose: transpose ?? this.transpose, capo: capo ?? this.capo, easy: easy ?? this.easy, reduce: reduce ?? this.reduce);
 
-  Map<String, Object?> toJson() => {'transpose': transpose, 'capo': capo, 'easy': easy, 'reduce': reduce};
+  static SheetOptions of(PracticeState s) => SheetOptions(transpose: s.transpose, capo: s.capo, easy: s.easy, reduce: s.reduce);
 
-  static SheetOptions fromJson(Object? v, {int capo = 0}) {
-    if (v is! Map) return SheetOptions(capo: capo);
-    int i(Object? x, int lo, int hi, int d) => x is int ? x.clamp(lo, hi) : d;
-    return SheetOptions(transpose: i(v['transpose'], -11, 11, 0), capo: i(v['capo'], 0, 9, capo), easy: v['easy'] == true, reduce: v['reduce'] == true);
-  }
+  PracticeState into(PracticeState s) => s.copyWith(transpose: transpose, capo: capo, clearCapo: capo == null, easy: easy, reduce: reduce);
 }
 
-/// The sheet as it is played: the shapes, the capo and the key it sounds in.
+/// The sheet as it is played: the shapes (with their capo) and the key it sounds in.
 class SheetResult {
-  const SheetResult({required this.played, required this.capo, required this.soundingKey, required this.map});
+  const SheetResult({required this.played, required this.map});
   final Song played;
-  final int capo;
-  final String? soundingKey;
+  int get capo => played.capo;
 
-  /// A sounding chord (the recording's) → the shape played.
+  /// The sounding key (the recording's, moved by Transpose).
+  MusicalKey? get soundingKey => played.key;
+
+  /// A sounding chord (the recording's timeline) → the shape played.
   final Chord Function(Chord) map;
 }
 
+/// [s] played with the capo at [capo]: the shapes move by `s.capo − capo`, the sound stays.
+Song withCapo(Song s, int capo) {
+  final shift = s.capo - capo;
+  if (shift == 0) return s;
+  final playedKey = s.key?.transpose(-capo);
+  return Song(
+    title: s.title,
+    artist: s.artist,
+    key: s.key,
+    capo: capo,
+    tempo: s.tempo,
+    sections: [for (final x in s.sections) x.transpose(shift, key: playedKey)],
+  );
+}
+
 SheetResult computeSheet(Song base, SheetOptions o) {
-  // the sounding song: as written, raised by the written capo
-  final sounding = base.transposed(base.capo).copyWith(capo: 0);
-  var s = sounding.transposed(o.transpose);
-  if (o.reduce) s = Simplifier.reduce(s);
-  final capo = o.easy ? Simplifier.simplify(s).capo : o.capo;
-  final played = Simplifier.playedWithCapo(s, capo);
+  // the sheet without the recording's timeline (that one sounds; it is mapped below)
+  var s = base.copyWith(clearTimeline: true).transpose(o.transpose);
+  if (o.reduce) s = s.mapChords((c) => c.reduce());
+  final played = o.easy ? Simplifier.simplify(s).song : withCapo(s, (o.capo ?? base.capo).clamp(0, 12));
+  final playedKey = played.playedKey;
   Chord map(Chord c) {
     var x = c.transpose(o.transpose);
-    if (o.reduce) x = Simplifier.reduceChord(x);
-    return capo == 0 ? x : x.transpose(-capo, flats: false);
+    if (o.reduce) x = x.reduce();
+    return played.capo == 0 ? x : x.transpose(-played.capo, key: playedKey);
   }
 
-  return SheetResult(played: played, capo: capo, soundingKey: s.key, map: map);
+  return SheetResult(played: played, map: map);
 }
 
 class ChordsModel extends ChangeNotifier {
   ChordsModel(this.services) {
-    sort = LibrarySort.values.where((s) => s.name == services.settings.read()['library_sort']).firstOrNull ?? LibrarySort.added;
-    services.library.emptyTrash();
+    sort = switch (services.settings.read()['library_sort']) {
+      'title' => LibrarySort.titleAsc,
+      'lastPlayed' => LibrarySort.lastPlayedDesc,
+      _ => LibrarySort.addedDesc,
+    };
+    try {
+      library.emptyTrash();
+    } on Object {
+      // the trash stays until next time
+    }
     refresh();
   }
 
   final ChordsServices services;
-  Library get library => services.library;
+  SongLibrary get library => services.library;
+
+  /// Settings › Note names, for parsing pasted sheets and spelling chords.
+  NoteNaming get naming => namingOf(services.settings.read()['note_names'] as String?);
 
   // --- the list -----------------------------------------------------------------------------
   List<LibraryEntry> entries = [];
@@ -112,10 +133,14 @@ class ChordsModel extends ChangeNotifier {
   Set<String> allTags = {};
 
   void refresh() {
-    entries = library.list(query: query, sort: sort, tag: tag, source: source, favourites: favourites);
-    allTags = library.tags;
+    try {
+      entries = library.list(search: query, sort: sort, tag: tag, source: source, favouriteOnly: favourites);
+      allTags = {for (final e in library.list()) ...e.tags};
+      diskUsage = library.totalSizeBytes();
+    } on Object {
+      entries = [];
+    }
     if (tag != null && !allTags.contains(tag)) tag = null;
-    diskUsage = library.totalSize();
     notifyListeners();
   }
 
@@ -127,7 +152,11 @@ class ChordsModel extends ChangeNotifier {
   void setSort(LibrarySort s) {
     sort = s;
     try {
-      services.settings.set('library_sort', s.name);
+      services.settings.set('library_sort', switch (s) {
+        LibrarySort.titleAsc || LibrarySort.titleDesc => 'title',
+        LibrarySort.lastPlayedDesc => 'lastPlayed',
+        _ => 'added',
+      });
     } on Object {
       // shown sorted anyway
     }
@@ -154,10 +183,10 @@ class ChordsModel extends ChangeNotifier {
   void Function(String page)? onOpenPage;
 
   // --- the engine -------------------------------------------------------------------------------
-  ChordsEngine? _engine;
+  EngineBackend? _engine;
   StreamSubscription<EngineEvent>? _engineEvents;
 
-  ChordsEngine get engine {
+  EngineBackend get engine {
     final e = _engine;
     if (e != null) return e;
     final made = services.engineFactory();
@@ -171,16 +200,16 @@ class ChordsModel extends ChangeNotifier {
 
   void _engineEvent(EngineEvent e) {
     switch (e) {
-      case EngineProgress(:final stage, :final fraction):
+      case ProgressEvent(:final stage, :final fraction):
         final j = job;
-        if (j != null && !j.cancelled) {
-          j.stage = stage;
+        if (j != null && !j.cancelled && !j.listening) {
+          j.stage = stage.name;
           j.fraction = fraction;
           notifyListeners();
         }
-      case EnginePosition(:final t, :final playing):
+      case PositionEvent(:final t, :final playing):
         practice?.enginePosition(t, playing);
-      case EngineCapture(:final seconds, :final level, :final silent):
+      case CaptureEvent(:final seconds, :final level, :final silent):
         final j = job;
         if (j != null && j.listening && !j.cancelled) {
           j.seconds = seconds;
@@ -188,11 +217,8 @@ class ChordsModel extends ChangeNotifier {
           j.silent = silent;
           notifyListeners();
         }
-      case EngineCaptureEnded():
+      case CaptureStoppedEvent():
         if (job?.listening == true) unawaited(stopListening());
-      case EngineGone():
-        _loaded = null;
-        practice?.enginePosition(practice!.position.value, false);
     }
   }
 
@@ -215,26 +241,31 @@ class ChordsModel extends ChangeNotifier {
     refresh();
   }
 
+  /// An entry that was being imported, gone for good (not into the trash).
+  void _discard(String? id) {
+    if (id == null) return;
+    try {
+      library.delete(id);
+      library.purgeFromTrash(id);
+    } on Object {
+      // nothing there
+    }
+  }
+
   Future<void> cancelImport() async {
     final j = job;
     if (j == null) return;
     j.cancelled = true;
     if (j.stage == 'ai') {
       services.ai.cancel();
-    } else if (j.listening) {
-      try {
-        await engine.captureCancel();
-      } on Object {
-        // the import ends anyway
-      }
     } else {
       try {
-        await engine.cancel();
+        await (j.listening ? engine.captureCancel() : engine.cancel());
       } on Object {
         // the import ends anyway
       }
     }
-    if (j.entryId != null) library.discard(j.entryId!);
+    _discard(j.entryId);
     _endJob();
     notice(tr('Import cancelled.'));
   }
@@ -265,29 +296,43 @@ class ChordsModel extends ChangeNotifier {
     }
     final j = ImportJob(p.basename(path));
     if (!_startJob(j)) return;
-    var entry = library.add(title: p.basenameWithoutExtension(path), source: SourceKind.file, originalPath: path);
-    j.entryId = entry.id;
     try {
       final keep = keepAudio ?? services.settings.read()['keep_audio'] != false;
-      if (keep) entry = library.copyAudio(entry, path);
-      final audio = library.audioPath(entry) ?? path;
-      final loaded = await engine.load(path: audio, destDir: library.dir(entry.id));
+      var entry = library.add(
+        title: p.basenameWithoutExtension(path),
+        source: SongSource(kind: SourceKind.file, originalPath: path),
+        audioSourcePath: keep ? path : null,
+        keepAudio: keep,
+      );
+      j.entryId = entry.id;
+      final audio = library.audioFilePath(entry.id) ?? path;
+      final loaded = await engine.loadFile(audio, destDir: library.entryDir(entry.id));
       if (j.cancelled) return;
       _loaded = entry.id;
-      entry = entry.copyWith(duration: loaded.duration);
-      library.update(entry);
+      if (entry.hasAudio) entry = library.attachAudioFile(entry.id, entry.audioFile!, durationSeconds: loaded.duration);
       await _analyse(j, entry);
     } on Object catch (e) {
       if (j.cancelled) return;
-      library.discard(entry.id);
+      _discard(j.entryId);
       _endJob();
       notice(errorText(e));
     }
   }
 
+  /// Audio the engine wrote into the entry's folder, recorded in entry.json.
+  LibraryEntry _adopt(LibraryEntry entry, EngineLoadResult loaded) {
+    final dir = library.entryDir(entry.id);
+    if (loaded.audioPath.isEmpty || p.dirname(loaded.audioPath) != dir || !File(loaded.audioPath).existsSync()) return entry;
+    try {
+      return library.attachAudioFile(entry.id, p.basename(loaded.audioPath), durationSeconds: loaded.duration);
+    } on LibraryError {
+      return entry;
+    }
+  }
+
   /// A YouTube link: one already in the library opens; else it is downloaded and analysed.
   Future<void> importUrl(String url) async {
-    final existing = library.findByUrl(url);
+    final existing = library.findByYouTubeUrl(url);
     if (existing != null) {
       await open(existing.id);
       notice(tr('This video is already in your library.'));
@@ -296,21 +341,22 @@ class ChordsModel extends ChangeNotifier {
     }
     final j = ImportJob(url, stage: 'download');
     if (!_startJob(j)) return;
-    var entry = library.add(source: SourceKind.youtube, url: url.trim());
-    j.entryId = entry.id;
     try {
-      final loaded = await engine.load(url: url.trim(), destDir: library.dir(entry.id));
+      var entry = library.add(title: tr('YouTube song'), source: SongSource(kind: SourceKind.youtube, url: url.trim()));
+      j.entryId = entry.id;
+      final loaded = await engine.loadUrl(url.trim(), destDir: library.entryDir(entry.id));
       if (j.cancelled) return;
       _loaded = entry.id;
-      entry = library.adoptAudio(entry.copyWith(title: loaded.title ?? tr('YouTube song'), duration: loaded.duration), loaded.audioPath);
-      library.update(entry);
+      final title = loaded.title;
+      if (title != null && title.trim().isNotEmpty) entry = library.rename(entry.id, title: title);
+      entry = _adopt(entry, loaded);
       await _analyse(j, entry);
     } on Object catch (e) {
       if (j.cancelled) return;
-      library.discard(entry.id);
+      _discard(j.entryId);
       _endJob();
       if (e is EngineError && e.code == 'youtube_unavailable') {
-        // long videos: play it in the browser and record what the desktop plays
+        // play it in the browser and record what the desktop plays
         notice(
           e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}',
           action: tr('Listen instead'),
@@ -333,13 +379,17 @@ class ChordsModel extends ChangeNotifier {
   Future<void> startListening({String? url}) async {
     final j = ImportJob(url ?? tr('Desktop sound'), stage: 'capture')..url = url;
     if (!_startJob(j)) return;
-    final entry = library.add(title: url != null ? tr('YouTube song') : trf('Recorded {0}', [_stamp(DateTime.now())]), source: SourceKind.capture, url: url);
-    j.entryId = entry.id;
     try {
-      await engine.captureStart(destDir: library.dir(entry.id), maxSeconds: maxCaptureSeconds, stopOnSilence: true);
+      final entry = library.add(
+        title: url != null ? tr('YouTube song') : trf('Recorded {0}', [_stamp(DateTime.now())]),
+        source: SongSource(kind: SourceKind.capture, url: url),
+      );
+      j.entryId = entry.id;
+      await practice?.pause();
+      await engine.captureStart(destDir: library.entryDir(entry.id), maxSeconds: maxCaptureSeconds, stopOnSilence: true);
     } on Object catch (e) {
       if (j.cancelled) return;
-      library.discard(entry.id);
+      _discard(j.entryId);
       _endJob();
       notice(errorText(e));
     }
@@ -350,7 +400,7 @@ class ChordsModel extends ChangeNotifier {
   /// Stop: the recording is saved and analysed like any import.
   Future<void> stopListening() async {
     final j = job;
-    if (j == null || !j.listening || _stopping) return;
+    if (j == null || !j.listening || _stopping || j.entryId == null) return;
     _stopping = true;
     j.stage = 'decode';
     j.fraction = null;
@@ -359,20 +409,12 @@ class ChordsModel extends ChangeNotifier {
     try {
       final loaded = await engine.captureStop();
       if (j.cancelled) return;
-      if (loaded.duration < 3) {
-        library.discard(id);
-        _endJob();
-        notice(tr('Hardly anything was recorded. Start the song, then press Listen.'));
-        return;
-      }
       _loaded = id;
-      var entry = library.get(id)!;
-      entry = library.adoptAudio(entry.copyWith(duration: loaded.duration), loaded.audioPath);
-      library.update(entry);
+      final entry = _adopt(library.get(id)!, loaded);
       await _analyse(j, entry);
     } on Object catch (e) {
       if (j.cancelled) return;
-      library.discard(id);
+      _discard(id);
       _endJob();
       notice(errorText(e));
     } finally {
@@ -380,7 +422,8 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  static String _stamp(DateTime t) => '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  static String _stamp(DateTime t) =>
+      '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   Future<void> _analyse(ImportJob j, LibraryEntry entry) async {
     j.stage = 'analyse';
@@ -388,62 +431,66 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
     final a = await engine.analyse();
     if (j.cancelled) return;
-    library.saveAnalysis(entry.id, a);
-    final song = Simplifier.fromTimeline(a.chords, a.beats, title: entry.title, artist: entry.artist, key: a.key, tempo: a.tempo);
-    library.saveSong(entry.id, song);
+    library.writeAnalysis(entry.id, a);
+    final now = library.get(entry.id) ?? entry;
+    library.writeSong(entry.id, _fromAnalysis(a, now));
     _endJob();
     await open(entry.id);
     onOpenPage?.call('sheet');
   }
 
-  /// Again from the kept audio (after the engine improved, or to undo corrections).
+  static Song _fromAnalysis(AnalysisResult a, LibraryEntry e) => Simplifier.fromTimeline(
+    a.chords,
+    a.beats,
+    downbeats: a.downbeats,
+    title: e.title,
+    artist: e.artist,
+    key: a.key?.key ?? e.key,
+    tempo: a.tempoBpm > 0 ? a.tempoBpm : null,
+  );
+
+  /// Again from the kept audio (or the YouTube link); a sheet with words keeps them.
   Future<void> reanalyse(String id) async {
     final entry = library.get(id);
-    final audio = entry == null ? null : library.audioPath(entry);
-    if (entry == null || audio == null) {
-      notice(tr('There is no audio kept for this song.'));
-      return;
-    }
-    final j = ImportJob(entry.title, stage: 'decode');
+    if (entry == null) return;
+    final j = ImportJob(entry.title);
     if (!_startJob(j)) return;
     try {
-      await engine.load(path: audio, destDir: library.dir(id));
+      final old = library.readSong(id);
+      await library.reanalyse(id, engine, updateSheet: old == null || !songHasLyrics(old));
       if (j.cancelled) return;
       _loaded = id;
-      j.stage = 'analyse';
-      final a = await engine.analyse();
-      if (j.cancelled) return;
-      library.saveAnalysis(id, a);
-      final old = library.readSong(id);
-      // a sheet made by the engine is made again; an edited one keeps its words
-      if (old == null || !old.hasLyrics) {
-        library.saveSong(id, Simplifier.fromTimeline(a.chords, a.beats, title: entry.title, artist: entry.artist, key: a.key, tempo: a.tempo));
-      }
       _endJob();
       if (currentId == id) await open(id);
       notice(tr('The chords were found again.'));
     } on Object catch (e) {
       if (j.cancelled) return;
       _endJob();
-      notice(errorText(e));
+      notice(e is LibraryError && e.code == 'no_audio' ? tr('There is no audio kept for this song.') : errorText(e));
     }
   }
 
-  /// Pasted text: a chord sheet becomes a library entry and opens in the editor.
+  /// Pasted text: a chord sheet becomes a library entry and opens in the editor. Chord names
+  /// are read in Settings › Note names (German: B = B flat, H = B).
   Future<bool> importText(String text, {String title = ''}) async {
-    final song = parseSheet(text);
-    if (song == null) {
+    final song = parseSheet(text, naming: naming);
+    if (song.distinctChords.isEmpty) {
       notice(tr('That text has no chords in it.'));
       return false;
     }
-    final named = song.title.isEmpty && title.isNotEmpty ? song.copyWith(title: title) : song;
-    final entry = library.add(title: named.title.isEmpty ? tr('Pasted song') : named.title, artist: named.artist, source: SourceKind.paste);
-    library.saveSong(entry.id, named.title.isEmpty ? named.copyWith(title: entry.title) : named);
+    final name = song.title.isNotEmpty ? song.title : (title.isNotEmpty ? title : tr('Pasted song'));
+    final entry = library.add(title: name, artist: song.artist, source: SongSource(kind: SourceKind.paste), song: song.copyWith(title: name));
     refresh();
     await open(entry.id);
     editing = true;
     onOpenPage?.call('sheet');
     return true;
+  }
+
+  /// "Title – Artist" (or "Title - Artist") in two.
+  static (String, String) splitRequest(String request) {
+    final m = RegExp(r'^(.*?)\s+[–—-]\s+(.*)$').firstMatch(request.trim());
+    return m == null ? (request.trim(), '') : (m[1]!.trim(), m[2]!.trim());
   }
 
   /// Ask AI for a song: chords and structure only (no lyrics), as a library entry.
@@ -453,16 +500,11 @@ class ChordsModel extends ChangeNotifier {
     final j = ImportJob(words, stage: 'ai');
     if (!_startJob(j)) return;
     try {
-      final answer = await services.ai.ask(SongPrompts.lookup(words));
+      final (title, artist) = splitRequest(words);
+      final result = await services.ai.lookupSong(title: title, artist: artist);
       if (j.cancelled) return;
-      final song = SongPrompts.parseLookup(answer);
-      if (song == null) {
-        _endJob();
-        notice(tr('The AI doesn’t know this song.'));
-        return;
-      }
-      final entry = library.add(title: song.title.isEmpty ? words : song.title, artist: song.artist, source: SourceKind.ai);
-      library.saveSong(entry.id, song.title.isEmpty ? song.copyWith(title: entry.title) : song);
+      final song = result.toSong(title: title, artist: artist);
+      final entry = library.add(title: title, artist: artist, source: SongSource(kind: SourceKind.ai), song: song);
       _endJob();
       await open(entry.id);
       onOpenPage?.call('sheet');
@@ -475,26 +517,32 @@ class ChordsModel extends ChangeNotifier {
 
   // --- entries ----------------------------------------------------------------------------------
   void rename(String id, String title, String artist) {
-    final e = library.get(id);
-    if (e == null) return;
-    library.update(e.copyWith(title: title.trim(), artist: artist.trim()));
-    final s = library.readSong(id);
-    if (s != null) library.saveSong(id, s.copyWith(title: title.trim(), artist: artist.trim()));
+    try {
+      library.rename(id, title: title.trim(), artist: artist.trim());
+      final s = library.readSong(id);
+      if (s != null) library.writeSong(id, s.copyWith(title: title.trim(), artist: artist.trim()));
+    } on Object catch (e) {
+      notice(errorText(e));
+    }
     if (currentId == id) _reloadCurrent();
     refresh();
   }
 
   void setTags(String id, List<String> tags) {
-    final e = library.get(id);
-    if (e == null) return;
-    library.update(e.copyWith(tags: {for (final t in tags) if (t.trim().isNotEmpty) t.trim()}.toList()));
+    try {
+      library.setTags(id, [for (final t in tags) if (t.trim().isNotEmpty) t.trim()]);
+    } on Object catch (e) {
+      notice(errorText(e));
+    }
     refresh();
   }
 
   void toggleFavourite(String id) {
-    final e = library.get(id);
-    if (e == null) return;
-    library.update(e.copyWith(favourite: !e.favourite));
+    try {
+      library.toggleFavourite(id);
+    } on Object {
+      return;
+    }
     refresh();
   }
 
@@ -505,16 +553,23 @@ class ChordsModel extends ChangeNotifier {
     library.delete(id);
     refresh();
     notice(trf('“{0}” was deleted.', [e.title]), action: tr('Undo'), onAction: () {
-      library.restore(id);
+      try {
+        library.undoDelete(id);
+      } on Object catch (x) {
+        notice(errorText(x));
+      }
       refresh();
     });
   }
 
   void removeAudio(String id) {
-    final e = library.get(id);
-    if (e == null) return;
     if (_loaded == id) _loaded = null;
-    library.removeAudio(e);
+    try {
+      library.removeAudio(id);
+    } on Object catch (e) {
+      notice(errorText(e));
+      return;
+    }
     if (currentId == id) _reloadCurrent();
     refresh();
     notice(tr('The audio was removed; the sheet stays.'));
@@ -523,36 +578,51 @@ class ChordsModel extends ChangeNotifier {
   // --- the open song ------------------------------------------------------------------------------
   String? currentId;
   LibraryEntry? current;
+
+  /// The song as saved, with the recording's timeline when there is an analysis.
   Song? base;
+  AnalysisResult? analysis;
+  PracticeState practiceState = const PracticeState();
   SheetOptions options = const SheetOptions();
   bool editing = false;
-  BeginnerTips? tips;
-  List<Correction>? corrections;
+  BeginnerTipsResult? tips;
+  CheckDetectionResult? corrections;
 
   bool get hasSong => base != null;
   SheetResult? get sheet => base == null ? null : computeSheet(base!, options);
+  List<double> get beats => analysis?.beats ?? const [];
 
   Future<void> open(String id) async {
-    final e = library.get(id);
-    if (e == null) return;
+    if (library.get(id) == null) return;
     practice?.dispose();
     practice = null;
     currentId = id;
-    current = e;
-    base = library.readSong(id) ?? Song(title: e.title, artist: e.artist);
-    final prefs = library.readPractice(id);
-    options = SheetOptions.fromJson(prefs['view'], capo: base!.capo);
-    tips = prefs['strum'] is String ? BeginnerTips(strum: prefs['strum'] as String) : null;
+    _load(id);
+    practiceState = library.readPractice(id);
+    options = SheetOptions.of(practiceState);
+    tips = null;
     corrections = null;
     editing = false;
     notifyListeners();
   }
 
+  void _load(String id) {
+    final e = library.get(id)!;
+    current = e;
+    analysis = library.readAnalysis(id);
+    var song = library.readSong(id) ?? Song(title: e.title, artist: e.artist, key: e.key);
+    final a = analysis;
+    if (a != null) {
+      song = song.copyWith(timeline: a.chords, key: song.key ?? a.key?.key, tempo: song.tempo ?? (a.tempoBpm > 0 ? a.tempoBpm : null));
+    }
+    base = song;
+  }
+
   void _reloadCurrent() {
     final id = currentId;
-    if (id == null) return;
-    current = library.get(id);
-    base = library.readSong(id) ?? base;
+    if (id == null || library.get(id) == null) return;
+    _load(id);
+    practice?.retime(this);
     notifyListeners();
   }
 
@@ -562,13 +632,25 @@ class ChordsModel extends ChangeNotifier {
     currentId = null;
     current = null;
     base = null;
+    analysis = null;
     editing = false;
     notifyListeners();
   }
 
+  void _savePractice(PracticeState s) {
+    practiceState = s;
+    final id = currentId;
+    if (id == null) return;
+    try {
+      library.writePractice(id, s);
+    } on Object {
+      // kept for this session
+    }
+  }
+
   void setOptions(SheetOptions o) {
     options = o;
-    if (currentId != null) library.savePractice(currentId!, {'view': o.toJson()});
+    _savePractice(o.into(practiceState));
     practice?.retime(this);
     notifyListeners();
   }
@@ -578,14 +660,18 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The ChordPro editor's text saved as the sheet.
+  /// The ChordPro editor's text saved as the sheet (chord names as ChordPro writes them).
   bool saveText(String text) {
     final id = currentId;
     if (id == null) return false;
     final song = ChordPro.parse(text);
-    library.saveSong(id, song.copyWith(title: song.title.isEmpty ? current?.title : null));
+    try {
+      library.writeSong(id, song.title.isEmpty ? song.copyWith(title: current?.title) : song);
+    } on Object catch (e) {
+      notice(errorText(e));
+      return false;
+    }
     _reloadCurrent();
-    practice?.retime(this);
     refresh();
     return true;
   }
@@ -593,15 +679,18 @@ class ChordsModel extends ChangeNotifier {
   // --- AI on the sheet ----------------------------------------------------------------------------
   bool askingAi = false;
 
+  String get strum => practiceState.strum ?? tips?.strumming ?? defaultStrum;
+  static const defaultStrum = 'D DU UDU';
+
   Future<void> askTips() async {
     final s = sheet;
     if (s == null || askingAi) return;
     askingAi = true;
     notifyListeners();
     try {
-      tips = SongPrompts.parseTips(await services.ai.ask(SongPrompts.tips(s.played.distinctChords, tempo: base?.tempo)));
-      if (currentId != null) library.savePractice(currentId!, {'strum': tips!.strum});
-      practice?.strum = tips!.strum;
+      final t = await services.ai.beginnerTips(chords: s.played.distinctChords, key: s.soundingKey, tempoBpm: base?.tempo, capo: s.capo);
+      tips = t;
+      _savePractice(practiceState.copyWith(strum: t.strumming));
     } on Object catch (e) {
       notice(errorText(e));
     } finally {
@@ -611,13 +700,14 @@ class ChordsModel extends ChangeNotifier {
   }
 
   Future<void> askCheck() async {
-    final b = base;
-    if (b == null || b.timeline.isEmpty || askingAi) return;
+    final a = analysis;
+    if (a == null || a.chords.isEmpty || askingAi) return;
     askingAi = true;
     notifyListeners();
     try {
-      corrections = SongPrompts.parseCheck(await services.ai.ask(SongPrompts.check(b.timeline, b.key)));
-      if (corrections!.isEmpty) notice(tr('The AI found nothing to correct.'));
+      final r = await services.ai.checkDetection(timeline: a.chords, key: a.key?.key, tempoBpm: a.tempoBpm > 0 ? a.tempoBpm : null);
+      corrections = r;
+      if (r.corrections.isEmpty) notice(tr('The AI found nothing to correct.'));
     } on Object catch (e) {
       notice(errorText(e));
     } finally {
@@ -626,24 +716,18 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  /// The AI's corrections put into the analysis (by a click), the sheet made again from it.
+  /// The AI's corrections put into the analysis (only by a click); a sheet without words is
+  /// made again from it.
   void applyCorrections() {
-    final id = currentId, list = corrections;
-    final a = id == null ? null : library.readAnalysis(id);
-    if (id == null || list == null || a == null) return;
-    final chords = [
-      for (final t in a.chords)
-        if (list.where((c) => (c.start - t.start).abs() < .3).firstOrNull case final c?) TimedChord(start: t.start, end: t.end, chord: c.chord) else t,
-    ];
-    final fixed = Analysis(keyRoot: a.keyRoot, keyMode: a.keyMode, keyConfidence: a.keyConfidence, tempo: a.tempo, beats: a.beats, downbeats: a.downbeats, chords: chords);
-    library.saveAnalysis(id, fixed);
+    final id = currentId, r = corrections, a = analysis;
+    if (id == null || r == null || a == null) return;
+    final fixed = AnalysisResult(key: a.key, tempoBpm: a.tempoBpm, beats: a.beats, downbeats: a.downbeats, chords: r.applyTo(a.chords));
+    library.writeAnalysis(id, fixed);
     final old = library.readSong(id);
-    if (old == null || !old.hasLyrics) {
-      library.saveSong(id, Simplifier.fromTimeline(chords, a.beats, title: current?.title ?? '', artist: current?.artist ?? '', key: a.key, tempo: a.tempo));
-    }
+    if (old == null || !songHasLyrics(old)) library.writeSong(id, _fromAnalysis(fixed, library.get(id)!));
     corrections = null;
     _reloadCurrent();
-    notice(trf('{0} chords corrected.', [list.length]));
+    notice(trf('{0} chords corrected.', [r.corrections.length]));
   }
 
   void dismissCorrections() {
@@ -660,49 +744,50 @@ class ChordsModel extends ChangeNotifier {
     if (base == null || currentId == null) return null;
     final existing = practice;
     if (existing != null) return existing;
-    final prefs = library.readPractice(currentId!);
-    final speed = switch (prefs['speed']) {
-      final num s when s >= .5 && s <= 1 => s.toDouble(),
-      _ => (services.settings.read()['default_speed'] as int) / 100,
-    };
-    final c = PracticeController(model: this, speed: speed, strum: tips?.strum ?? SongPrompts.defaultStrum);
-    final loop = prefs['loop'];
-    if (loop is List && loop.length == 2 && loop.every((x) => x is num)) {
-      c.loopA = (loop[0] as num).toDouble();
-      c.loopB = (loop[1] as num).toDouble();
+    final st = practiceState;
+    final speed = File(p.join(library.entryDir(currentId!), 'practice.json')).existsSync() ? st.speed : (services.settings.read()['default_speed'] as int) / 100;
+    final c = PracticeController(model: this, speed: speed, strum: strum);
+    if (st.loopStart != null && st.loopEnd != null) {
+      c.loopA = st.loopStart;
+      c.loopB = st.loopEnd;
     }
     practice = c;
     c.retime(this);
-    final e = current;
-    if (e != null) library.update(e.copyWith(lastPlayed: DateTime.now()));
+    try {
+      current = library.markPlayed(currentId!);
+    } on Object {
+      // not remembered
+    }
     return c;
   }
 
   Future<void> _ensureLoaded() async {
     final id = currentId;
-    final e = current;
-    final audio = e == null ? null : library.audioPath(e);
+    final audio = id == null ? null : library.audioFilePath(id);
     if (id == null || audio == null || _loaded == id) return;
-    await engine.load(path: audio, destDir: library.dir(id));
+    await engine.loadFile(audio, destDir: library.entryDir(id));
     _loaded = id;
   }
 
+  void _savePracticeTiming({double? speed, double? loopA, double? loopB, bool clearLoop = false}) =>
+      _savePractice(practiceState.copyWith(speed: speed, loopStart: loopA, loopEnd: loopB, clearLoop: clearLoop));
+
   // --- export -------------------------------------------------------------------------------------
-  /// [pdf] and the sheet as .cho into the export folder; returns the PDF's path.
+  /// [pdf] and the sheet as played (.cho) into the export folder; returns the PDF's path.
   String export(List<int> pdf) {
     final dir = services.exportDir;
     Directory(dir).createSync(recursive: true);
     final name = _safeName(current?.title ?? 'song');
-    var base = p.join(dir, name);
+    var stem = p.join(dir, name);
     var n = 2;
-    while (File('$base.pdf').existsSync() || File('$base.cho').existsSync()) {
-      base = p.join(dir, '$name ($n)');
+    while (File('$stem.pdf').existsSync() || File('$stem.cho').existsSync()) {
+      stem = p.join(dir, '$name ($n)');
       n++;
     }
-    File('$base.pdf').writeAsBytesSync(pdf, flush: true);
+    File('$stem.pdf').writeAsBytesSync(pdf, flush: true);
     final s = sheet;
-    if (s != null) File('$base.cho').writeAsStringSync(ChordPro.write(s.played));
-    return '$base.pdf';
+    if (s != null) File('$stem.cho').writeAsStringSync(ChordPro.write(s.played));
+    return '$stem.pdf';
   }
 
   static String _safeName(String s) {
@@ -749,17 +834,20 @@ class PracticeController extends ChangeNotifier {
   /// Timeline and beats from the sheet options (and the analysis when there is audio).
   void retime(ChordsModel m) {
     final s = m.sheet;
-    final e = m.current;
-    if (s == null) return;
-    hasAudio = e != null && m.library.audioPath(e) != null && m.base!.timeline.isNotEmpty;
+    final id = m.currentId;
+    if (s == null || id == null) return;
+    final recorded = m.analysis?.chords ?? const <TimedChord>[];
+    hasAudio = m.library.audioFilePath(id) != null && recorded.isNotEmpty;
+    strum = m.strum;
     if (hasAudio) {
-      timeline = [for (final t in m.base!.timeline) TimedChord(start: t.start, end: t.end, chord: t.chord == null ? null : s.map(t.chord!))];
-      beats = m.base!.beats;
-      duration = max0(e!.duration ?? (timeline.isEmpty ? 0 : timeline.last.end));
+      timeline = [for (final t in recorded) TimedChord(start: t.start, end: t.end, chord: t.chord == null ? null : s.map(t.chord!))];
+      beats = m.beats;
+      final d = m.current?.durationSeconds ?? 0;
+      duration = d > 0 ? d : (timeline.isEmpty ? 0 : timeline.last.end);
     } else {
       final bpm = (m.base!.tempo ?? 90).clamp(40, 220).toDouble();
       final beat = 60 / bpm;
-      final chords = s.played.chordSequence;
+      final chords = s.played.allChords;
       timeline = [
         for (var i = 0; i < chords.length; i++) TimedChord(start: i * beatsPerBar * beat, end: (i + 1) * beatsPerBar * beat, chord: chords[i]),
       ];
@@ -769,8 +857,6 @@ class PracticeController extends ChangeNotifier {
     if (position.value > duration) position.value = 0;
     notifyListeners();
   }
-
-  static double max0(double v) => v < 0 ? 0 : v;
 
   /// The chord at [t] (index into the timeline), -1 before the first.
   int indexAt(double t) {
@@ -818,6 +904,8 @@ class PracticeController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  bool get _engineHolds => model._loaded == model.currentId;
+
   Future<void> play() async {
     if (playing || duration <= 0) return;
     if (position.value >= duration - .05) position.value = loopA ?? 0;
@@ -831,8 +919,8 @@ class PracticeController extends ChangeNotifier {
     notifyListeners();
     await _guard(() async {
       await model._ensureLoaded();
-      await model.engine.speed(speed);
-      await model.engine.loop(loopA, loopB);
+      await model.engine.setSpeed(speed);
+      await model.engine.setLoop(loopB == null ? null : loopA, loopB);
       await model.engine.seek(position.value);
       await model.engine.play();
       playing = true;
@@ -861,7 +949,7 @@ class PracticeController extends ChangeNotifier {
       if (playing) _startClock();
       return;
     }
-    if (model._loaded == model.currentId) await _guard(() => model.engine.seek(to));
+    if (_engineHolds) await _guard(() => model.engine.seek(to));
   }
 
   /// ← / →: one chord back or on (to its start).
@@ -878,19 +966,19 @@ class PracticeController extends ChangeNotifier {
 
   Future<void> setSpeed(double f) async {
     speed = f;
-    if (model.currentId != null) model.library.savePractice(model.currentId!, {'speed': f});
+    model._savePracticeTiming(speed: f);
     if (!hasAudio) {
       if (playing) _startClock();
-    } else if (model._loaded == model.currentId) {
-      await _guard(() => model.engine.speed(f));
+    } else if (_engineHolds) {
+      await _guard(() => model.engine.setSpeed(f));
     }
     notifyListeners();
   }
 
-  /// A at the current chord's start, then B at the end of the chord being played; a third press clears.
+  /// A at the current chord's start, then B at the end of the chord being played; again: a new A.
   Future<void> markLoop() async {
-    final i = indexAt(position.value).clamp(0, timeline.isEmpty ? 0 : timeline.length - 1);
     if (timeline.isEmpty) return;
+    final i = indexAt(position.value).clamp(0, timeline.length - 1);
     if (loopA == null || loopB != null) {
       loopA = timeline[i].start;
       loopB = null;
@@ -909,9 +997,13 @@ class PracticeController extends ChangeNotifier {
   }
 
   Future<void> _saveLoop() async {
-    if (model.currentId != null) model.library.savePractice(model.currentId!, {'loop': loopA != null && loopB != null ? [loopA, loopB] : null});
-    if (hasAudio && model._loaded == model.currentId) {
-      await _guard(() => model.engine.loop(loopB == null ? null : loopA, loopB));
+    if (loopA != null && loopB != null) {
+      model._savePracticeTiming(loopA: loopA, loopB: loopB);
+    } else {
+      model._savePracticeTiming(clearLoop: true);
+    }
+    if (hasAudio && _engineHolds) {
+      await _guard(() => model.engine.setLoop(loopB == null ? null : loopA, loopB));
     }
     notifyListeners();
   }

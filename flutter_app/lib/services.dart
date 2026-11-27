@@ -2,8 +2,6 @@
 // helper and the desktop's look. Tests build it with a temporary HOME and fakes.
 import 'dart:io';
 
-import 'package:maprisma_core_kit/desktop.dart';
-import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'core_bridge.dart';
@@ -26,11 +24,13 @@ class ChordsServices {
   final UriOpener openUri;
 
   final SettingsStore settings;
-  final Library library;
+  final SongLibrary library;
 
   /// A new engine (started on first use; one per window).
-  final ChordsEngine Function() engineFactory;
-  final AiAsker ai;
+  final EngineBackend Function() engineFactory;
+
+  /// Ask AI through the shared helper (Maprisma Settings › AI).
+  final ChordsAi ai;
   final Future<Map<String, dynamic>> Function() readLook;
 
   /// Where Export puts the PDF and the .cho: ~/Documents/Maprisma Chords.
@@ -41,13 +41,26 @@ class ChordsServices {
     final env = environment ?? Platform.environment;
     return ChordsServices(
       settings: SettingsStore(SettingsStore.defaultFile(env)),
-      library: Library(Library.defaultRoot(env)),
-      engineFactory: () => EngineClient(),
-      ai: SharedAi(environment: env),
+      library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
+      engineFactory: () => EngineClient(executable: findEngine(env) ?? 'maprisma-chords-engine'),
+      ai: ChordsAi(environment: env),
       readLook: () => readDesktopLook(desktop: detectDesktop(env, 'MAPRISMA_CHORDS_DESKTOP')),
       exportDir: defaultExportDir(env),
       environment: env,
     );
+  }
+
+  /// The engine next to the window's program (bundle/bin, as tools/install-local puts it),
+  /// else on PATH.
+  static String? findEngine(Map<String, String> env) {
+    final here = p.join(p.dirname(Platform.resolvedExecutable), 'bin', 'maprisma-chords-engine');
+    if (File(here).existsSync()) return here;
+    for (final dir in (env['PATH'] ?? '').split(':')) {
+      if (dir.isEmpty) continue;
+      final f = p.join(dir, 'maprisma-chords-engine');
+      if (File(f).existsSync()) return f;
+    }
+    return null;
   }
 
   /// XDG_DOCUMENTS_DIR from user-dirs.dirs, else ~/Documents; plus "Maprisma Chords".

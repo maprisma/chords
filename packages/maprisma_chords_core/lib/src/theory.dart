@@ -698,6 +698,8 @@ final class Chord {
         return !rootIsSharpAccidental;
       case 7: // Perfect 5th (B/F#, Eb/Bb, F#/C#, Gb/Db)
         return spelledRoot.preferFlat;
+      case 5: // Perfect 4th (F/Bb, C/F, Bb/Eb, F#/B)
+        return !rootIsSharpAccidental;
       case 10: // Minor 7th (C/Bb, F/Eb, Bb/Ab, G#/F#)
         return !rootIsSharpAccidental;
       case 11: // Major 7th (D/C#, G/F#, A/G#, E/D#, B/A#)

@@ -7,13 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:maprisma_core_kit/screenshot.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart';
 
 import 'appearance.dart';
 import 'home.dart';
-import 'i18n.dart';
+import 'core_bridge.dart';
 import 'model.dart';
 import 'services.dart';
 import 'skin.dart';

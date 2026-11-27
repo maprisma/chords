@@ -170,6 +170,11 @@ void main() {
       expect(Chord.parse('Bb').transpose(0, key: MusicalKey.parse('G')).toString(), 'Bb');
       // Without a key, minor 7th bass spells flat: D/C -2 -> C/Bb (not C/A#).
       expect(Chord.parse('D/C').transpose(-2).toString(), 'C/Bb');
+      // Perfect 4th bass spells flat without a key and in sharp keys.
+      expect(Chord.parse('C/F').transpose(5).toString(), 'F/Bb');
+      expect(Chord.parse('Dm/G').transpose(3).toString(), 'Fm/Bb');
+      expect(Chord.parse('C7/F').transpose(5).toString(), 'F7/Bb');
+      expect(Chord.parse('D/G').transpose(3).toString(), 'F/Bb');
 
       // Song.transpose uses functional spelling for each chord in the target key.
       final song = ChordPro.parse('{key: Am}\n[Am] [G#dim] [E/G#]');

@@ -6,13 +6,11 @@ import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:flutter/material.dart' show BuildContext, ScaffoldMessenger, SnackBar, Text, SelectableText, ValueKey;
-import 'package:maprisma_core_kit/screenshot.dart' show homeShort;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'chord_diagram.dart' show DiagramLayout;
 import 'core_bridge.dart';
-import 'i18n.dart';
 import 'labels.dart';
 import 'model.dart';
 
@@ -77,7 +75,7 @@ String _latin1(String s) => String.fromCharCodes(s.runes.map((r) => r <= 0xff ? 
   return (top.toString().trimRight(), lyric);
 }
 
-Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, String noteNames = 'letters', PdfFonts? fonts}) async {
+Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, NoteNaming noteNames = NoteNaming.standard, PdfFonts? fonts}) async {
   final f = fonts ?? PdfFonts.system();
   final clean = f.unicode ? (String s) => s : _latin1;
   final sans = f.sans ?? pw.Font.helvetica();
@@ -117,7 +115,7 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
               children: [
                 pw.Text(clean(name(c)), style: pw.TextStyle(font: bold, fontSize: 10, color: ink)),
                 pw.SizedBox(width: 46, height: 53, child: pw.CustomPaint(size: const PdfPoint(46, 53), painter: (canvas, size) => _diagram(canvas, size, c, leftHanded))),
-                if (GuitarShapes.shapeFor(c).baseFret > 1) pw.Text(trf('fret {0}', [GuitarShapes.shapeFor(c).baseFret]), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
+                if ((GuitarShapes.shapeFor(c)?.baseFret ?? 1) > 1) pw.Text(trf('fret {0}', [GuitarShapes.shapeFor(c)!.baseFret]), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
               ],
             ),
         ],
@@ -128,7 +126,7 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
         for (final l in s.lines)
           if (l.comment != null)
             pw.Text(clean(l.comment!), style: pw.TextStyle(font: sans, fontSize: 10, color: soft, fontStyle: pw.FontStyle.italic))
-          else if (!l.hasLyrics)
+          else if (!lineHasLyrics(l))
             pw.Padding(padding: const pw.EdgeInsets.only(bottom: 3), child: pw.Text(clean('| ${[for (final c in l.chords) name(c.chord).padRight(6)].join('| ')}|'), style: chordStyle))
           else
             pw.Padding(
@@ -152,6 +150,7 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
 /// The diagram in PDF coordinates (y up): DiagramLayout's y-down positions flipped.
 void _diagram(PdfGraphics canvas, PdfPoint size, Chord chord, bool leftHanded) {
   final shape = GuitarShapes.shapeFor(chord);
+  if (shape == null) return;
   final l = DiagramLayout(Size(size.x, size.y), shape, leftHanded: leftHanded);
   double y(double v) => size.y - v;
   const ink = PdfColor.fromInt(0xff1c1c1c);
@@ -188,7 +187,7 @@ void _diagram(PdfGraphics canvas, PdfPoint size, Chord chord, bool leftHanded) {
   final b = shape.barre;
   if (b != null) {
     final r = l.dotRadius;
-    final x1 = l.stringX(b.from), x2 = l.stringX(b.to);
+    final x1 = l.stringX(b.fromString), x2 = l.stringX(b.toStringIndex);
     final lo = x1 < x2 ? x1 : x2, hi = x1 < x2 ? x2 : x1;
     canvas
       ..drawRRect(lo - r, y(l.fretY(b.fret)) - r, hi - lo + 2 * r, 2 * r, r, r)
@@ -210,7 +209,7 @@ Future<String?> exportSheet(BuildContext context, ChordsModel model, Map<String,
   if (sheet == null || base == null) return null;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: settings['note_names'] as String? ?? 'letters');
+    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: namingOf(settings['note_names'] as String?));
     final path = model.export(bytes);
     messenger
       ..hideCurrentSnackBar()

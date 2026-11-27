@@ -3,6 +3,8 @@
 #include "desktop_session.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <glib/gstdio.h>
+#include <unistd.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -164,6 +166,47 @@ static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer use
   return FALSE;
 }
 
+// --- the bar icon's pid file -------------------------------------------------------
+// While the window is shown, $XDG_RUNTIME_DIR/maprisma-chords/window.pid holds "<pid> <start>"
+// (start: field 22 of /proc/self/stat, so a reused pid doesn't count); hidden or ended: no file.
+// The bar icon (bar/src/state.rs) draws itself in the accent while it names a running window.
+
+static gchar* pid_file_path() {
+  const gchar* runtime = g_getenv("XDG_RUNTIME_DIR");
+  if (runtime == nullptr || runtime[0] != '/') return nullptr;
+  return g_build_filename(runtime, "maprisma-chords", "window.pid", nullptr);
+}
+
+// Field 22 (starttime) of /proc/self/stat, counted after the last ')' (the name may hold any).
+static guint64 own_start_time() {
+  g_autofree gchar* stat = nullptr;
+  if (!g_file_get_contents("/proc/self/stat", &stat, nullptr, nullptr)) return 0;
+  const gchar* rest = strrchr(stat, ')');
+  if (rest == nullptr) return 0;
+  g_auto(GStrv) fields = g_strsplit_set(rest + 1, " \n", -1);
+  gint n = 0;
+  for (gchar** f = fields; *f != nullptr; f++) {
+    if (**f == '\0') continue;
+    if (n++ == 19) return g_ascii_strtoull(*f, nullptr, 10);
+  }
+  return 0;
+}
+
+static void window_mapped_cb(GtkWidget* widget, gpointer user_data) {
+  g_autofree gchar* path = pid_file_path();
+  guint64 start = own_start_time();
+  if (path == nullptr || start == 0) return;
+  g_autofree gchar* dir = g_path_get_dirname(path);
+  if (g_mkdir_with_parents(dir, 0700) != 0) return;
+  g_autofree gchar* line = g_strdup_printf("%d %" G_GUINT64_FORMAT "\n", (int)getpid(), start);
+  g_file_set_contents(path, line, -1, nullptr);
+}
+
+static void window_unmapped_cb(GtkWidget* widget, gpointer user_data) {
+  g_autofree gchar* path = pid_file_path();
+  if (path != nullptr) g_unlink(path);
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -195,6 +238,8 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_title(window, "Maprisma Chords");
   gtk_window_set_default_size(window, 1180, 760);
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
+  g_signal_connect(window, "map", G_CALLBACK(window_mapped_cb), nullptr);
+  g_signal_connect(window, "unmap", G_CALLBACK(window_unmapped_cb), nullptr);
   gtk_window_set_icon_name(window, APPLICATION_ID);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
@@ -307,9 +352,8 @@ static void my_application_startup(GApplication* application) {
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application shutdown.
+  // The bar icon goes back to plain.
+  window_unmapped_cb(nullptr, nullptr);
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }

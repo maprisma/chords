@@ -40,7 +40,11 @@ enum SourceKind {
   youtube,
   file,
   paste,
-  ai;
+  ai,
+
+  /// The desktop's sound recorded with Listen (the window's capture import); may keep the
+  /// YouTube link it was played from.
+  capture;
 
   static SourceKind parse(String value) {
     for (final k in values) {
@@ -130,7 +134,7 @@ final class SongSource {
   }) {
     String? resolvedUrl = url;
     String? resolvedVideoId = videoId;
-    if (kind == SourceKind.youtube && url != null) {
+    if ((kind == SourceKind.youtube || kind == SourceKind.capture) && url != null) {
       final extracted = extractYouTubeVideoId(url);
       if (extracted != null) {
         resolvedVideoId ??= extracted;
@@ -202,6 +206,11 @@ final class PracticeState {
     this.loopStart,
     this.loopEnd,
     this.progress = 0.0,
+    this.transpose = 0,
+    this.capo,
+    this.easy = false,
+    this.reduce = false,
+    this.strum,
   });
 
   final double speed;
@@ -209,17 +218,39 @@ final class PracticeState {
   final double? loopEnd;
   final double progress;
 
+  /// The sheet's view as the window left it: transposed by [transpose] semitones (−11..11),
+  /// the capo the user chose ([capo] null: the song's own), [easy] (the simplifier picks the
+  /// capo) and [reduce] (Simplifier's reduced chords).
+  final int transpose;
+  final int? capo;
+  final bool easy;
+  final bool reduce;
+
+  /// The strumming pattern for Practice (from Ask AI's beginner tips), e.g. `D DU UDU`.
+  final String? strum;
+
   PracticeState copyWith({
     double? speed,
     double? loopStart,
     double? loopEnd,
     bool clearLoop = false,
     double? progress,
+    int? transpose,
+    int? capo,
+    bool clearCapo = false,
+    bool? easy,
+    bool? reduce,
+    String? strum,
   }) => PracticeState(
     speed: (speed ?? this.speed).clamp(0.5, 1.0),
     loopStart: clearLoop ? null : (loopStart ?? this.loopStart),
     loopEnd: clearLoop ? null : (loopEnd ?? this.loopEnd),
     progress: (progress ?? this.progress).clamp(0.0, 1.0),
+    transpose: (transpose ?? this.transpose).clamp(-11, 11),
+    capo: clearCapo ? null : (capo ?? this.capo)?.clamp(0, 12),
+    easy: easy ?? this.easy,
+    reduce: reduce ?? this.reduce,
+    strum: strum ?? this.strum,
   );
 
   Map<String, Object?> toJson() => {
@@ -227,6 +258,9 @@ final class PracticeState {
     if (loopStart != null && loopEnd != null)
       'loop': {'a': loopStart, 'b': loopEnd},
     'progress': progress,
+    if (transpose != 0 || capo != null || easy || reduce)
+      'view': {'transpose': transpose, 'capo': ?capo, 'easy': easy, 'reduce': reduce},
+    'strum': ?strum,
   };
 
   factory PracticeState.fromJson(Map<String, Object?> json) {
@@ -256,11 +290,19 @@ final class PracticeState {
       loopStart = a is num ? a.toDouble() : null;
       loopEnd = b is num ? b.toDouble() : null;
     }
+    // the sheet's view and the strum pattern: a broken value falls back to its default
+    final view = json['view'] is Map ? json['view'] as Map : const {};
+    final rawStrum = json['strum'];
     return PracticeState(
       speed: speed,
       loopStart: loopStart,
       loopEnd: loopEnd,
       progress: progress,
+      transpose: view['transpose'] is int ? (view['transpose'] as int).clamp(-11, 11) : 0,
+      capo: view['capo'] is int ? (view['capo'] as int).clamp(0, 12) : null,
+      easy: view['easy'] == true,
+      reduce: view['reduce'] == true,
+      strum: rawStrum is String && RegExp(r'^[DUXdux\- ]{1,32}$').hasMatch(rawStrum) ? rawStrum.toUpperCase() : null,
     );
   }
 
@@ -270,10 +312,15 @@ final class PracticeState {
       speed == other.speed &&
       loopStart == other.loopStart &&
       loopEnd == other.loopEnd &&
-      progress == other.progress;
+      progress == other.progress &&
+      transpose == other.transpose &&
+      capo == other.capo &&
+      easy == other.easy &&
+      reduce == other.reduce &&
+      strum == other.strum;
 
   @override
-  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress);
+  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum);
 }
 
 /// Metadata stored in `entry.json` for one song in the library.
@@ -592,7 +639,8 @@ final class SongLibrary {
   LibraryEntry? findByYouTubeId(String videoId) {
     if (!_youtubeIdPattern.hasMatch(videoId)) return null;
     for (final entry in _allEntries(rootDir)) {
-      if (entry.source.kind != SourceKind.youtube) continue;
+      // a Listen recording of a video counts as that video too
+      if (entry.source.kind != SourceKind.youtube && entry.source.kind != SourceKind.capture) continue;
       final existingId =
           entry.source.videoId ??
           (entry.source.url == null ? null : extractYouTubeVideoId(entry.source.url!));

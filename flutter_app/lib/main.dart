@@ -2,12 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:maprisma_core_kit/desktop.dart';
-import 'package:maprisma_core_kit/files.dart' show privateFilesMessageFormatter;
 import 'package:maprisma_ui/voice.dart';
 
 import 'app.dart';
-import 'i18n.dart';
+import 'core_bridge.dart';
 import 'services.dart';
 import 'window.dart';
 

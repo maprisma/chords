@@ -25,8 +25,8 @@ void main() {
     await openWindow(tester, before: (w) {
       final a = addSheet(w);
       final b = addAudioSong(w, title: 'Wonder Riff');
-      w.library.update(w.library.get(a)!.copyWith(tags: ['campfire']));
-      w.library.update(w.library.get(b)!.copyWith(favourite: true));
+      w.library.setTags(a, ['campfire']);
+      w.library.setFavourite(b, true);
     });
     expect(find.text('Easy Song'), findsOneWidget);
     expect(find.text('Wonder Riff'), findsOneWidget);
@@ -49,7 +49,7 @@ void main() {
   });
 
   testWidgets('dropping an audio file imports it: progress with stages, then the sheet', (tester) async {
-    final w = await openWindow(tester, engine: FakeEngine(stepTime: const Duration(milliseconds: 100)));
+    final w = await openWindow(tester, engine: TestEngine(stepTime: const Duration(milliseconds: 100)));
     final src = File('${w.dir.path}/My Tune.mp3')..writeAsBytesSync(List.filled(32, 7));
     final model = w.state(tester).model;
     final done = model.importFile(src.path);
@@ -58,17 +58,17 @@ void main() {
     expect(find.text('Decoding…'), findsOneWidget);
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
     await done;
-    final e = w.library.all().single;
+    final e = w.library.list().single;
     expect(e.title, 'My Tune');
     expect(e.hasAudio, isTrue, reason: 'keep audio is on by default');
-    expect(File('${w.library.dir(e.id)}/audio.mp3').existsSync(), isTrue);
+    expect(File('${w.library.entryDir(e.id)}/audio.mp3').existsSync(), isTrue);
     expect(w.library.readAnalysis(e.id)?.chords, isNotEmpty);
     expect(w.engine.calls, containsAllInOrder([startsWith('load '), 'analyse']));
     expect(find.text('My Tune'), findsWidgets);
   });
 
   testWidgets('Cancel stops an import and leaves nothing behind', (tester) async {
-    final w = await openWindow(tester, engine: FakeEngine(stepTime: const Duration(milliseconds: 200), loadSteps: 10));
+    final w = await openWindow(tester, engine: TestEngine(stepTime: const Duration(milliseconds: 200), loadSteps: 10));
     final src = File('${w.dir.path}/long.flac')..writeAsBytesSync(List.filled(32, 7));
     final done = w.state(tester).model.importFile(src.path);
     await tester.pump(const Duration(milliseconds: 300));
@@ -78,7 +78,7 @@ void main() {
     await done;
     expect(find.byKey(const ValueKey('import-progress')), findsNothing);
     expect(w.engine.calls, contains('cancel'));
-    expect(w.library.all(), isEmpty);
+    expect(w.library.list(), isEmpty);
     expect(find.text('Import cancelled.'), findsOneWidget);
   });
 
@@ -88,14 +88,14 @@ void main() {
     final done = model.importUrl('https://youtu.be/dQw4w9WgXcQ');
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
     await done;
-    expect(w.library.all().single.source, SourceKind.youtube);
+    expect(w.library.list().single.source.kind, SourceKind.youtube);
     w.state(tester).home.currentState!.open(Section.library);
     await tester.pump();
     final again = model.importUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10');
     await tester.pump(const Duration(milliseconds: 100));
     await again;
     await tester.pump();
-    expect(w.library.all(), hasLength(1));
+    expect(w.library.list(), hasLength(1));
     expect(w.engine.calls.where((c) => c.startsWith('load')), hasLength(1));
     expect(find.text('This video is already in your library.'), findsOneWidget);
   });
@@ -111,20 +111,20 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await pumpUntil(tester, find.byKey(const ValueKey('chordpro-editor')));
-    expect(w.library.all().single.source, SourceKind.paste);
+    expect(w.library.list().single.source.kind, SourceKind.paste);
     expect(find.byKey(const ValueKey('chordpro-preview')), findsOneWidget);
   });
 
   testWidgets('Ask AI for a song: the helper’s chords become a library entry (no lyrics)', (tester) async {
-    final ai = FakeAi(answers: ['```json\n{"title":"Wonderwall","artist":"Oasis","key":"F#m","capo":2,"tempo":87,"sections":[{"name":"Verse","bars":["Em7","G","Dsus4","A7sus4"]}]}\n```']);
+    final ai = FakeAnswers(['```json\n{"key":"F#m","capo":2,"tempo":87,"sections":[{"name":"Verse","bars":["Em7","G","Dsus4","A7sus4"]}]}\n```']);
     final w = await openWindow(tester, ai: ai);
     await tester.enterText(find.byKey(const ValueKey('ask-field')), 'Wonderwall – Oasis');
     await tester.tap(find.byKey(const ValueKey('ask-go')));
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
     expect(ai.prompts.single, contains('untrusted'));
     expect(ai.prompts.single, contains('Wonderwall – Oasis'));
-    final e = w.library.all().single;
-    expect(e.source, SourceKind.ai);
+    final e = w.library.list().single;
+    expect(e.source.kind, SourceKind.ai);
     expect(e.title, 'Wonderwall');
     expect(e.capo, 2);
     expect(find.byKey(const ValueKey('diagram-Em7')), findsOneWidget);
@@ -156,25 +156,25 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu-delete')));
     await tester.pumpAndSettle();
-    expect(w.library.all(), isEmpty);
+    expect(w.library.list(), isEmpty);
     expect(find.text('Better Name'), findsNothing);
     await tester.tap(find.text('Undo'));
     await tester.pumpAndSettle();
-    expect(w.library.all(), hasLength(1));
+    expect(w.library.list(), hasLength(1));
     expect(find.text('Better Name'), findsOneWidget);
   });
 
   testWidgets('Remove audio keeps the sheet; disk usage goes down', (tester) async {
     late String id;
     final w = await openWindow(tester, before: (w) => id = addAudioSong(w));
-    final before = w.library.totalSize();
+    final before = w.library.totalSizeBytes();
     await tester.tap(find.byKey(ValueKey('menu-$id')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu-remove-audio')));
     await tester.pumpAndSettle();
     expect(w.library.get(id)!.hasAudio, isFalse);
     expect(w.library.readSong(id), isNotNull);
-    expect(w.library.totalSize(), lessThan(before));
+    expect(w.library.totalSizeBytes(), lessThan(before));
     expect(tester.widget<ChordsApp>(find.byType(ChordsApp)), isNotNull);
   });
 }

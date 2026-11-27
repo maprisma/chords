@@ -21,8 +21,8 @@ void main() {
     expect(meter.value, greaterThan(0));
     await tester.tap(find.byKey(const ValueKey('recording-stop')));
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
-    final e = w.library.all().single;
-    expect(e.source, SourceKind.capture);
+    final e = w.library.list().single;
+    expect(e.source.kind, SourceKind.capture);
     expect(e.hasAudio, isTrue);
     expect(w.engine.calls, containsAllInOrder(['capture_stop', 'analyse']));
   });
@@ -33,7 +33,7 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     w.engine.endCapture();
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
-    expect(w.library.all().single.source, SourceKind.capture);
+    expect(w.library.list().single.source.kind, SourceKind.capture);
   });
 
   testWidgets('Cancel throws the recording away', (tester) async {
@@ -44,18 +44,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(w.engine.calls, contains('capture_cancel'));
     expect(find.byKey(const ValueKey('recording')), findsNothing);
-    expect(w.library.all(), isEmpty);
+    expect(w.library.list(), isEmpty);
     await tester.pumpAndSettle();
   });
 
   testWidgets('a YouTube video that can’t be downloaded: the message and “Listen instead”', (tester) async {
-    final w = await openWindow(tester, engine: FakeEngine(failLoad: 'youtube_unavailable'));
+    final w = await openWindow(tester, engine: TestEngine(failLoad: 'youtube_unavailable'));
     final done = w.state(tester).model.importUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(milliseconds: 500));
     await done;
     expect(find.text('Listen instead'), findsOneWidget);
-    expect(w.library.all(), isEmpty);
+    expect(w.library.list(), isEmpty);
     await tester.tap(find.text('Listen instead'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(w.opened, ['https://www.youtube.com/watch?v=dQw4w9WgXcQ']);
@@ -63,10 +63,10 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.tap(find.byKey(const ValueKey('recording-stop')));
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
-    final e = w.library.all().single;
-    expect((e.source, e.url), (SourceKind.capture, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+    final e = w.library.list().single;
+    expect((e.source.kind, e.source.url), (SourceKind.capture, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
     // the same link again opens the recording instead of downloading
-    expect(w.library.findByUrl('https://youtu.be/dQw4w9WgXcQ')?.id, e.id);
+    expect(w.library.findByYouTubeUrl('https://youtu.be/dQw4w9WgXcQ')?.id, e.id);
   });
 
   testWidgets('too short a recording is not kept', (tester) async {
@@ -75,7 +75,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.byKey(const ValueKey('recording-stop')));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(w.library.all(), isEmpty);
+    expect(w.library.list(), isEmpty);
     expect(find.textContaining('Hardly anything'), findsOneWidget);
     await tester.pumpAndSettle();
   });

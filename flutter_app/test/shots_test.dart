@@ -31,7 +31,8 @@ void main() {
       final w = await openWindow(tester, look: look, before: (w) {
         id = addSheet(w, text: demo);
         final a = addAudioSong(w, title: 'Riff from a file');
-        w.library.update(w.library.get(a)!.copyWith(tags: ['to learn'], favourite: true));
+        w.library.setTags(a, ['to learn']);
+        w.library.setFavourite(a, true);
         addSheet(w, text: '{title: Wonderwall (AI)}\n{key: F#m}\n{capo: 2}\n[Em7]a [G]b [Dsus4]c [A7sus4]d\n');
       });
       await saveShot(tester, '$name-1-library');

@@ -16,7 +16,6 @@ import 'package:flutter/services.dart';
 import 'app_look.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
-import 'i18n.dart';
 import 'labels.dart';
 import 'model.dart';
 import 'theme.dart';
@@ -37,7 +36,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
   final focus = FocusNode(debugLabel: 'practice');
   int _shown = -2;
 
-  String get noteNames => widget.settings['note_names'] as String? ?? 'letters';
+  NoteNaming get noteNames => namingOf(widget.settings['note_names'] as String?);
   bool get leftHanded => widget.settings['left_handed'] == true;
 
   @override
@@ -149,7 +148,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     final beatLen = p.beatLength;
     final untilNext = next == null ? 0.0 : max(0.0, next.start - t);
     final beatsLeft = next == null ? 0 : (untilNext / beatLen).ceil();
-    final progress = cur == null ? 0.0 : ((t - cur.start) / max(.001, cur.length)).clamp(0.0, 1.0);
+    final progress = cur == null ? 0.0 : ((t - cur.start) / max(.001, cur.duration)).clamp(0.0, 1.0);
     final beat = p.beatAt(t);
     final beatInBar = beat < 0 ? -1 : beat % PracticeController.beatsPerBar;
     final beatFrac = beat < 0 ? 0.0 : ((t - p.beats[beat]) / beatLen).clamp(0.0, .999);

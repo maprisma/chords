@@ -1,0 +1,221 @@
+// A timed fake of the engine for the window's tests (the core's FakeEngine answers at once;
+// these tests need progress over time, Cancel, a playing clock and a recording): no processes,
+// no audio, no network.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:maprisma_chords/core_bridge.dart';
+import 'package:path/path.dart' as p;
+
+class TestEngine implements EngineBackend {
+  TestEngine({AnalysisResult? analysis, this.duration = 32, this.title = 'Fake song', this.tick = const Duration(milliseconds: 30), this.failLoad, this.loadSteps = 3, this.stepTime = const Duration(milliseconds: 20)})
+      : analysis = analysis ?? demoAnalysis();
+
+  final AnalysisResult analysis;
+  final double duration;
+  final String title;
+  final Duration tick;
+
+  /// An error code load fails with (e.g. 'youtube_unavailable').
+  final String? failLoad;
+  final int loadSteps;
+  final Duration stepTime;
+
+  final calls = <String>[];
+  final _events = StreamController<EngineEvent>.broadcast();
+  Timer? _clock, _capture;
+  double position = 0, factor = 1, captured = 0;
+  double? loopA, loopB;
+  bool playing = false, disposed = false, _cancelled = false;
+  String? _captureDir;
+
+  /// Levels reported while listening (cycled).
+  List<double> levels = const [.2, .5, .35, .7, .1];
+
+  /// Four bars each of G, Em, C, D at 120 BPM (two seconds a bar).
+  static AnalysisResult demoAnalysis({int bars = 16}) {
+    const names = ['G', 'Em', 'C', 'D'];
+    return AnalysisResult(
+      key: DetectedKey(key: MusicalKey.parse('G'), confidence: .8),
+      tempoBpm: 120,
+      beats: [for (var i = 0; i < bars * 4; i++) i * .5],
+      downbeats: [for (var i = 0; i < bars; i++) i * 2.0],
+      chords: [for (var i = 0; i < bars; i++) TimedChord(start: i * 2.0, end: i * 2.0 + 2, chord: Chord.parse(names[i % 4]))],
+    );
+  }
+
+  void _emit(EngineEvent e) {
+    if (!_events.isClosed) _events.add(e);
+  }
+
+  @override
+  Stream<EngineEvent> get events => _events.stream;
+  @override
+  Stream<ProgressEvent> get progressEvents => events.where((e) => e is ProgressEvent).cast<ProgressEvent>();
+  @override
+  Stream<PositionEvent> get positionEvents => events.where((e) => e is PositionEvent).cast<PositionEvent>();
+
+  @override
+  Future<EngineHello> hello() async => EngineHello(version: 'test', formats: const ['wav', 'mp3'], youtube: true);
+
+  Future<void> _stages(List<EngineProgressStage> stages) async {
+    _cancelled = false;
+    for (final stage in stages) {
+      for (var i = 1; i <= loadSteps; i++) {
+        await Future<void>.delayed(stepTime);
+        if (_cancelled) throw EngineError('cancelled', 'cancelled');
+        _emit(ProgressEvent(stage: stage, fraction: i / loadSteps));
+      }
+    }
+  }
+
+  @override
+  Future<EngineLoadResult> loadFile(String path, {required String destDir}) async {
+    calls.add('load $path');
+    await _stages([EngineProgressStage.decode]);
+    if (failLoad != null) throw EngineError(failLoad!, '');
+    position = 0;
+    return EngineLoadResult(duration: duration, sampleRate: 44100, audioPath: path);
+  }
+
+  @override
+  Future<EngineLoadResult> loadUrl(String url, {required String destDir}) async {
+    calls.add('load $url');
+    await _stages([EngineProgressStage.download, EngineProgressStage.decode]);
+    if (failLoad != null) throw EngineError(failLoad!, failLoad == 'youtube_unavailable' ? 'The video is age-restricted.' : '');
+    final audio = File(p.join(destDir, 'audio.m4a'))..writeAsBytesSync(List.filled(64, 1));
+    position = 0;
+    return EngineLoadResult(title: title, duration: duration, sampleRate: 44100, audioPath: audio.path);
+  }
+
+  @override
+  Future<AnalysisResult> analyse() async {
+    calls.add('analyse');
+    await _stages([EngineProgressStage.analyse]);
+    return analysis;
+  }
+
+  @override
+  Future<void> play() async {
+    calls.add('play');
+    playing = true;
+    _clock?.cancel();
+    _clock = Timer.periodic(tick, (_) {
+      position += tick.inMicroseconds / 1e6 * factor;
+      if (loopA != null && loopB != null && position >= loopB!) position = loopA!;
+      if (position >= duration) {
+        position = duration;
+        playing = false;
+        _clock?.cancel();
+      }
+      _emit(PositionEvent(t: position, playing: playing));
+    });
+    _emit(PositionEvent(t: position, playing: true));
+  }
+
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+    playing = false;
+    _clock?.cancel();
+    _emit(PositionEvent(t: position, playing: false));
+  }
+
+  @override
+  Future<void> seek(double positionSeconds) async {
+    calls.add('seek ${positionSeconds.toStringAsFixed(1)}');
+    position = positionSeconds.clamp(0, duration);
+    _emit(PositionEvent(t: position, playing: playing));
+  }
+
+  @override
+  Future<void> setSpeed(double f) async {
+    calls.add('speed $f');
+    factor = f;
+  }
+
+  @override
+  Future<void> setLoop(double? a, double? b) async {
+    calls.add('loop $a $b');
+    loopA = a;
+    loopB = b;
+  }
+
+  @override
+  Future<void> cancel() async {
+    calls.add('cancel');
+    _cancelled = true;
+  }
+
+  @override
+  Future<void> captureStart({required String destDir, int maxSeconds = maxCaptureSeconds, bool stopOnSilence = true}) async {
+    calls.add('capture_start $maxSeconds $stopOnSilence');
+    captured = 0;
+    _captureDir = destDir;
+    var i = 0;
+    _capture?.cancel();
+    _capture = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      captured += .2;
+      final level = levels[i++ % levels.length];
+      _emit(CaptureEvent(seconds: captured, level: level, silent: level < .15));
+      if (captured >= maxSeconds) endCapture('max_seconds');
+    });
+  }
+
+  /// The engine stops a recording by itself (silence after the song).
+  void endCapture([String reason = 'silence']) {
+    _capture?.cancel();
+    _emit(CaptureStoppedEvent(reason: reason, seconds: captured));
+  }
+
+  @override
+  Future<EngineLoadResult> captureStop() async {
+    calls.add('capture_stop');
+    _capture?.cancel();
+    final dir = _captureDir;
+    if (dir == null) throw EngineError('not_capturing', 'no capture running');
+    _captureDir = null;
+    if (captured < 2) throw EngineError('nothing_captured', 'the desktop played no sound');
+    final audio = File(p.join(dir, 'audio.wav'))..writeAsBytesSync(List.filled(64, 0));
+    return EngineLoadResult(duration: captured, sampleRate: 48000, audioPath: audio.path);
+  }
+
+  @override
+  Future<void> captureCancel() async {
+    calls.add('capture_cancel');
+    _capture?.cancel();
+    _captureDir = null;
+  }
+
+  @override
+  Future<void> quit() async => calls.add('quit');
+
+  @override
+  Future<void> dispose() async {
+    _clock?.cancel();
+    _capture?.cancel();
+    disposed = true;
+    if (!_events.isClosed) await _events.close();
+  }
+}
+
+/// Answers from a list, for the window's AI tests (no helper is run).
+class FakeAnswers {
+  FakeAnswers(this.answers, {this.ready = true, this.delay = const Duration(milliseconds: 20)});
+  final List<String> answers;
+  final bool ready;
+  final Duration delay;
+  final prompts = <String>[];
+  var _i = 0;
+
+  ChordsAi ai(Map<String, String> env) => ChordsAi(
+    environment: env,
+    statesOverride: () async => ready ? [{'id': 'fake', 'signed_in': true}] : [],
+    askOverride: (helper, prompt) async {
+      prompts.add(prompt);
+      await Future<void>.delayed(delay);
+      if (_i >= answers.length) throw AskError('no more answers');
+      return answers[_i++];
+    },
+  );
+}

@@ -61,7 +61,7 @@ void main() {
     await tester.tap(find.text('50 %'));
     await tester.pumpAndSettle();
     expect(p.speed, .5);
-    expect(w.library.readPractice(id)['speed'], .5);
+    expect(w.library.readPractice(id).speed, .5);
 
     // A at C, B at the end of D
     await tester.tap(find.byKey(const ValueKey('practice-loop')));
@@ -71,7 +71,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('practice-loop')));
     await tester.pumpAndSettle();
     expect((p.loopA, p.loopB), (2.0, 6.0));
-    expect(w.library.readPractice(id)['loop'], [2.0, 6.0]);
+    expect((w.library.readPractice(id).loopStart, w.library.readPractice(id).loopEnd), (2.0, 6.0));
     // playing at half speed past B goes back to A
     await tester.tap(find.byKey(const ValueKey('practice-play')));
     for (var i = 0; i < 50; i++) {

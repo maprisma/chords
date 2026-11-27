@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:maprisma_chords/i18n.dart';
+import 'package:maprisma_chords/core_bridge.dart';
 
 import 'helpers.dart';
 

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/home.dart';
-import 'package:maprisma_chords/i18n.dart';
+import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/theme.dart';
 
 import 'helpers.dart';

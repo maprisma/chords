@@ -13,7 +13,7 @@ import 'theme.dart';
 class DiagramLayout {
   DiagramLayout(this.size, this.shape, {this.leftHanded = false, this.frets = 4});
   final Size size;
-  final Shape shape;
+  final GuitarShape shape;
   final bool leftHanded;
   final int frets;
 
@@ -59,7 +59,7 @@ class ChordDiagramColors {
 
 class ChordDiagramPainter extends CustomPainter {
   ChordDiagramPainter({required this.shape, required this.colors, this.root, this.leftHanded = false, this.pop = 1, this.showFingers = true, this.fontFamily});
-  final Shape shape;
+  final GuitarShape shape;
   final ChordDiagramColors colors;
 
   /// The chord's root pitch class: its lowest note gets a ring.
@@ -124,7 +124,7 @@ class ChordDiagramPainter extends CustomPainter {
       final k = dotScale(order++, n, pop);
       if (k > 0) {
         final y = l.fretY(b.fret);
-        final x1 = l.stringX(b.from), x2 = l.stringX(b.to);
+        final x1 = l.stringX(b.fromString), x2 = l.stringX(b.toStringIndex);
         final r = l.dotRadius * k;
         final rect = Rect.fromLTRB(min(x1, x2) - r, y - r, max(x1, x2) + r, y + r);
         canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)), Paint()..color = colors.dot);
@@ -132,7 +132,7 @@ class ChordDiagramPainter extends CustomPainter {
     }
     final rootString = _lowestRoot();
     for (final s in fretted) {
-      final underBarre = b != null && shape.frets[s] == b.fret && s >= min(b.from, b.to) && s <= max(b.from, b.to) && shape.fingers[s] == 1;
+      final underBarre = b != null && shape.frets[s] == b.fret && s >= min(b.fromString, b.toStringIndex) && s <= max(b.fromString, b.toStringIndex) && shape.fingers[s] == b.finger;
       final k = underBarre ? dotScale(0, n, pop) : dotScale(order++, n, pop);
       if (k <= 0) continue;
       final c = l.dot(s);
@@ -144,7 +144,7 @@ class ChordDiagramPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = stroke * 1.4);
       }
-      if (showFingers && shape.fingers[s] > 0 && k > .6 && !(underBarre && s != b.to)) {
+      if (showFingers && shape.fingers[s] > 0 && k > .6 && !(underBarre && s != b.toStringIndex)) {
         _text(canvas, '${shape.fingers[s]}', c, r * 1.25, colors.onDot, center: true, bold: true);
       }
     }
@@ -154,7 +154,7 @@ class ChordDiagramPainter extends CustomPainter {
   int? _lowestRoot() {
     if (root == null) return null;
     for (var s = 0; s < 6; s++) {
-      if (shape.frets[s] >= 0 && Note.add(GuitarShapes.tuning[s], shape.frets[s]) == root) return s;
+      if (shape.frets[s] >= 0 && (standardTuning[s] + shape.frets[s]) % 12 == root) return s;
     }
     return null;
   }
@@ -173,11 +173,12 @@ class ChordDiagramPainter extends CustomPainter {
 
 /// A chord's name over its diagram.
 class ChordDiagram extends StatelessWidget {
-  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true});
+  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true, this.naming = NoteNaming.standard});
   final Chord chord;
 
-  /// The name as shown (note names setting); default: the chord symbol.
+  /// The name as shown; default: the chord spelled in [naming].
   final String? label;
+  final NoteNaming naming;
   final double width;
   final bool leftHanded, highlight, showName;
   final double pop;
@@ -186,7 +187,8 @@ class ChordDiagram extends StatelessWidget {
   Widget build(BuildContext context) {
     final shape = GuitarShapes.shapeFor(chord);
     final text = Theme.of(context).textTheme;
-    final name = label ?? '$chord';
+    final scheme = Theme.of(context).colorScheme;
+    final name = label ?? chord.spell(naming: naming);
     return Semantics(
       label: name,
       child: Column(
@@ -194,13 +196,27 @@ class ChordDiagram extends StatelessWidget {
         children: [
           if (showName)
             Text(name, style: (width > 120 ? text.headlineSmall : text.titleSmall)?.copyWith(color: highlight ? Theme.of(context).colorScheme.primary : null, fontWeight: FontWeight.w600), maxLines: 1),
+          if (shape == null)
+            // an exotic chord without a voicing in the table
+            Tooltip(
+              message: tr('No diagram for this chord'),
+              child: Container(
+                key: const ValueKey('no-diagram'),
+                width: width,
+                height: width * 1.15,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(border: Border.all(color: scheme.outlineVariant), borderRadius: BorderRadius.circular(cornerSizes(context).small)),
+                child: Text('?', style: text.titleLarge?.copyWith(color: scheme.onSurfaceVariant)),
+              ),
+            )
+          else
           SizedBox(
             width: width,
             height: width * 1.15,
             child: CustomPaint(
               painter: ChordDiagramPainter(
                 shape: shape,
-                root: chord.root,
+                root: chord.root.pitchClass,
                 colors: ChordDiagramColors.of(context, highlight: highlight),
                 leftHanded: leftHanded,
                 pop: pop,
@@ -209,6 +225,8 @@ class ChordDiagram extends StatelessWidget {
               ),
             ),
           ),
+          if (shape != null && shape.bassOmitted)
+            Text(tr('without the bass note'), key: const ValueKey('bass-omitted'), style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
         ],
       ),
     );

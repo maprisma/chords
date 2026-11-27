@@ -170,6 +170,50 @@ final class PositionEvent extends EngineEvent {
 }
 
 /// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
+/// `capture {seconds, level_rms, silent}`: about five times a second while Listen records the
+/// desktop's sound.
+final class CaptureEvent extends EngineEvent {
+  const CaptureEvent({required this.seconds, required this.level, required this.silent});
+
+  final double seconds;
+
+  /// RMS level 0..1.
+  final double level;
+  final bool silent;
+
+  @override
+  String toString() => 'CaptureEvent($seconds s, level $level, silent: $silent)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is CaptureEvent && seconds == other.seconds && level == other.level && silent == other.silent;
+
+  @override
+  int get hashCode => Object.hash(seconds, level, silent);
+}
+
+/// `capture_stopped {reason, seconds}`: the engine stopped a recording by itself (`reason`:
+/// `max_seconds`, `silence` or `source_ended`); save and load it with
+/// [EngineBackend.captureStop] (or throw it away with [EngineBackend.captureCancel]).
+final class CaptureStoppedEvent extends EngineEvent {
+  const CaptureStoppedEvent({required this.reason, required this.seconds});
+
+  final String reason;
+  final double seconds;
+
+  @override
+  String toString() => 'CaptureStoppedEvent($reason, $seconds s)';
+
+  @override
+  bool operator ==(Object other) => other is CaptureStoppedEvent && reason == other.reason && seconds == other.seconds;
+
+  @override
+  int get hashCode => Object.hash(reason, seconds);
+}
+
+/// The longest Listen recording the engine takes (seconds).
+const maxCaptureSeconds = 900;
+
 abstract interface class EngineBackend {
   /// All engine events (`progress` and `position`).
   Stream<EngineEvent> get events;
@@ -203,6 +247,19 @@ abstract interface class EngineBackend {
 
   /// Cancels an active `load` or `analyse` command.
   Future<void> cancel();
+
+  /// Listen: records the desktop's sound (PipeWire, the default sink's monitor) for [destDir]
+  /// (at most [maxSeconds], ≤ 900; with [stopOnSilence] it stops 10 s after the sound ends).
+  /// Emits [CaptureEvent]s, then [CaptureStoppedEvent] when it stops by itself. Errors:
+  /// `busy` (already recording), `no_audio_device` (no PipeWire). Our own playback pauses.
+  Future<void> captureStart({required String destDir, int maxSeconds = maxCaptureSeconds, bool stopOnSilence = true});
+
+  /// Ends the recording, saves `dest_dir/audio.wav` and loads it as the current track; the reply
+  /// is like `load`'s (plus `source: "capture"`). Errors: `not_capturing`, `nothing_captured`.
+  Future<EngineLoadResult> captureStop();
+
+  /// Throws the recording away.
+  Future<void> captureCancel();
 
   /// Requests graceful exit of the engine process.
   Future<void> quit();
@@ -452,6 +509,19 @@ final class EngineClient implements EngineBackend {
           // ignore unknown stage
         }
       }
+    } else if (kind == 'capture') {
+      final rawSeconds = map['seconds'];
+      final rawLevel = map['level_rms'];
+      final seconds = rawSeconds is num ? rawSeconds.toDouble() : null;
+      final level = rawLevel is num ? rawLevel.toDouble() : 0.0;
+      if (seconds != null && !seconds.isNaN && !seconds.isInfinite && !level.isNaN && !level.isInfinite) {
+        _events.add(CaptureEvent(seconds: seconds, level: level.clamp(0.0, 1.0), silent: map['silent'] == true));
+      }
+    } else if (kind == 'capture_stopped') {
+      final reason = map['reason'];
+      final rawSeconds = map['seconds'];
+      final seconds = rawSeconds is num && !rawSeconds.isNaN && !rawSeconds.isInfinite ? rawSeconds.toDouble() : 0.0;
+      _events.add(CaptureStoppedEvent(reason: reason is String ? reason : '', seconds: seconds));
     } else if (kind == 'position') {
       final rawT = map['t'];
       final rawPlaying = map['playing'];
@@ -619,6 +689,31 @@ final class EngineClient implements EngineBackend {
   @override
   Future<void> cancel() async {
     await _request('cancel');
+  }
+
+  @override
+  Future<void> captureStart({required String destDir, int maxSeconds = maxCaptureSeconds, bool stopOnSilence = true}) async {
+    if (maxSeconds < 1 || maxSeconds > maxCaptureSeconds) {
+      throw RangeError.range(maxSeconds, 1, maxCaptureSeconds, 'maxSeconds');
+    }
+    await _request('capture_start', {'dest_dir': destDir, 'max_seconds': maxSeconds, 'stop_on_silence': stopOnSilence});
+  }
+
+  @override
+  Future<EngineLoadResult> captureStop() async {
+    final reply = await _request('capture_stop', const {}, loadTimeout);
+    try {
+      return EngineLoadResult.fromJson(reply);
+    } on EngineError {
+      rethrow;
+    } on Object catch (e) {
+      throw EngineError('protocol', 'Invalid capture_stop reply: $e');
+    }
+  }
+
+  @override
+  Future<void> captureCancel() async {
+    await _request('capture_cancel');
   }
 
   @override
@@ -840,6 +935,40 @@ final class FakeEngine implements EngineBackend {
   @override
   Future<void> cancel() async {
     _check('cancel');
+  }
+
+  /// What [captureStop] answers (no file is written).
+  EngineLoadResult captureResult = const EngineLoadResult(duration: 30.0, sampleRate: 48000, audioPath: '/tmp/audio.wav');
+  bool capturing = false;
+
+  void emitCapture(double seconds, double level, {bool silent = false}) {
+    if (!_events.isClosed) _events.add(CaptureEvent(seconds: seconds, level: level, silent: silent));
+  }
+
+  void emitCaptureStopped({String reason = 'silence', double seconds = 30.0}) {
+    if (!_events.isClosed) _events.add(CaptureStoppedEvent(reason: reason, seconds: seconds));
+  }
+
+  @override
+  Future<void> captureStart({required String destDir, int maxSeconds = maxCaptureSeconds, bool stopOnSilence = true}) async {
+    if (maxSeconds < 1 || maxSeconds > maxCaptureSeconds) {
+      throw RangeError.range(maxSeconds, 1, maxCaptureSeconds, 'maxSeconds');
+    }
+    _check('capture_start', {'dest_dir': destDir, 'max_seconds': maxSeconds, 'stop_on_silence': stopOnSilence});
+    capturing = true;
+  }
+
+  @override
+  Future<EngineLoadResult> captureStop() async {
+    _check('capture_stop');
+    capturing = false;
+    return captureResult;
+  }
+
+  @override
+  Future<void> captureCancel() async {
+    _check('capture_cancel');
+    capturing = false;
   }
 
   @override

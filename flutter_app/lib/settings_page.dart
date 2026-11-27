@@ -6,7 +6,6 @@ import 'package:maprisma_ui/settings.dart';
 import 'app_look.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
-import 'i18n.dart';
 import 'skin.dart';
 import 'theme.dart';
 

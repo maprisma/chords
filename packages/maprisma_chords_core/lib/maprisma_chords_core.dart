@@ -14,6 +14,7 @@ export 'src/ai/sanitize.dart' show clipLine, dropInvisible, frame, frameTag;
 export 'src/cli.dart' show CliArgs, UsageError, runCli;
 export 'src/engine.dart';
 export 'src/formats.dart';
+export 'src/i18n.dart';
 export 'src/library.dart';
 export 'src/paths.dart';
 export 'src/shapes.dart';

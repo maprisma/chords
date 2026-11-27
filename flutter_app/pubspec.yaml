@@ -17,8 +17,8 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       ref: 39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e # v0.1.0
       path: packages/maprisma_core_kit
-  # The Dart core (packages/maprisma_chords_core, written alongside): switched on in
-  # lib/core_bridge.dart once it is there (see that file).
+  maprisma_chords_core:
+    path: ../packages/maprisma_chords_core
   maprisma_ui:
     git:
       url: https://github.com/maprisma/maprisma-kit.git

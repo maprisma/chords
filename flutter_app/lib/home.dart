@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'app_look.dart';
 import 'appearance.dart';
 import 'core_bridge.dart';
-import 'i18n.dart';
 import 'library_page.dart';
 import 'model.dart';
 import 'practice_page.dart';
@@ -68,7 +67,7 @@ class ChordsHomeState extends State<ChordsHome> {
         final page = Section.values.where((s) => s.name == words[i + 1]).firstOrNull;
         if (page != null) open(page);
         i++;
-      } else if (youtubeId(w) != null) {
+      } else if (extractYouTubeVideoId(w) != null) {
         unawaited(model.importUrl(w));
       } else if (!w.startsWith('-') && File(w).existsSync()) {
         unawaited(model.importFile(File(w).absolute.path));
@@ -140,7 +139,7 @@ class ChordsHomeState extends State<ChordsHome> {
   /// A link imports, a chord sheet opens in the editor, a path to a file imports it.
   Future<void> takeText(String text) async {
     final t = text.trim();
-    if (youtubeId(t) != null) return model.importUrl(t);
+    if (extractYouTubeVideoId(t) != null) return model.importUrl(t);
     final firstLine = t.split('\n').first.trim();
     final uri = Uri.tryParse(firstLine);
     if (!t.contains('\n') && uri != null && uri.scheme == 'file') {

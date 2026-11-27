@@ -1,0 +1,20 @@
+[Desktop Entry]
+Name=Maprisma Chords
+Comment=Click to open or close Maprisma Chords
+Type=Application
+Exec=maprisma-chords-applet
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Chords;Guitar;Maprisma;
+Icon=io.github.ubruckhaus.CosmicMaprismaChords-symbolic
+NoDisplay=true
+X-CosmicApplet=true
+X-HostWaylandDisplay=true
+X-OverflowPriority=10
+Comment[de]=Klicken öffnet oder schließt Maprisma Chords
+Comment[fr]=Cliquer ouvre ou ferme Maprisma Chords
+Comment[es]=Haz clic para abrir o cerrar Maprisma Chords
+Comment[it]=Clic per aprire o chiudere Maprisma Chords
+Comment[pt]=Clique para abrir ou fechar o Maprisma Chords
+Comment[nl]=Klik om Maprisma Chords te openen of te sluiten
+Comment[pl]=Kliknij, aby otworzyć lub zamknąć Maprisma Chords

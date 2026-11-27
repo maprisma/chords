@@ -10,7 +10,7 @@ const colors = ChordDiagramColors(grid: Colors.grey, dot: Colors.black, onDot: C
 
 void main() {
   test('layout: low E at the left, mirrored when left-handed; dots on their frets', () {
-    final shape = GuitarShapes.shapeFor(Chord.parse('C'));
+    final shape = GuitarShapes.shapeFor(Chord.parse('C'))!;
     const size = Size(100, 115);
     final right = DiagramLayout(size, shape);
     final left = DiagramLayout(size, shape, leftHanded: true);
@@ -25,7 +25,7 @@ void main() {
   });
 
   test('a barre chord high up starts the window at its fret', () {
-    final shape = GuitarShapes.shapeFor(Chord.parse('C#m'));
+    final shape = GuitarShapes.shapeFor(Chord.parse('C#m'))!;
     expect(shape.barre, isNotNull);
     expect(shape.baseFret, greaterThan(1));
     final l = DiagramLayout(const Size(100, 115), shape);
@@ -43,7 +43,7 @@ void main() {
   });
 
   testWidgets('the painter draws the strings, frets, dots and the root ring', (tester) async {
-    final shape = GuitarShapes.shapeFor(Chord.parse('G'));
+    final shape = GuitarShapes.shapeFor(Chord.parse('G'))!;
     await tester.pumpWidget(Center(child: SizedBox(width: 100, height: 115, child: CustomPaint(painter: ChordDiagramPainter(shape: shape, colors: colors, root: 7)))));
     final box = find.byType(CustomPaint).last;
     // 6 strings + 5 fret lines; 3 finger dots (G: 320003) and one ring on the low-E root
@@ -53,7 +53,7 @@ void main() {
   });
 
   testWidgets('a barre is drawn as a bar, and pop 0 draws no dots', (tester) async {
-    final shape = GuitarShapes.shapeFor(Chord.parse('F#'));
+    final shape = GuitarShapes.shapeFor(Chord.parse('F#'))!;
     expect(shape.barre, isNotNull);
     await tester.pumpWidget(Center(child: SizedBox(width: 100, height: 115, child: CustomPaint(painter: ChordDiagramPainter(shape: shape, colors: colors, root: 6)))));
     expect(find.byType(CustomPaint).last, paints..rrect(color: Colors.black));

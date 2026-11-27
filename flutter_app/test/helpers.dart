@@ -4,10 +4,13 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/app.dart';
 import 'package:maprisma_chords/core_bridge.dart';
-import 'package:maprisma_chords/i18n.dart';
 import 'package:maprisma_chords/services.dart';
 import 'package:maprisma_chords/settings_store.dart';
 import 'package:maprisma_ui/voice.dart';
+
+import 'test_engine.dart';
+
+export 'test_engine.dart';
 
 /// A dark palette like a Maprisma Theme scheme (the layout skill's test look).
 const darkLook = {
@@ -44,14 +47,14 @@ class ChordsTest {
   final List<String> opened;
   final ChordsServices services;
   final Directory dir;
-  final FakeEngine engine;
-  final FakeAi ai;
-  Library get library => services.library;
+  final TestEngine engine;
+  final FakeAnswers ai;
+  SongLibrary get library => services.library;
   ChordsAppState state(WidgetTester tester) => tester.state<ChordsAppState>(find.byType(ChordsApp));
 }
 
 /// Services on a temporary HOME (never the real session): the fake engine, a fake AI.
-ChordsTest testServices({Map<String, Object?> settings = const {}, FakeEngine? engine, FakeAi? ai}) {
+ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? engine, FakeAnswers? ai}) {
   // the mic button asks maprisma-voice: nothing there in tests
   VoiceInput.environment = {'HOME': '/nonexistent', 'PATH': '/nonexistent'};
   VoiceInput.forget();
@@ -64,14 +67,14 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, FakeEngine? e
   for (final e in settings.entries) {
     store.set(e.key, e.value);
   }
-  final fake = engine ?? FakeEngine();
-  final fakeAi = ai ?? FakeAi();
+  final fake = engine ?? TestEngine();
+  final fakeAi = ai ?? FakeAnswers(const []);
   final opened = <String>[];
   final services = ChordsServices(
     settings: store,
-    library: Library(Library.defaultRoot(env)),
+    library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
     engineFactory: () => fake,
-    ai: fakeAi,
+    ai: fakeAi.ai(env),
     readLook: () async => darkLook,
     exportDir: '${dir.path}/Documents/Maprisma Chords',
     openUri: (u) async {
@@ -84,7 +87,7 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, FakeEngine? e
 }
 
 /// The window at 1280 × 860 on a temporary HOME.
-Future<ChordsTest> openWindow(WidgetTester tester, {Map<String, Object?> settings = const {}, FakeEngine? engine, FakeAi? ai, Map<String, dynamic> look = darkLook, void Function(ChordsTest w)? before, Size size = const Size(1280, 860)}) async {
+Future<ChordsTest> openWindow(WidgetTester tester, {Map<String, Object?> settings = const {}, TestEngine? engine, FakeAnswers? ai, Map<String, dynamic> look = darkLook, void Function(ChordsTest w)? before, Size size = const Size(1280, 860)}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -99,20 +102,21 @@ Future<ChordsTest> openWindow(WidgetTester tester, {Map<String, Object?> setting
 /// A pasted song in the library (no audio).
 String addSheet(ChordsTest w, {String text = sheetText}) {
   final song = ChordPro.parse(text);
-  final e = w.library.add(title: song.title, artist: song.artist, source: SourceKind.paste);
-  w.library.saveSong(e.id, song);
-  return e.id;
+  return w.library.add(title: song.title, artist: song.artist, source: SongSource(kind: SourceKind.paste), song: song).id;
 }
 
-/// An imported audio song: a fake audio file, the fake engine's analysis.
+/// An imported audio song: a kept fake audio file and the test engine's analysis.
 String addAudioSong(ChordsTest w, {String title = 'Audio Song'}) {
   final src = File('${w.dir.path}/song.wav')..writeAsBytesSync(List.filled(64, 1));
-  var e = w.library.add(title: title, source: SourceKind.file, originalPath: src.path);
-  e = w.library.copyAudio(e, src.path);
-  w.library.update(e.copyWith(duration: 32));
-  final a = FakeEngine.demoAnalysis();
-  w.library.saveAnalysis(e.id, a);
-  w.library.saveSong(e.id, Simplifier.fromTimeline(a.chords, a.beats, title: title, key: a.key, tempo: a.tempo));
+  final a = TestEngine.demoAnalysis();
+  final e = w.library.add(
+    title: title,
+    source: SongSource(kind: SourceKind.file, originalPath: src.path),
+    audioSourcePath: src.path,
+    durationSeconds: 32,
+    analysis: a,
+    song: Simplifier.fromTimeline(a.chords, a.beats, title: title, key: a.key!.key, tempo: a.tempoBpm),
+  );
   return e.id;
 }
 

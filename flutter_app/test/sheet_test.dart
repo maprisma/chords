@@ -43,13 +43,14 @@ void main() {
     expect(model.sheet!.capo, greaterThan(0));
     // all shapes now easy (score lower than before)
     final played = model.sheet!.played.distinctChords;
-    expect(Simplifier.score(played), lessThan(Simplifier.score([for (final c in ['Bb', 'Gm', 'Eb', 'F']) Chord.parse(c)])));
+    double score(List<Chord> cs) => cs.map(Simplifier.chordDifficulty).reduce((a, b) => a + b);
+    expect(score(played), lessThan(score([for (final c in ['Bb', 'Gm', 'Eb', 'F']) Chord.parse(c)])));
     expect(find.byKey(const ValueKey('diagram-Bb')), findsNothing);
     // the sounding key stays Bb
-    expect(model.sheet!.soundingKey, 'Bb');
+    expect(model.sheet!.soundingKey.toString(), 'Bb');
     await tester.tap(find.byKey(const ValueKey('transpose-up')));
     await tester.pumpAndSettle();
-    expect(model.sheet!.soundingKey, 'B');
+    expect(model.sheet!.soundingKey.toString(), 'B');
     expect(model.options.transpose, 1);
     final capo = model.sheet!.capo;
     await tester.tap(find.byKey(const ValueKey('capo-up')));
@@ -57,7 +58,7 @@ void main() {
     expect(model.options.easy, isFalse, reason: 'a capo by hand ends Easy');
     expect(model.sheet!.capo, capo + 1);
     // the options are kept for this song
-    expect(w.library.readPractice(id)['view'], isA<Map>());
+    expect(w.library.readPractice(id).transpose, 1);
   });
 
   testWidgets('Reduce chords plays Cmaj7 as C and drops slash basses', (tester) async {
@@ -88,7 +89,7 @@ void main() {
 
   testWidgets('Ask AI › tips puts a strumming pattern and tips on the sheet', (tester) async {
     late String id;
-    final ai = FakeAi(answers: ['{"strum":"D D U U D","transitions":["G → Em: lift two fingers"],"text":"Slow and steady."}']);
+    final ai = FakeAnswers(['{"strumming":"D D U U D","transitions":[{"from":"G","to":"Em","tip":"lift two fingers"}],"note":"Slow and steady."}']);
     final w = await openWindow(tester, ai: ai, before: (w) => id = addSheet(w));
     await openSheet(tester, w, id);
     await tester.tap(find.byKey(const ValueKey('sheet-ai')));
@@ -97,12 +98,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('tips-card')), findsOneWidget);
     expect(find.textContaining('lift two fingers'), findsOneWidget);
-    expect(w.library.readPractice(id)['strum'], 'D D U U D');
+    expect(w.library.readPractice(id).strum, 'D D U U D');
   });
 
   testWidgets('Ask AI › check: corrections are applied only by a click', (tester) async {
     late String id;
-    final ai = FakeAi(answers: ['{"corrections":[{"start":2.0,"chord":"Am","reason":"fits the key"}]}']);
+    final ai = FakeAnswers(['{"corrections":[{"start":2.0,"chord":"Am","reason":"fits the key"}]}']);
     final w = await openWindow(tester, ai: ai, before: (w) => id = addAudioSong(w));
     await openSheet(tester, w, id);
     await tester.tap(find.byKey(const ValueKey('sheet-ai')));

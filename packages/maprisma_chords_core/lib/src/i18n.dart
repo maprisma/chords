@@ -1,6 +1,6 @@
-// The window's interface languages (the family's 8). The catalogs come from translations/*.json
-// through tools/gen-translations (translations_generated.dart). When the core package lands
-// with its own i18n (plan §2), this file can re-export the core's tr/trf instead.
+// The family's 8 interface languages (as Price Watch's core): tr()/trf() over the catalogs that
+// tools/gen-translations makes from translations/*.json (translations_generated.dart).
+
 import 'dart:io';
 
 import 'translations_generated.dart';

@@ -4,13 +4,21 @@
 #   tools/install-local [--no-build]
 #
 # ~/.local/lib/maprisma-chords                 the Flutter bundle, with bin/maprisma-chords-engine
-#                                              (engine/, Rust) and bin/maprisma-chords-core (the
-#                                              core's CLI, dart compile exe) when they are there
+#                                              (engine/, Rust, cargo build --release) and
+#                                              bin/maprisma-chords-core (the core's CLI, dart
+#                                              compile exe) when it is there
 # ~/.local/bin/maprisma-chords(-core)          links
 # ~/.local/share/applications                  com.maprisma.Chords.desktop; the icons under icons/hicolor
-# The bar icon (tray + COSMIC applet) comes in a later step (plan §4).
+# The bar icon (bar/, Rust):
+# ~/.local/bin/maprisma-chords-tray            the tray for KDE Plasma and Hyprland
+# ~/.local/bin/maprisma-chords-applet          the COSMIC panel applet
+# ~/.local/share/applications/io.github.ubruckhaus.CosmicMaprismaChords.desktop   makes it an applet
+# ~/.config/autostart/io.github.ubruckhaus.CosmicMaprismaChords.Tray.desktop     the tray at login (KDE; Hyprland)
 #
-# A running window is stopped first (found by its real program path).
+# A running window is stopped first (found by its real program path). A running tray or applet
+# keeps its old program until it is started again (tray: Quit tray, then start
+# maprisma-chords-tray; COSMIC: the panel restarts the applet when it is added again or at the
+# next login).
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 lib="$HOME/.local/lib/maprisma-chords"
@@ -44,16 +52,17 @@ if (( build )); then
     (cd "$core" && dart pub get >/dev/null &&
       dart compile exe bin/maprisma_chords_core.dart -o "$bundle/bin/maprisma-chords-core" >/dev/null)
   fi
-  if [[ -f $root/engine/Cargo.toml ]]; then
-    (cd "$root/engine" && cargo build --release >/dev/null)
-    install -m755 "$root/engine/target/release/maprisma-chords-engine" "$bundle/bin/maprisma-chords-engine"
-  fi
+  (cd "$root/engine" && cargo build --release >/dev/null)
+  install -m755 "$root/engine/target/release/maprisma-chords-engine" "$bundle/bin/maprisma-chords-engine"
   install -m644 "$root/LICENSE" "$bundle/share/maprisma-chords/LICENSE"
+  (cd "$root/bar" && cargo build --release >/dev/null)
 fi
-for f in maprisma-chords lib/libapp.so data/flutter_assets/version.json; do
+for f in maprisma-chords lib/libapp.so data/flutter_assets/version.json bin/maprisma-chords-engine; do
   [[ -e $bundle/$f ]] || { echo "missing in the build: $f (run without --no-build)" >&2; exit 1; }
 done
-[[ -x $bundle/bin/maprisma-chords-engine ]] || echo "note: no maprisma-chords-engine in the build: audio import and playback won't work" >&2
+for f in maprisma-chords-tray maprisma-chords-applet; do
+  [[ -x $root/bar/target/release/$f ]] || { echo "missing in the build: bar/target/release/$f (run without --no-build)" >&2; exit 1; }
+done
 
 # stop a running window (its real program path is the installed one)
 for pid in $(pgrep -u "$(id -u)" -x maprisma-chords 2>/dev/null || true); do
@@ -86,6 +95,27 @@ ln -sfn "$lib/maprisma-chords" "$bin/maprisma-chords"
 mv -f "$data/applications/com.maprisma.Chords.desktop.tmp.$$" "$data/applications/com.maprisma.Chords.desktop"
 install -m644 "$root/packaging/com.maprisma.Chords.svg" "$icons/scalable/apps/com.maprisma.Chords.svg"
 install -m644 "$root/packaging/com.maprisma.Chords-symbolic.svg" "$icons/symbolic/apps/com.maprisma.Chords-symbolic.svg"
+
+# The bar icon: a running program keeps its file mapped, so install next to it and rename over it.
+for f in maprisma-chords-tray maprisma-chords-applet; do
+  install -m755 "$root/bar/target/release/$f" "$bin/.$f.new"
+  mv -f "$bin/.$f.new" "$bin/$f"
+done
+for icon in "$root"/packaging/bar/*.svg; do
+  install -m644 "$icon" "$icons/scalable/apps/$(basename "$icon")"
+done
+# Desktop Exec values have two escaping layers (exec_of); every other line is kept.
+entry() {
+  local source=$1 target=$2 program=$3 line
+  mkdir -p "$(dirname "$target")"
+  while IFS= read -r line; do
+    if [[ $line == Exec=* ]]; then printf 'Exec=%s\n' "$(exec_of "$bin/$program")"; else printf '%s\n' "$line"; fi
+  done < "$source" > "$target.tmp.$$"
+  mv -f "$target.tmp.$$" "$target"
+}
+bar_id=io.github.ubruckhaus.CosmicMaprismaChords
+entry "$root/packaging/bar/$bar_id.desktop" "$data/applications/$bar_id.desktop" maprisma-chords-applet
+entry "$root/packaging/bar/$bar_id.Tray.desktop" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$bar_id.Tray.desktop" maprisma-chords-tray
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" >/dev/null 2>&1 || true
 echo "Installed Maprisma Chords into $lib"

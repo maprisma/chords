@@ -7,7 +7,6 @@ import 'package:maprisma_ui/voice.dart';
 import 'app_look.dart';
 import 'core_bridge.dart';
 import 'home.dart' show Section, askText;
-import 'i18n.dart';
 import 'labels.dart';
 import 'model.dart';
 import 'pdf_export.dart';
@@ -326,9 +325,9 @@ class _LibraryPageState extends State<LibraryPage> {
               initialValue: model.sort,
               onSelected: model.setSort,
               itemBuilder: (_) => [
-                PopupMenuItem(value: LibrarySort.added, child: Text(tr('Newest first'))),
-                PopupMenuItem(value: LibrarySort.title, child: Text(tr('By title'))),
-                PopupMenuItem(value: LibrarySort.lastPlayed, child: Text(tr('Last practised'))),
+                PopupMenuItem(value: LibrarySort.addedDesc, child: Text(tr('Newest first'))),
+                PopupMenuItem(value: LibrarySort.titleAsc, child: Text(tr('By title'))),
+                PopupMenuItem(value: LibrarySort.lastPlayedDesc, child: Text(tr('Last practised'))),
               ],
               icon: const Icon(Icons.sort),
             ),
@@ -386,7 +385,7 @@ class _LibraryPageState extends State<LibraryPage> {
             SongRow(
               key: ValueKey('song-${e.id}'),
               entry: e,
-              noteNames: widget.settings['note_names'] as String? ?? 'letters',
+              noteNames: namingOf(widget.settings['note_names'] as String?),
               onOpen: () => widget.onOpen(e.id, Section.sheet),
               onAction: (a) => _action(e, a),
               onFavourite: () => model.toggleFavourite(e.id),
@@ -430,7 +429,7 @@ class _LibraryPageState extends State<LibraryPage> {
 class SongRow extends StatelessWidget {
   const SongRow({super.key, required this.entry, required this.noteNames, required this.onOpen, required this.onAction, required this.onFavourite});
   final LibraryEntry entry;
-  final String noteNames;
+  final NoteNaming noteNames;
   final VoidCallback onOpen, onFavourite;
   final ValueChanged<String> onAction;
 
@@ -441,7 +440,7 @@ class SongRow extends StatelessWidget {
     final e = entry;
     final facts = [
       if (e.artist.isNotEmpty) e.artist,
-      if (e.duration != null) durationLabel(e.duration!),
+      if (e.durationSeconds != null) durationLabel(e.durationSeconds!),
       if (e.key != null) trf('Key {0}', [keyName(e.key, noteNames)]),
       if (e.capo > 0) trf('Capo {0}', [e.capo]),
       if (e.hasAudio) tr('audio kept'),
@@ -456,7 +455,7 @@ class SongRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
           child: Row(
             children: [
-              Tooltip(message: sourceLabel(e.source), child: Icon(sourceIcon(e.source), size: 28, color: scheme.primary)),
+              Tooltip(message: sourceLabel(e.source.kind), child: Icon(sourceIcon(e.source.kind), size: 28, color: scheme.primary)),
               const SizedBox(width: AppSpace.md),
               Expanded(
                 child: Column(
