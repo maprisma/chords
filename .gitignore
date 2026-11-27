@@ -1,0 +1,12 @@
+build/
+.dart_tool/
+pubspec_overrides.yaml
+*.pyc
+__pycache__/
+flutter_app/build/
+flutter_app/linux/flutter/ephemeral/
+flutter_app/.flutter-plugins-dependencies
+shots/
+bar/target/
+docs/manual/build/
+engine/target/
