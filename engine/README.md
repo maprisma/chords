@@ -218,7 +218,7 @@ trims leading silence (keeping 0.5 s) and trailing silence (keeping 1 s), writes
    confidence, none below confidence 0.5; minor keys also accept the major IV and V).
    `N` scores 0.55, or 1.5 on silent beats. **Viterbi HMM**, two passes: pass 1 (switching
    cost 2.5) finds the bar lines (downbeat phase); pass 2 makes changes on a bar line cheap
-   (2.0) and inside a bar dear (4.5). Emissions 15 × score (weighted by beat length); equal
+   (1.5) and inside a bar dear (5.0). Emissions 15 × score (weighted by beat length); equal
    neighbours merged; spans shorter than ¾ beat join a neighbour (minimum one beat).
 6. **Key:** Krumhansl–Schmuckler (Krumhansl–Kessler profiles, Pearson correlation) on the
    duration-weighted beat chroma (treble + ½ bass).
