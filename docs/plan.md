@@ -25,7 +25,7 @@ packaging/                      com.maprisma.Chords.desktop, icons
 
 App id `com.maprisma.Chords`, binaries `maprisma-chords` (window), `maprisma-chords-engine`,
 `maprisma-chords-core` (CLI). Config `~/.config/maprisma-chords/settings.json`, songs library
-`~/.local/share/maprisma-chords/songs/<id>/` (song.json + song.cho + audio cache, 0700/0600),
+`~/.local/share/maprisma-chords/library/<id>/` (see Library below),
 screenshots `~/Pictures/Maprisma Chords/`.
 
 ## 1. Engine (Rust, `engine/`)
@@ -44,7 +44,7 @@ Requests on stdin `{"id":N,"cmd":"…",…}`; replies `{"id":N,"ok":true,…}` o
 | cmd | params | reply / events |
 |---|---|---|
 | `hello` | – | `{version, formats:[…], youtube:true}` |
-| `load` | `path` (local file) or `url` (YouTube watch/short/youtu.be URL), `cache_dir` | events `progress {stage: download\|decode\|analyse, fraction}`; reply `{title?, duration, sample_rate, audio_path}` (YouTube audio is cached as file in cache_dir so the next start is offline) |
+| `load` | `path` (local file) or `url` (YouTube watch/short/youtu.be URL),  `dest_dir` (the library entry folder) | events `progress {stage: download\|decode\|analyse, fraction}`; reply `{title?, duration, sample_rate, audio_path}` (YouTube audio is saved as `audio.m4a` in dest_dir, reused offline) |
 | `analyse` | – (current track) | reply `{key:{root:"G", mode:"major", confidence}, tempo_bpm, beats:[s…], downbeats:[s…], chords:[{start,end,label:"Em",confidence}]}` |
 | `play` / `pause` / `seek` | `seek {position}` | events `position {t, playing}` every ~30 ms while playing |
 | `speed` | `factor` 0.5–1.0 (time-stretch keeping pitch, WSOLA) | ok |
@@ -104,7 +104,17 @@ Pure Dart (depends on `maprisma_core_kit` for files/ai/i18n/process). Public API
   2. **Check detection**: detected timeline + key → JSON corrections (`[{start, chord}]`) with a reason.
   3. **Beginner tips**: chord list → strumming pattern (`D DU UDU`), transitions to practise.
   Answers are parsed strictly (bounded size, schema checked); the user applies them by a click.
-- `Library`: songs on disk (atomic private writes), list / open / delete.
+- `Library` (Uwe 2026-11-27: "imported music can be saved and managed later, for reuse"):
+  every import is kept. One entry per song in `~/.local/share/maprisma-chords/library/<id>/`:
+  `entry.json` (title, artist, source `{kind: youtube|file|paste|ai, url?, original_path?}`,
+  added/last played, duration, tags, favourite, notes), `audio.<ext>` (the downloaded YouTube
+  audio or a copy of the dropped file — opt-out per import "keep audio"), `analysis.json`
+  (engine result, so a reopen is instant and offline), `song.cho` (the edited sheet),
+  `practice.json` (last speed, loop A–B, progress). Atomic private writes (0700/0600).
+  API: list (search, sort by added/title/last played, filter by tag/source/favourite), add,
+  rename, tag, favourite, delete (moves to trash folder, undo), re-analyse, export entry
+  (`.cho` + PDF; audio only for local files), total size + "remove audio, keep sheet".
+  A YouTube URL already in the library is opened, not downloaded again.
 - `cli.dart`: `maprisma-chords-core parse|simplify|shape|songs` JSON in/out for tests and scripts.
 - i18n: `tr()`/`trf()` from translations_generated.dart.
 
@@ -116,7 +126,10 @@ widgets, Esc rule, window size, F12 screenshot, tooltips). Drag & drop through t
 `desktop_drop` plugin.
 
 Pages (sidebar):
-- **Songs**: the library; a big drop zone "Drop an audio file or paste a YouTube link"
+- **Library** (start page): all saved songs as rows/cards (title, artist, source icon
+  YouTube/file/paste/AI, duration, key, capo, tags, ★), search field, sort and filter chips,
+  per-entry menu (Open sheet, Practice, Rename, Tags, Favourite, Re-analyse, Remove audio,
+  Export, Delete with undo), disk usage in the footer. Plus a big drop zone "Drop an audio file or paste a YouTube link"
   (Ctrl+V of a URL anywhere also works; text that is a chord sheet opens the editor), plus
   "Ask AI for a song" (title field with the shared mic button) and "Paste chords".
   Progress of download / decode / analyse with Cancel.
