@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Every interface text of Maprisma Chords: tr('…') / trf('…') literals in the window (and, once
+they exist, the core package and the bar icon: bar/src, Rust tr("…") / trf("…")).
+  tools/i18n-keys            print the keys (one JSON list)
+  tools/i18n-keys --check    exit 1 when a catalog misses a key (and list them)
+  tools/i18n-keys --missing  print {lang: [keys…]} of what is missing
+"""
+import json, re, sys
+from pathlib import Path
+root = Path(__file__).resolve().parent.parent
+pattern = re.compile(r"""\btrf?\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""")
+keys = set()
+files = list((root / 'flutter_app/lib').rglob('*.dart'))
+for extra, glob in (('packages/maprisma_chords_core/lib', '*.dart'), ('bar/src', '*.rs')):
+    if (root / extra).is_dir():
+        files += list((root / extra).rglob(glob))
+for f in files:
+    if f.name in ('translations_generated.dart', 'window_style.dart'):
+        continue
+    for m in pattern.finditer(f.read_text()):
+        raw = m.group(1) if m.group(1) is not None else m.group(2)
+        keys.add(raw.replace("\\'", "'").replace('\\"', '"').replace('\\$', '$'))
+keys = sorted(keys)
+if '--check' not in sys.argv and '--missing' not in sys.argv:
+    print(json.dumps(keys, ensure_ascii=False, indent=1))
+    sys.exit(0)
+bad = 0
+missing_all = {}
+for code in ('de', 'fr', 'es', 'it', 'pt', 'nl', 'pl'):
+    catalog = json.loads((root / 'translations' / f'{code}.json').read_text())
+    missing = [k for k in keys if k not in catalog]
+    missing_all[code] = missing
+    placeholders = [k for k in keys if k in catalog and sorted(re.findall(r'\{\d+\}', k)) != sorted(re.findall(r'\{\d+\}', catalog[k]))]
+    if '--check' in sys.argv:
+        for k in missing:
+            print(f'{code}: missing {k!r}')
+        for k in placeholders:
+            print(f'{code}: placeholders differ in {k!r}')
+    bad += len(missing) + len(placeholders)
+if '--missing' in sys.argv:
+    print(json.dumps(missing_all, ensure_ascii=False, indent=1))
+    sys.exit(0)
+print(f'{len(keys)} keys, {bad} problems')
+sys.exit(1 if bad else 0)

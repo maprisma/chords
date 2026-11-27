@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=Maprisma Chords
+GenericName=Chord sheets for beginners
+GenericName[de]=Akkorde für Einsteiger
+GenericName[fr]=Grilles d’accords pour débutants
+GenericName[es]=Acordes para principiantes
+GenericName[it]=Accordi per principianti
+GenericName[pt]=Acordes para principiantes
+GenericName[nl]=Akkoorden voor beginners
+GenericName[pl]=Akordy dla początkujących
+Comment=Turn a guitar song into an easy chord sheet with diagrams and practise along
+Comment[de]=Einen Gitarrensong in ein einfaches Akkordblatt mit Griffbildern verwandeln und mitspielen
+Comment[fr]=Transformer une chanson à la guitare en grille d’accords facile avec diagrammes, et jouer avec
+Comment[es]=Convierte una canción de guitarra en una hoja de acordes fácil con diagramas y toca a la par
+Comment[it]=Trasforma una canzone per chitarra in un foglio di accordi facile con diagrammi e suona insieme
+Comment[pt]=Transforma uma canção de guitarra numa folha de acordes fácil com diagramas e toca junto
+Comment[nl]=Maak van een gitaarnummer een eenvoudig akkoordenblad met schema’s en speel mee
+Comment[pl]=Zamień piosenkę na gitarę w prosty śpiewnik z diagramami akordów i graj razem
+Exec=maprisma-chords %F
+Icon=com.maprisma.Chords
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+MimeType=audio/x-wav;audio/wav;audio/flac;audio/mpeg;audio/ogg;audio/mp4;audio/x-m4a;audio/aac;application/x-chordpro;
+Keywords=maprisma;chords;guitar;capo;chordpro;akkorde;gitarre;
+StartupWMClass=com.maprisma.Chords

@@ -1,0 +1,216 @@
+// The chord box diagram used everywhere (sheet row, practice, settings preview; the PDF draws
+// the same layout with DiagramLayout): six strings, four or five frets, x/o above the nut,
+// finger dots with their numbers, a barre bar, the root marked by a ring. Left-handed mirrors
+// the strings. [pop] 0→1 lets the finger dots pop in one after another (Practice).
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+import 'core_bridge.dart';
+import 'theme.dart';
+
+/// Where things go in a diagram of [size] (shared by the painter and the PDF export).
+class DiagramLayout {
+  DiagramLayout(this.size, this.shape, {this.leftHanded = false, this.frets = 4});
+  final Size size;
+  final Shape shape;
+  final bool leftHanded;
+  final int frets;
+
+  /// Room above the nut for x/o and at the left for the "5fr" label.
+  double get top => size.height * .16;
+  double get left => size.width * .2;
+  double get right => size.width * .08;
+  double get bottom => size.height * .04;
+  double get gridWidth => size.width - left - right;
+  double get gridHeight => size.height - top - bottom;
+  double get stringGap => gridWidth / 5;
+  double get fretGap => gridHeight / frets;
+  double get dotRadius => min(stringGap, fretGap) * .38;
+
+  /// x of string [s] (0 = low E): low E at the left, or at the right when left-handed.
+  double stringX(int s) => left + stringGap * (leftHanded ? 5 - s : s);
+
+  /// y of the middle of fret [f] (absolute fret number) in the window starting at baseFret.
+  double fretY(int f) => top + fretGap * (f - shape.baseFret + .5);
+
+  /// Fret lines' y, the nut first.
+  List<double> get fretLines => [for (var i = 0; i <= frets; i++) top + fretGap * i];
+
+  Offset dot(int s) => Offset(stringX(s), fretY(shape.frets[s]));
+}
+
+class ChordDiagramColors {
+  const ChordDiagramColors({required this.grid, required this.dot, required this.onDot, required this.muted, required this.label, required this.root});
+  final Color grid, dot, onDot, muted, label, root;
+
+  factory ChordDiagramColors.of(BuildContext context, {bool highlight = false}) {
+    final s = Theme.of(context).colorScheme;
+    return ChordDiagramColors(
+      grid: s.onSurface.withValues(alpha: .55),
+      dot: highlight ? s.primary : s.onSurface,
+      onDot: highlight ? s.onPrimary : s.surface,
+      muted: s.onSurfaceVariant,
+      label: s.onSurfaceVariant,
+      root: s.primary,
+    );
+  }
+}
+
+class ChordDiagramPainter extends CustomPainter {
+  ChordDiagramPainter({required this.shape, required this.colors, this.root, this.leftHanded = false, this.pop = 1, this.showFingers = true, this.fontFamily});
+  final Shape shape;
+  final ChordDiagramColors colors;
+
+  /// The chord's root pitch class: its lowest note gets a ring.
+  final int? root;
+  final bool leftHanded, showFingers;
+  final double pop;
+  final String? fontFamily;
+
+  /// The scale (0…~1.15) of dot [i] of [n] at pop progress [t]: one after another, with a little
+  /// overshoot.
+  static double dotScale(int i, int n, double t) {
+    if (t >= 1) return 1;
+    final start = n <= 1 ? 0.0 : i / n * .55;
+    final local = ((t - start) / .45).clamp(0.0, 1.0);
+    return Curves.easeOutBack.transform(local);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final l = DiagramLayout(size, shape, leftHanded: leftHanded);
+    final stroke = max(1.0, size.width / 90);
+    final grid = Paint()
+      ..color = colors.grid
+      ..strokeWidth = stroke;
+    for (var s = 0; s < 6; s++) {
+      canvas.drawLine(Offset(l.stringX(s), l.top), Offset(l.stringX(s), l.top + l.gridHeight), grid);
+    }
+    final lines = l.fretLines;
+    for (var i = 0; i < lines.length; i++) {
+      final nut = i == 0 && shape.baseFret == 1;
+      canvas.drawLine(Offset(l.left - stroke / 2, lines[i]), Offset(l.left + l.gridWidth + stroke / 2, lines[i]), grid..strokeWidth = nut ? stroke * 3.5 : stroke);
+    }
+    grid.strokeWidth = stroke;
+    if (shape.baseFret > 1) {
+      _text(canvas, '${shape.baseFret}fr', Offset(l.left * .45, l.fretY(shape.baseFret)), l.fretGap * .42, colors.label, center: true);
+    }
+    // x and o above the nut
+    final mark = l.top * .32;
+    for (var s = 0; s < 6; s++) {
+      final c = Offset(l.stringX(s), l.top * .5);
+      if (shape.frets[s] < 0) {
+        final p = Paint()
+          ..color = colors.muted
+          ..strokeWidth = stroke * 1.3
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(c + Offset(-mark * .7, -mark * .7), c + Offset(mark * .7, mark * .7), p);
+        canvas.drawLine(c + Offset(-mark * .7, mark * .7), c + Offset(mark * .7, -mark * .7), p);
+      } else if (shape.frets[s] == 0) {
+        final isRoot = root != null && _lowestRoot() == s;
+        canvas.drawCircle(c, mark * .75, Paint()
+          ..color = isRoot ? colors.root : colors.muted
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke * (isRoot ? 2 : 1.3));
+      }
+    }
+    final fretted = [for (var s = 0; s < 6; s++) if (shape.frets[s] > 0) s];
+    final n = fretted.length + (shape.barre == null ? 0 : 1);
+    var order = 0;
+    // the barre first
+    final b = shape.barre;
+    if (b != null) {
+      final k = dotScale(order++, n, pop);
+      if (k > 0) {
+        final y = l.fretY(b.fret);
+        final x1 = l.stringX(b.from), x2 = l.stringX(b.to);
+        final r = l.dotRadius * k;
+        final rect = Rect.fromLTRB(min(x1, x2) - r, y - r, max(x1, x2) + r, y + r);
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)), Paint()..color = colors.dot);
+      }
+    }
+    final rootString = _lowestRoot();
+    for (final s in fretted) {
+      final underBarre = b != null && shape.frets[s] == b.fret && s >= min(b.from, b.to) && s <= max(b.from, b.to) && shape.fingers[s] == 1;
+      final k = underBarre ? dotScale(0, n, pop) : dotScale(order++, n, pop);
+      if (k <= 0) continue;
+      final c = l.dot(s);
+      final r = l.dotRadius * k;
+      if (!underBarre) canvas.drawCircle(c, r, Paint()..color = colors.dot);
+      if (s == rootString) {
+        canvas.drawCircle(c, r + stroke * 1.6, Paint()
+          ..color = colors.root
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke * 1.4);
+      }
+      if (showFingers && shape.fingers[s] > 0 && k > .6 && !(underBarre && s != b.to)) {
+        _text(canvas, '${shape.fingers[s]}', c, r * 1.25, colors.onDot, center: true, bold: true);
+      }
+    }
+  }
+
+  /// The lowest sounding string that plays the root.
+  int? _lowestRoot() {
+    if (root == null) return null;
+    for (var s = 0; s < 6; s++) {
+      if (shape.frets[s] >= 0 && Note.add(GuitarShapes.tuning[s], shape.frets[s]) == root) return s;
+    }
+    return null;
+  }
+
+  void _text(Canvas canvas, String text, Offset at, double size, Color color, {bool center = false, bool bold = false}) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: TextStyle(fontSize: max(6, size), color: color, fontFamily: fontFamily, fontWeight: bold ? FontWeight.w700 : FontWeight.w500, height: 1)),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, center ? at - Offset(tp.width / 2, tp.height / 2) : at);
+  }
+
+  @override
+  bool shouldRepaint(ChordDiagramPainter old) => old.shape != shape || old.pop != pop || old.leftHanded != leftHanded || old.colors != colors || old.root != root;
+}
+
+/// A chord's name over its diagram.
+class ChordDiagram extends StatelessWidget {
+  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true});
+  final Chord chord;
+
+  /// The name as shown (note names setting); default: the chord symbol.
+  final String? label;
+  final double width;
+  final bool leftHanded, highlight, showName;
+  final double pop;
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = GuitarShapes.shapeFor(chord);
+    final text = Theme.of(context).textTheme;
+    final name = label ?? '$chord';
+    return Semantics(
+      label: name,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showName)
+            Text(name, style: (width > 120 ? text.headlineSmall : text.titleSmall)?.copyWith(color: highlight ? Theme.of(context).colorScheme.primary : null, fontWeight: FontWeight.w600), maxLines: 1),
+          SizedBox(
+            width: width,
+            height: width * 1.15,
+            child: CustomPaint(
+              painter: ChordDiagramPainter(
+                shape: shape,
+                root: chord.root,
+                colors: ChordDiagramColors.of(context, highlight: highlight),
+                leftHanded: leftHanded,
+                pop: pop,
+                showFingers: width >= 56,
+                fontFamily: fontFamily({'ui': Theme.of(context).textTheme.bodyMedium?.fontFamily}, 'ui'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

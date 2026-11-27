@@ -1,0 +1,424 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'app_look.dart';
+import 'appearance.dart';
+import 'core_bridge.dart';
+import 'i18n.dart';
+import 'library_page.dart';
+import 'model.dart';
+import 'practice_page.dart';
+import 'settings_page.dart';
+import 'sheet_page.dart';
+import 'theme.dart';
+
+/// The window's pages, in the sidebar's order.
+enum Section { library, sheet, practice, settings }
+
+/// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
+/// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
+class ChordsHome extends StatefulWidget {
+  const ChordsHome({super.key, required this.model, required this.settings, required this.onSetting});
+  final ChordsModel model;
+  final Map<String, dynamic> settings;
+  final void Function(String key, Object? value) onSetting;
+  @override
+  State<ChordsHome> createState() => ChordsHomeState();
+}
+
+class ChordsHomeState extends State<ChordsHome> {
+  Section section = Section.library;
+  bool dragging = false;
+  StreamSubscription<Notice>? _notices;
+  final askField = TextEditingController();
+
+  ChordsModel get model => widget.model;
+
+  /// Esc's side page: anything but the library.
+  bool get hasSidePage => section != Section.library;
+
+  /// Esc / Back: the editor closes first, then back to the library.
+  void back() => setState(() {
+    if (section == Section.sheet && model.editing) {
+      model.setEditing(false);
+      return;
+    }
+    if (section == Section.practice) unawaited(model.practice?.pause());
+    section = section == Section.practice && model.hasSong ? Section.sheet : Section.library;
+  });
+
+  /// The window hides (Esc on the library, the close button): the practice stops.
+  void resetForClose() => unawaited(model.practice?.hold());
+
+  void open(Section s) => setState(() {
+    if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
+    section = s;
+  });
+
+  /// The words of a start: `--page <name>`, a file or a YouTube link.
+  void openWords(List<String> words) {
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      if (w == '--page' && i + 1 < words.length) {
+        final page = Section.values.where((s) => s.name == words[i + 1]).firstOrNull;
+        if (page != null) open(page);
+        i++;
+      } else if (youtubeId(w) != null) {
+        unawaited(model.importUrl(w));
+      } else if (!w.startsWith('-') && File(w).existsSync()) {
+        unawaited(model.importFile(File(w).absolute.path));
+      }
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    model.addListener(_changed);
+    model.onOpenPage = (page) {
+      final s = Section.values.where((x) => x.name == page).firstOrNull;
+      if (s != null && mounted) open(s);
+    };
+    _notices = model.notices.listen(_showNotice);
+    HardwareKeyboard.instance.addHandler(_paste);
+  }
+
+  @override
+  void dispose() {
+    model.removeListener(_changed);
+    model.onOpenPage = null;
+    _notices?.cancel();
+    HardwareKeyboard.instance.removeHandler(_paste);
+    askField.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (!model.hasSong && (section == Section.sheet || section == Section.practice)) section = Section.library;
+    setState(() {});
+  }
+
+  void _showNotice(Notice n) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(n.text),
+        duration: n.action == null ? const Duration(seconds: 4) : const Duration(seconds: 12),
+        action: n.action == null ? null : SnackBarAction(label: n.action!, onPressed: n.onAction ?? () {}),
+      ));
+  }
+
+  static bool _typing() {
+    final focus = FocusManager.instance.primaryFocus?.context;
+    return focus != null && (focus.widget is EditableText || focus.findAncestorStateOfType<EditableTextState>() != null);
+  }
+
+  /// Ctrl+V when no field has the keyboard and no dialog is open.
+  bool _paste(KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.keyV || !mounted) return false;
+    final keys = HardwareKeyboard.instance;
+    if (!keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return false;
+    if (ModalRoute.of(context)?.isCurrent == false || _typing()) return false;
+    unawaited(pasteFromClipboard());
+    return true;
+  }
+
+  Future<void> pasteFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) return;
+    await takeText(text);
+  }
+
+  /// A link imports, a chord sheet opens in the editor, a path to a file imports it.
+  Future<void> takeText(String text) async {
+    final t = text.trim();
+    if (youtubeId(t) != null) return model.importUrl(t);
+    final firstLine = t.split('\n').first.trim();
+    final uri = Uri.tryParse(firstLine);
+    if (!t.contains('\n') && uri != null && uri.scheme == 'file') {
+      return model.importFile(uri.toFilePath());
+    }
+    if (!t.contains('\n') && t.startsWith('/') && File(t).existsSync()) return model.importFile(t);
+    if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http') && !t.contains('\n')) {
+      model.notice(tr('Only YouTube links can be imported.'));
+      return;
+    }
+    await model.importText(t);
+  }
+
+  void _dropped(DropDoneDetails d) {
+    setState(() => dragging = false);
+    if (d.files.isNotEmpty) {
+      unawaited(model.importFile(d.files.first.path));
+      if (d.files.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      return;
+    }
+    final raw = d.rawText?.trim();
+    if (raw != null && raw.isNotEmpty) unawaited(takeText(raw));
+  }
+
+  Widget _page() => switch (section) {
+    Section.library => LibraryPage(
+      key: const ValueKey('library-page'),
+      model: model,
+      settings: widget.settings,
+      askField: askField,
+      onOpen: (id, s) async {
+        await model.open(id);
+        open(s);
+      },
+      onPaste: pasteFromClipboard,
+      onSetting: widget.onSetting,
+    ),
+    Section.sheet => SheetPage(key: const ValueKey('sheet-page'), model: model, settings: widget.settings, onBack: back, onPractice: () => open(Section.practice)),
+    Section.practice => PracticePage(key: const ValueKey('practice-page'), model: model, settings: widget.settings, onBack: back),
+    Section.settings => ChordsSettingsPage(key: const ValueKey('settings-page'), settings: widget.settings, onSetting: widget.onSetting, onBack: back),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final collapsed = widget.settings['sidebar_collapsed'] == true;
+    final scheme = Theme.of(context).colorScheme;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.comma, control: true): () => open(Section.settings),
+        const SingleActivator(LogicalKeyboardKey.keyL, control: true): () => open(Section.library),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          body: DropTarget(
+            onDragEntered: (_) => setState(() => dragging = true),
+            onDragExited: (_) => setState(() => dragging = false),
+            onDragDone: _dropped,
+            child: Stack(
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ChordsSidebar(
+                      collapsed: collapsed,
+                      section: section,
+                      hasSong: model.hasSong,
+                      songTitle: model.current?.title,
+                      busy: model.busy,
+                      appearance: widget.settings['appearance'] as String? ?? 'desktop',
+                      onCollapse: () => widget.onSetting('sidebar_collapsed', !collapsed),
+                      onOpen: open,
+                      onAppearance: (v) => widget.onSetting('appearance', v),
+                    ),
+                    Expanded(child: _page()),
+                  ],
+                ),
+                if (dragging)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Container(
+                        key: const ValueKey('drop-overlay'),
+                        margin: const EdgeInsets.all(AppSpace.sm),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: .10),
+                          border: Border.all(color: scheme.primary, width: 2),
+                          borderRadius: BorderRadius.circular(corners(context)),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(tr('Drop to import'), style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: scheme.primary)),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small dialog asking for one line of text (tags); null: cancelled.
+Future<String?> askText(BuildContext context, {required String title, required String label, String initial = '', String? hint}) {
+  final controller = TextEditingController(text: initial);
+  return showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: SizedBox(
+        width: 400,
+        child: TextField(
+          key: const ValueKey('text-field'),
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(labelText: label, helperText: hint),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Cancel'))),
+        FilledButton(key: const ValueKey('text-ok'), onPressed: () => Navigator.pop(context, controller.text), child: Text(tr('Save'))),
+      ],
+    ),
+  );
+}
+
+/// Maprisma Settings' sidebar: a rounded panel of entries; collapsed, an icon rail with the
+/// names as tooltips. The pages, then the light/dark button and Settings at the bottom.
+class ChordsSidebar extends StatelessWidget {
+  const ChordsSidebar({
+    super.key,
+    required this.collapsed,
+    required this.section,
+    required this.hasSong,
+    required this.busy,
+    required this.appearance,
+    required this.onCollapse,
+    required this.onOpen,
+    required this.onAppearance,
+    this.songTitle,
+  });
+  final bool collapsed, hasSong, busy;
+  final Section section;
+  final String? songTitle;
+  final String appearance;
+  final VoidCallback onCollapse;
+  final void Function(Section s) onOpen;
+  final ValueChanged<String> onAppearance;
+
+  static const width = 220.0, railWidth = 56.0, itemHeight = 32.0, gap = 4.0;
+
+  static IconData icon(Section s, {bool on = false}) => switch (s) {
+    Section.library => on ? Icons.library_music : Icons.library_music_outlined,
+    Section.sheet => on ? Icons.article : Icons.article_outlined,
+    Section.practice => on ? Icons.play_circle : Icons.play_circle_outline,
+    Section.settings => on ? Icons.settings : Icons.settings_outlined,
+  };
+
+  static String name(Section s) => switch (s) {
+    Section.library => tr('Library'),
+    Section.sheet => tr('Sheet'),
+    Section.practice => tr('Practice'),
+    Section.settings => tr('Settings'),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = cornerSizes(context);
+    final pill = min(radius.radius, 16.0);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    Widget entry(String key, IconData icon, String label, bool on, VoidCallback? onTap, {Widget? busy, VoidCallback? onLongPress, String? detail}) => Padding(
+      padding: const EdgeInsets.only(bottom: gap),
+      child: SidebarEntry(key: ValueKey(key), icon: icon, label: label, detail: detail, on: on, radius: pill, rail: collapsed, onTap: onTap, busy: busy, onLongPress: onLongPress),
+    );
+    Widget nav(Section s, {String? detail, bool enabled = true, Widget? busy}) =>
+        entry('nav-${s.name}', icon(s, on: section == s), name(s), section == s, enabled ? () => onOpen(s) : null, detail: detail, busy: busy);
+    final divider = Divider(height: AppSpace.md, color: scheme.outlineVariant.withValues(alpha: .6));
+    return AnimatedContainer(
+      key: const ValueKey('sidebar'),
+      duration: const Duration(milliseconds: 160),
+      width: collapsed ? railWidth : width,
+      margin: const EdgeInsets.fromLTRB(AppSpace.sm, AppSpace.sm, 0, AppSpace.sm),
+      padding: EdgeInsets.all(collapsed ? AppSpace.xs : AppSpace.sm),
+      decoration: BoxDecoration(color: scheme.surfaceContainer, borderRadius: BorderRadius.circular(radius.control)),
+      clipBehavior: Clip.antiAlias,
+      child: FocusTraversalGroup(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            entry('sidebar-toggle', collapsed ? Icons.menu : Icons.menu_open, collapsed ? tr('Show the sidebar') : tr('Hide the sidebar'), false, onCollapse),
+            divider,
+            Expanded(
+              child: ListView(
+                children: [
+                  nav(Section.library, busy: busy ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)) : null),
+                  nav(Section.sheet, enabled: hasSong, detail: hasSong ? songTitle : null),
+                  nav(Section.practice, enabled: hasSong),
+                ],
+              ),
+            ),
+            divider,
+            entry(
+              'appearance-toggle',
+              dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              appearance == 'desktop' ? (dark ? tr('Light mode') : tr('Dark mode')) : (dark ? tr('Light mode (hold: follow the desktop)') : tr('Dark mode (hold: follow the desktop)')),
+              false,
+              () => onAppearance(toggledAppearance(Theme.of(context).brightness)),
+              onLongPress: () => onAppearance('desktop'),
+            ),
+            nav(Section.settings),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SidebarEntry extends StatelessWidget {
+  const SidebarEntry({super.key, required this.icon, required this.label, required this.on, required this.radius, required this.onTap, this.rail = false, this.busy, this.onLongPress, this.detail});
+  final IconData icon;
+  final String label;
+
+  /// A second, smaller line (the open song's title).
+  final String? detail;
+  final bool on, rail;
+  final double radius;
+
+  /// Null: greyed out (no song open).
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final Widget? busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = onTap != null;
+    final color = !enabled ? scheme.onSurface.withValues(alpha: .38) : (on ? scheme.primary : scheme.onSurface);
+    final text = Theme.of(context).textTheme;
+    final entry = LayoutBuilder(builder: (context, box) => _entry(context, rail || box.maxWidth < 120, color, text));
+    final tip = rail ? label : '';
+    return Semantics(selected: on, button: true, enabled: enabled, label: label, child: Tooltip(message: tip, waitDuration: const Duration(milliseconds: 600), child: entry));
+  }
+
+  Widget _entry(BuildContext context, bool rail, Color color, TextTheme text) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: on ? scheme.onSurface.withValues(alpha: .12) : Colors.transparent,
+      borderRadius: BorderRadius.circular(radius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        canRequestFocus: false,
+        hoverColor: scheme.onSurface.withValues(alpha: .08),
+        child: SizedBox(
+          height: ChordsSidebar.itemHeight,
+          child: rail
+              ? Center(child: busy ?? Icon(icon, size: 18, color: color))
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+                  child: Row(
+                    children: [
+                      busy ?? Icon(icon, size: 16, color: color),
+                      const SizedBox(width: AppSpace.sm),
+                      Expanded(
+                        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(color: color, fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+                      ),
+                      if (detail != null && detail!.isNotEmpty)
+                        Flexible(
+                          child: Text(detail!, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+                        ),
+                    ],
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}

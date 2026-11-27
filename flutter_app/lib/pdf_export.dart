@@ -1,0 +1,223 @@
+// Export PDF (the Dart pdf package, our own layout): title, key/capo line, a diagram of every
+// chord, then chords over the lyrics in a monospace layout, on A4 or Letter. The .cho goes
+// next to it (model.export).
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' show Size;
+
+import 'package:flutter/material.dart' show BuildContext, ScaffoldMessenger, SnackBar, Text, SelectableText, ValueKey;
+import 'package:maprisma_core_kit/screenshot.dart' show homeShort;
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+
+import 'chord_diagram.dart' show DiagramLayout;
+import 'core_bridge.dart';
+import 'i18n.dart';
+import 'labels.dart';
+import 'model.dart';
+
+/// Fonts with wide character coverage when the system has them (no download, no program);
+/// else the PDF's built-in Helvetica/Courier with the text kept to Latin-1.
+class PdfFonts {
+  PdfFonts({this.sans, this.sansBold, this.mono, this.monoBold});
+  final pw.Font? sans, sansBold, mono, monoBold;
+  bool get unicode => sans != null && mono != null;
+
+  static const _dirs = ['/usr/share/fonts', '/usr/local/share/fonts'];
+
+  static pw.Font? _find(List<String> names) {
+    for (final dir in _dirs) {
+      final d = Directory(dir);
+      if (!d.existsSync()) continue;
+      try {
+        for (final f in d.listSync(recursive: true, followLinks: false).whereType<File>()) {
+          final n = f.uri.pathSegments.last;
+          if (names.contains(n)) return pw.Font.ttf(ByteData.sublistView(f.readAsBytesSync()));
+        }
+      } on Object {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  static PdfFonts? _cached;
+  static PdfFonts system() => _cached ??= PdfFonts(
+    sans: _find(const ['DejaVuSans.ttf', 'NotoSans-Regular.ttf', 'LiberationSans-Regular.ttf']),
+    sansBold: _find(const ['DejaVuSans-Bold.ttf', 'NotoSans-Bold.ttf', 'LiberationSans-Bold.ttf']),
+    mono: _find(const ['DejaVuSansMono.ttf', 'NotoSansMono-Regular.ttf', 'LiberationMono-Regular.ttf']),
+    monoBold: _find(const ['DejaVuSansMono-Bold.ttf', 'NotoSansMono-Bold.ttf', 'LiberationMono-Bold.ttf']),
+  );
+}
+
+/// [s] for the built-in fonts: Latin-1 only.
+String _latin1(String s) => String.fromCharCodes(s.runes.map((r) => r <= 0xff ? r : (r == 0x2019 || r == 0x2018 ? 0x27 : (r == 0x201c || r == 0x201d ? 0x22 : (r == 0x2013 || r == 0x2014 ? 0x2d : 0x3f)))));
+
+/// The chord line over [lyrics]: each name at its offset, pushed right when the one before is long.
+(String, String) chordLineFor(SongLine l, String Function(Chord) name) {
+  final chords = [...l.chords]..sort((a, b) => a.offset - b.offset);
+  final top = StringBuffer();
+  var lyric = l.lyrics;
+  var shift = 0;
+  for (final c in chords) {
+    final want = c.offset + shift;
+    if (top.length > want) {
+      // no room: pad the lyrics at this point so the chord stays over its word
+      final extra = top.length + 1 - want;
+      final at = (c.offset + shift).clamp(0, lyric.length);
+      lyric = '${lyric.substring(0, at)}${' ' * extra}${lyric.substring(at)}';
+      shift += extra;
+    }
+    while (top.length < c.offset + shift) {
+      top.write(' ');
+    }
+    top.write(name(c.chord));
+    top.write(' ');
+  }
+  return (top.toString().trimRight(), lyric);
+}
+
+Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, String noteNames = 'letters', PdfFonts? fonts}) async {
+  final f = fonts ?? PdfFonts.system();
+  final clean = f.unicode ? (String s) => s : _latin1;
+  final sans = f.sans ?? pw.Font.helvetica();
+  final bold = f.sansBold ?? f.sans ?? pw.Font.helveticaBold();
+  final mono = f.mono ?? pw.Font.courier();
+  final monoBold = f.monoBold ?? f.mono ?? pw.Font.courierBold();
+  final played = sheet.played;
+  String name(Chord c) => chordName(c, noteNames);
+  final facts = [
+    if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
+    if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
+    if (base.tempo != null) trf('{0} BPM', [base.tempo!.round()]),
+  ];
+  const ink = PdfColor.fromInt(0xff1c1c1c), soft = PdfColor.fromInt(0xff6b6b6b), accent = PdfColor.fromInt(0xff1f5fbf);
+  final doc = pw.Document(title: clean(played.title), author: clean(played.artist), creator: 'Maprisma Chords');
+  final chordStyle = pw.TextStyle(font: monoBold, fontSize: 10.5, color: accent);
+  final lyricStyle = pw.TextStyle(font: mono, fontSize: 10.5, color: ink);
+  doc.addPage(pw.MultiPage(
+    pageFormat: paper == 'letter' ? PdfPageFormat.letter : PdfPageFormat.a4,
+    margin: const pw.EdgeInsets.fromLTRB(48, 44, 48, 44),
+    footer: (context) => pw.Align(
+      alignment: pw.Alignment.centerRight,
+      child: pw.Text(clean('${played.title} · ${context.pageNumber}/${context.pagesCount}'), style: pw.TextStyle(font: sans, fontSize: 8, color: soft)),
+    ),
+    build: (context) => [
+      pw.Text(clean(played.title.isEmpty ? tr('Untitled') : played.title), style: pw.TextStyle(font: bold, fontSize: 22, color: ink)),
+      if (played.artist.isNotEmpty) pw.Text(clean(played.artist), style: pw.TextStyle(font: sans, fontSize: 12, color: soft)),
+      if (facts.isNotEmpty) pw.Padding(padding: const pw.EdgeInsets.only(top: 4), child: pw.Text(clean(facts.join(' · ')), style: pw.TextStyle(font: sans, fontSize: 10, color: soft))),
+      pw.SizedBox(height: 14),
+      pw.Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        children: [
+          for (final c in played.distinctChords)
+            pw.Column(
+              mainAxisSize: pw.MainAxisSize.min,
+              children: [
+                pw.Text(clean(name(c)), style: pw.TextStyle(font: bold, fontSize: 10, color: ink)),
+                pw.SizedBox(width: 46, height: 53, child: pw.CustomPaint(size: const PdfPoint(46, 53), painter: (canvas, size) => _diagram(canvas, size, c, leftHanded))),
+                if (GuitarShapes.shapeFor(c).baseFret > 1) pw.Text(trf('fret {0}', [GuitarShapes.shapeFor(c).baseFret]), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
+              ],
+            ),
+        ],
+      ),
+      pw.SizedBox(height: 16),
+      for (final s in played.sections) ...[
+        if (s.name.isNotEmpty) pw.Padding(padding: const pw.EdgeInsets.only(top: 8, bottom: 4), child: pw.Text(clean(s.name), style: pw.TextStyle(font: bold, fontSize: 11, color: accent))),
+        for (final l in s.lines)
+          if (l.comment != null)
+            pw.Text(clean(l.comment!), style: pw.TextStyle(font: sans, fontSize: 10, color: soft, fontStyle: pw.FontStyle.italic))
+          else if (!l.hasLyrics)
+            pw.Padding(padding: const pw.EdgeInsets.only(bottom: 3), child: pw.Text(clean('| ${[for (final c in l.chords) name(c.chord).padRight(6)].join('| ')}|'), style: chordStyle))
+          else
+            pw.Padding(
+              padding: const pw.EdgeInsets.only(bottom: 4),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  if (l.chords.isNotEmpty) pw.Text(clean(chordLineFor(l, name).$1), style: chordStyle),
+                  pw.Text(clean(chordLineFor(l, name).$2), style: lyricStyle),
+                ],
+              ),
+            ),
+      ],
+      pw.SizedBox(height: 18),
+      pw.Text(clean(tr('Made with Maprisma Chords')), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
+    ],
+  ));
+  return doc.save();
+}
+
+/// The diagram in PDF coordinates (y up): DiagramLayout's y-down positions flipped.
+void _diagram(PdfGraphics canvas, PdfPoint size, Chord chord, bool leftHanded) {
+  final shape = GuitarShapes.shapeFor(chord);
+  final l = DiagramLayout(Size(size.x, size.y), shape, leftHanded: leftHanded);
+  double y(double v) => size.y - v;
+  const ink = PdfColor.fromInt(0xff1c1c1c);
+  canvas
+    ..setStrokeColor(ink)
+    ..setFillColor(ink)
+    ..setLineWidth(.6);
+  for (var s = 0; s < 6; s++) {
+    canvas.drawLine(l.stringX(s), y(l.top), l.stringX(s), y(l.top + l.gridHeight));
+  }
+  canvas.strokePath();
+  final lines = l.fretLines;
+  for (var i = 0; i < lines.length; i++) {
+    canvas
+      ..setLineWidth(i == 0 && shape.baseFret == 1 ? 2.2 : .6)
+      ..drawLine(l.left, y(lines[i]), l.left + l.gridWidth, y(lines[i]))
+      ..strokePath();
+  }
+  final mark = l.top * .3;
+  canvas.setLineWidth(.6);
+  for (var s = 0; s < 6; s++) {
+    final cx = l.stringX(s), cy = y(l.top * .5);
+    if (shape.frets[s] < 0) {
+      canvas
+        ..drawLine(cx - mark, cy - mark, cx + mark, cy + mark)
+        ..drawLine(cx - mark, cy + mark, cx + mark, cy - mark)
+        ..strokePath();
+    } else if (shape.frets[s] == 0) {
+      canvas
+        ..drawEllipse(cx, cy, mark, mark)
+        ..strokePath();
+    }
+  }
+  final b = shape.barre;
+  if (b != null) {
+    final r = l.dotRadius;
+    final x1 = l.stringX(b.from), x2 = l.stringX(b.to);
+    final lo = x1 < x2 ? x1 : x2, hi = x1 < x2 ? x2 : x1;
+    canvas
+      ..drawRRect(lo - r, y(l.fretY(b.fret)) - r, hi - lo + 2 * r, 2 * r, r, r)
+      ..fillPath();
+  }
+  for (var s = 0; s < 6; s++) {
+    if (shape.frets[s] <= 0) continue;
+    final c = l.dot(s);
+    canvas
+      ..drawEllipse(c.dx, y(c.dy), l.dotRadius, l.dotRadius)
+      ..fillPath();
+  }
+}
+
+/// Builds the PDF of the open song, saves it with the .cho in ~/Documents/Maprisma Chords and
+/// says where.
+Future<String?> exportSheet(BuildContext context, ChordsModel model, Map<String, dynamic> settings) async {
+  final sheet = model.sheet, base = model.base;
+  if (sheet == null || base == null) return null;
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: settings['note_names'] as String? ?? 'letters');
+    final path = model.export(bytes);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(key: const ValueKey('export-done'), content: SelectableText(trf('Saved as {0} (and the .cho next to it)', [homeShort(path)]))));
+    return path;
+  } on Object catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text(trf('The PDF could not be saved: {0}', ['$e']))));
+    return null;
+  }
+}

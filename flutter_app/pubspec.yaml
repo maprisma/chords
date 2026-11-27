@@ -1,0 +1,37 @@
+name: maprisma_chords
+description: "Maprisma Chords: turn a guitar song into an easy chord sheet for beginners."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  desktop_drop: ^0.8.4
+  maprisma_core_kit:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e # v0.1.0
+      path: packages/maprisma_core_kit
+  # The Dart core (packages/maprisma_chords_core, written alongside): switched on in
+  # lib/core_bridge.dart once it is there (see that file).
+  maprisma_ui:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e # v0.1.0
+      path: packages/maprisma_ui
+  dbus: ^0.7.11
+  path: ^1.9.1
+  pdf: ^3.11.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

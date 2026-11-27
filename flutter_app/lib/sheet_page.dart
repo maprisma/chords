@@ -1,0 +1,389 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'app_look.dart';
+import 'chord_diagram.dart';
+import 'core_bridge.dart';
+import 'i18n.dart';
+import 'labels.dart';
+import 'model.dart';
+import 'pdf_export.dart';
+import 'theme.dart';
+
+/// The open song: a diagram of every chord, then chords over the lyrics (or bars). The toolbar
+/// makes it easier (Easy, Capo, Transpose, Reduce); Edit opens the ChordPro text beside a live
+/// preview; Ask AI checks the detection or gives tips; Export PDF; Practice.
+class SheetPage extends StatefulWidget {
+  const SheetPage({super.key, required this.model, required this.settings, required this.onBack, required this.onPractice});
+  final ChordsModel model;
+  final Map<String, dynamic> settings;
+  final VoidCallback onBack, onPractice;
+  @override
+  State<SheetPage> createState() => _SheetPageState();
+}
+
+class _SheetPageState extends State<SheetPage> {
+  ChordsModel get model => widget.model;
+  final editor = TextEditingController();
+  Song? preview;
+  Timer? _debounce;
+  bool _dirty = false, _wasEditing = false;
+
+  String get noteNames => widget.settings['note_names'] as String? ?? 'letters';
+  bool get leftHanded => widget.settings['left_handed'] == true;
+
+  @override
+  void initState() {
+    super.initState();
+    model.addListener(_changed);
+    if (model.editing) _startEditing();
+  }
+
+  @override
+  void dispose() {
+    model.removeListener(_changed);
+    _saveIfDirty();
+    _debounce?.cancel();
+    editor.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (model.editing && !_wasEditing) _startEditing();
+    // the editor closed (Back, Esc): what was typed is kept
+    if (!model.editing && _wasEditing) {
+      _saveIfDirty();
+      _wasEditing = false;
+    }
+  }
+
+  void _startEditing() {
+    _wasEditing = true;
+    final b = model.base;
+    editor.text = b == null ? '' : ChordPro.write(b.copyWith(timeline: const []));
+    preview = b;
+    _dirty = false;
+  }
+
+  void _saveIfDirty() {
+    if (!_dirty) return;
+    _dirty = false;
+    model.saveText(editor.text);
+  }
+
+  void _edited(String text) {
+    _dirty = true;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => preview = ChordPro.parse(text));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = model.base;
+    final sheet = model.sheet;
+    if (b == null || sheet == null) return const SizedBox.shrink();
+    final e = model.current;
+    final o = model.options;
+    final facts = [
+      if (b.artist.isNotEmpty) b.artist,
+      if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
+      if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
+      if (b.tempo != null) trf('{0} BPM', [b.tempo!.round()]),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        WindowHeader(
+          title: b.title.isNotEmpty ? b.title : (e?.title ?? tr('Untitled')),
+          subtitle: facts.isEmpty ? null : facts.join(' · '),
+          tr: tr,
+          backKey: const ValueKey('sheet-back'),
+          onBack: widget.onBack,
+          actions: [
+            OutlinedButton.icon(
+              key: const ValueKey('sheet-edit'),
+              onPressed: () => model.editing ? widget.onBack() : model.setEditing(true),
+              icon: Icon(model.editing ? Icons.check : Icons.edit_outlined),
+              label: Text(model.editing ? tr('Done') : tr('Edit')),
+            ),
+            _aiMenu(context, b),
+            OutlinedButton.icon(key: const ValueKey('sheet-export'), onPressed: () => exportSheet(context, model, widget.settings), icon: const Icon(Icons.picture_as_pdf_outlined), label: Text(tr('Export PDF'))),
+            FilledButton.icon(key: const ValueKey('sheet-practice'), onPressed: widget.onPractice, icon: const Icon(Icons.play_arrow), label: Text(tr('Practice'))),
+          ],
+        ),
+        _toolbar(context, sheet, o),
+        const Divider(height: 1),
+        Expanded(child: model.editing ? _editorView(context) : _sheetView(context, sheet.played)),
+      ],
+    );
+  }
+
+  Widget _aiMenu(BuildContext context, Song b) => MenuAnchor(
+    builder: (context, controller, _) => OutlinedButton.icon(
+      key: const ValueKey('sheet-ai'),
+      onPressed: model.askingAi ? null : () => controller.isOpen ? controller.close() : controller.open(),
+      icon: model.askingAi ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.auto_awesome_outlined),
+      label: Text(tr('Ask AI')),
+    ),
+    menuChildren: [
+      MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.askTips, child: Text(tr('Beginner tips and strumming'))),
+      MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: b.timeline.isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
+    ],
+  );
+
+  Widget _toolbar(BuildContext context, SheetResult sheet, SheetOptions o) {
+    final text = Theme.of(context).textTheme;
+    Widget stepper(String key, String label, int value, VoidCallback? down, VoidCallback? up, {String? tip}) => Tooltip(
+      message: tip ?? '',
+      child: Container(
+        decoration: BoxDecoration(border: Border.all(color: Theme.of(context).colorScheme.outlineVariant), borderRadius: BorderRadius.circular(cornerSizes(context).control)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(key: ValueKey('$key-down'), visualDensity: VisualDensity.compact, tooltip: trf('{0} down', [label]), icon: const Icon(Icons.remove, size: 18), onPressed: down),
+            Text('$label ${value > 0 && key == 'transpose' ? '+' : ''}$value', key: ValueKey('$key-value'), style: text.bodyMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+            IconButton(key: ValueKey('$key-up'), visualDensity: VisualDensity.compact, tooltip: trf('{0} up', [label]), icon: const Icon(Icons.add, size: 18), onPressed: up),
+          ],
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.sm),
+      child: Wrap(
+        spacing: AppSpace.sm,
+        runSpacing: AppSpace.sm,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Tooltip(
+            message: tr('Picks the capo so that only easy open chords are left; the song sounds the same.'),
+            child: FilterChip(
+              key: const ValueKey('sheet-easy'),
+              avatar: const Icon(Icons.auto_fix_high, size: 16),
+              label: Text(tr('Easy')),
+              selected: o.easy,
+              onSelected: (v) => model.setOptions(o.copyWith(easy: v, capo: v ? null : sheet.capo)),
+            ),
+          ),
+          stepper('capo', tr('Capo'), sheet.capo, sheet.capo > 0 ? () => model.setOptions(o.copyWith(easy: false, capo: sheet.capo - 1)) : null, sheet.capo < 9 ? () => model.setOptions(o.copyWith(easy: false, capo: sheet.capo + 1)) : null,
+              tip: tr('Capo on a fret: the shapes go down, the song sounds the same.')),
+          stepper('transpose', tr('Transpose'), o.transpose, o.transpose > -11 ? () => model.setOptions(o.copyWith(transpose: o.transpose - 1)) : null, o.transpose < 11 ? () => model.setOptions(o.copyWith(transpose: o.transpose + 1)) : null,
+              tip: tr('Moves the whole song up or down: it sounds higher or lower.')),
+          Tooltip(
+            message: tr('Plays Cmaj7 as C, Gsus4 as G, Em7 as Em, and drops the bass of slash chords.'),
+            child: FilterChip(
+              key: const ValueKey('sheet-reduce'),
+              avatar: const Icon(Icons.compress, size: 16),
+              label: Text(tr('Reduce chords')),
+              selected: o.reduce,
+              onSelected: (v) => model.setOptions(o.copyWith(reduce: v)),
+            ),
+          ),
+          if (sheet.capo > 0 && sheet.soundingKey != null)
+            Text(trf('Capo {0}: you play these shapes, it sounds in {1}.', [sheet.capo, keyName(sheet.soundingKey, noteNames)]), style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+
+  Widget _diagramRow(BuildContext context, Song played) {
+    final chords = played.distinctChords;
+    if (chords.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      key: const ValueKey('diagram-row'),
+      height: 112,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: chords.length,
+        separatorBuilder: (_, _) => const SizedBox(width: AppSpace.md),
+        itemBuilder: (context, i) => ChordDiagram(key: ValueKey('diagram-${chords[i]}'), chord: chords[i], label: chordName(chords[i], noteNames), width: 72, leftHanded: leftHanded),
+      ),
+    );
+  }
+
+  Widget _sheetView(BuildContext context, Song played) => ListView(
+    key: const ValueKey('sheet-scroll'),
+    padding: const EdgeInsets.all(AppSpace.lg),
+    children: [
+      _diagramRow(context, played),
+      ..._aiCards(context),
+      const SizedBox(height: AppSpace.lg),
+      SheetText(song: played, noteNames: noteNames),
+    ],
+  );
+
+  List<Widget> _aiCards(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final out = <Widget>[];
+    final t = model.tips;
+    if (t != null && (t.transitions.isNotEmpty || t.text.isNotEmpty)) {
+      out.add(const SizedBox(height: AppSpace.lg));
+      out.add(SectionCard(
+        key: const ValueKey('tips-card'),
+        title: tr('Tips'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(trf('Strumming: {0}', [t.strum]), style: text.bodyMedium?.copyWith(fontFamily: monoFont(context))),
+            if (t.text.isNotEmpty) ...[const SizedBox(height: AppSpace.xs), Text(t.text, style: text.bodyMedium)],
+            for (final s in t.transitions) Padding(padding: const EdgeInsets.only(top: AppSpace.xs), child: Text('• $s', style: text.bodySmall)),
+          ],
+        ),
+      ));
+    }
+    final c = model.corrections;
+    if (c != null && c.isNotEmpty) {
+      out.add(const SizedBox(height: AppSpace.lg));
+      out.add(SectionCard(
+        key: const ValueKey('corrections-card'),
+        title: trf('The AI suggests {0} corrections', [c.length]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final x in c.take(12))
+              Text('${durationLabel(x.start)}  →  ${chordName(x.chord, noteNames)}${x.reason.isEmpty ? '' : '  · ${x.reason}'}', style: text.bodySmall),
+            if (c.length > 12) Text(trf('and {0} more', [c.length - 12]), style: text.bodySmall),
+            const SizedBox(height: AppSpace.sm),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: AppSpace.sm,
+              children: [
+                TextButton(key: const ValueKey('corrections-dismiss'), onPressed: model.dismissCorrections, child: Text(tr('Dismiss'))),
+                FilledButton(key: const ValueKey('corrections-apply'), onPressed: model.applyCorrections, child: Text(tr('Apply'))),
+              ],
+            ),
+          ],
+        ),
+      ));
+    }
+    return out;
+  }
+
+  Widget _editorView(BuildContext context) {
+    final p = preview ?? model.base!;
+    final played = computeSheet(p, model.options).played;
+    final scheme = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final field = Padding(
+          padding: const EdgeInsets.all(AppSpace.lg),
+          child: TextField(
+            key: const ValueKey('chordpro-editor'),
+            controller: editor,
+            onChanged: _edited,
+            autofocus: true,
+            expands: true,
+            maxLines: null,
+            textAlignVertical: TextAlignVertical.top,
+            style: TextStyle(fontFamily: monoFont(context), fontSize: 13, height: 1.4),
+            decoration: InputDecoration(helperText: tr('ChordPro: {title: …}, [G]chords in the words, {start_of_chorus} … {end_of_chorus}')),
+          ),
+        );
+        final view = ListView(
+          key: const ValueKey('chordpro-preview'),
+          padding: const EdgeInsets.all(AppSpace.lg),
+          children: [_diagramRow(context, played), const SizedBox(height: AppSpace.lg), SheetText(song: played, noteNames: noteNames)],
+        );
+        if (box.maxWidth < 760) {
+          return Column(children: [Expanded(child: field), Divider(height: 1, color: scheme.outlineVariant), Expanded(child: view)]);
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [Expanded(child: field), VerticalDivider(width: 1, color: scheme.outlineVariant), Expanded(child: view)],
+        );
+      },
+    );
+  }
+}
+
+/// Chords over the lyrics, section by section; lines without words as bars.
+class SheetText extends StatelessWidget {
+  const SheetText({super.key, required this.song, required this.noteNames, this.current});
+  final Song song;
+  final String noteNames;
+
+  /// A chord to highlight (Practice).
+  final Chord? current;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    if (song.sections.isEmpty) {
+      return Text(tr('This sheet is empty. Edit it to add chords.'), style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant));
+    }
+    return Column(
+      key: const ValueKey('sheet-text'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final s in song.sections) ...[
+          if (s.name.isNotEmpty) Padding(padding: const EdgeInsets.only(top: AppSpace.md, bottom: AppSpace.xs), child: Text(s.name, style: text.titleSmall?.copyWith(color: scheme.primary))),
+          for (final l in s.lines) Padding(padding: const EdgeInsets.only(bottom: AppSpace.sm), child: _line(context, l)),
+          const SizedBox(height: AppSpace.sm),
+        ],
+      ],
+    );
+  }
+
+  Widget _line(BuildContext context, SongLine l) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final chordStyle = text.bodyMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700);
+    if (l.comment != null) return Text(l.comment!, style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic, color: scheme.onSurfaceVariant));
+    if (!l.hasLyrics) {
+      // bars: one box per chord
+      return Wrap(
+        spacing: 0,
+        runSpacing: AppSpace.xs,
+        children: [
+          for (final c in l.chords)
+            Container(
+              constraints: const BoxConstraints(minWidth: 72),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: AppSpace.xs),
+              decoration: BoxDecoration(border: Border(left: BorderSide(color: scheme.outlineVariant, width: 2))),
+              child: Text(chordName(c.chord, noteNames), style: chordStyle),
+            ),
+          Container(width: 2, height: 24, color: scheme.outlineVariant),
+        ],
+      );
+    }
+    // words with the chord that starts on them above
+    final pieces = <(String?, String)>[];
+    final chords = [...l.chords]..sort((a, b) => a.offset - b.offset);
+    var at = 0;
+    void words(String part, String? chord) {
+      final ws = RegExp(r'\S*\s*').allMatches(part).map((m) => m[0]!).where((w) => w.isNotEmpty).toList();
+      if (ws.isEmpty) {
+        if (chord != null) pieces.add((chord, ' '));
+        return;
+      }
+      for (var i = 0; i < ws.length; i++) {
+        pieces.add((i == 0 ? chord : null, ws[i]));
+      }
+    }
+
+    if (chords.isEmpty || chords.first.offset > 0) words(l.lyrics.substring(0, chords.isEmpty ? l.lyrics.length : chords.first.offset.clamp(0, l.lyrics.length)), null);
+    for (var i = 0; i < chords.length; i++) {
+      final from = chords[i].offset.clamp(0, l.lyrics.length);
+      final to = i + 1 < chords.length ? chords[i + 1].offset.clamp(from, l.lyrics.length) : l.lyrics.length;
+      at = to;
+      words(l.lyrics.substring(from, to), chordName(chords[i].chord, noteNames));
+    }
+    if (at < l.lyrics.length && chords.isNotEmpty) words(l.lyrics.substring(at), null);
+    return Wrap(
+      children: [
+        for (final (chord, word) in pieces)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(padding: const EdgeInsets.only(right: AppSpace.xs), child: Text(chord ?? ' ', style: chordStyle)),
+              Text(word, style: text.bodyLarge),
+            ],
+          ),
+      ],
+    );
+  }
+}
