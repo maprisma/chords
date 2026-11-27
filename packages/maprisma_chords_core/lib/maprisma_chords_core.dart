@@ -16,6 +16,7 @@ export 'src/engine.dart';
 export 'src/formats.dart';
 export 'src/i18n.dart';
 export 'src/library.dart';
+export 'src/line_splitter.dart';
 export 'src/paths.dart';
 export 'src/shapes.dart';
 export 'src/simplifier.dart';

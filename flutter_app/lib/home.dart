@@ -54,10 +54,14 @@ class ChordsHomeState extends State<ChordsHome> {
   /// The window hides (Esc on the library, the close button): the practice stops.
   void resetForClose() => unawaited(model.practice?.hold());
 
-  void open(Section s) => setState(() {
-    if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
-    section = s;
-  });
+  /// A page; Sheet and Practice only with a song open (`--page sheet` without one stays put).
+  void open(Section s) {
+    if ((s == Section.sheet || s == Section.practice) && !model.hasSong) return;
+    setState(() {
+      if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
+      section = s;
+    });
+  }
 
   /// The words of a start: `--page <name>`, a file or a YouTube link.
   void openWords(List<String> words) {
@@ -137,27 +141,64 @@ class ChordsHomeState extends State<ChordsHome> {
   }
 
   /// A link imports, a chord sheet opens in the editor, a path to a file imports it.
+  /// The longest text taken as a chord sheet (as a dropped .cho file).
+  static const maxSheetChars = 1024 * 1024;
+
+  /// A local path from a `file://` URI (also `file://localhost/…`); null when it is none.
+  static String? filePath(String text) {
+    final uri = Uri.tryParse(text.trim());
+    if (uri == null || uri.scheme != 'file') return null;
+    if (uri.host.isNotEmpty && uri.host != 'localhost') return null;
+    try {
+      return Uri(scheme: 'file', path: uri.path).toFilePath();
+    } on Object {
+      return null;
+    }
+  }
+
+  /// A link imports, a chord sheet opens in the editor, a path (or a file manager's list of
+  /// `file://` lines: the first one) imports that file.
   Future<void> takeText(String text) async {
+    if (text.length > maxSheetChars) {
+      model.notice(tr('That text is too long for a chord sheet.'));
+      return;
+    }
     final t = text.trim();
     if (extractYouTubeVideoId(t) != null) return model.importUrl(t);
-    final firstLine = t.split('\n').first.trim();
-    final uri = Uri.tryParse(firstLine);
-    if (!t.contains('\n') && uri != null && uri.scheme == 'file') {
-      return model.importFile(uri.toFilePath());
+    final lines = [for (final l in t.split('\n')) if (l.trim().isNotEmpty) l.trim()];
+    if (lines.isNotEmpty && lines.every((l) => l.startsWith('file:'))) {
+      final paths = [for (final l in lines) ?filePath(l)];
+      if (paths.isEmpty) {
+        model.notice(tr('That file can’t be opened from here.'));
+        return;
+      }
+      if (paths.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      return model.importFile(paths.first);
     }
-    if (!t.contains('\n') && t.startsWith('/') && File(t).existsSync()) return model.importFile(t);
-    if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http') && !t.contains('\n')) {
+    if (lines.length == 1 && t.startsWith('/') && File(t).existsSync()) return model.importFile(t);
+    final uri = lines.length == 1 ? Uri.tryParse(t) : null;
+    if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
       model.notice(tr('Only YouTube links can be imported.'));
       return;
     }
     await model.importText(t);
   }
 
-  void _dropped(DropDoneDetails d) {
+  /// A drop: files import (the first one), links dragged from a browser go the way of a paste.
+  @visibleForTesting
+  void dropped(DropDoneDetails d) {
     setState(() => dragging = false);
-    if (d.files.isNotEmpty) {
-      unawaited(model.importFile(d.files.first.path));
-      if (d.files.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+    // desktop_drop puts http(s) URIs of a text/uri-list drop into files too
+    final web = [for (final f in d.files) if (RegExp(r'^https?://').hasMatch(f.path)) f.path];
+    final local = [for (final f in d.files) if (!RegExp(r'^https?://').hasMatch(f.path)) f.path];
+    if (local.isEmpty && web.isNotEmpty) {
+      unawaited(takeText(web.first));
+      return;
+    }
+    if (local.isNotEmpty) {
+      // the note first, so a refusal (not audio, busy) is the message that stays
+      if (local.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      unawaited(model.importFile(local.first));
       return;
     }
     final raw = d.rawText?.trim();
@@ -197,7 +238,7 @@ class ChordsHomeState extends State<ChordsHome> {
           body: DropTarget(
             onDragEntered: (_) => setState(() => dragging = true),
             onDragExited: (_) => setState(() => dragging = false),
-            onDragDone: _dropped,
+            onDragDone: dropped,
             child: Stack(
               children: [
                 Row(
@@ -243,27 +284,43 @@ class ChordsHomeState extends State<ChordsHome> {
 }
 
 /// A small dialog asking for one line of text (tags); null: cancelled.
-Future<String?> askText(BuildContext context, {required String title, required String label, String initial = '', String? hint}) {
-  final controller = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: SizedBox(
-        width: 400,
-        child: TextField(
-          key: const ValueKey('text-field'),
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(labelText: label, helperText: hint),
-          onSubmitted: (v) => Navigator.pop(context, v),
-        ),
+Future<String?> askText(BuildContext context, {required String title, required String label, String initial = '', String? hint}) =>
+    showDialog<String>(context: context, builder: (_) => TextDialog(title: title, label: label, initial: initial, hint: hint));
+
+class TextDialog extends StatefulWidget {
+  const TextDialog({super.key, required this.title, required this.label, this.initial = '', this.hint});
+  final String title, label, initial;
+  final String? hint;
+  @override
+  State<TextDialog> createState() => _TextDialogState();
+}
+
+class _TextDialogState extends State<TextDialog> {
+  late final controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SizedBox(
+      width: 400,
+      child: TextField(
+        key: const ValueKey('text-field'),
+        controller: controller,
+        autofocus: true,
+        decoration: InputDecoration(labelText: widget.label, helperText: widget.hint),
+        onSubmitted: (v) => Navigator.pop(context, v),
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Cancel'))),
-        FilledButton(key: const ValueKey('text-ok'), onPressed: () => Navigator.pop(context, controller.text), child: Text(tr('Save'))),
-      ],
     ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Cancel'))),
+      FilledButton(key: const ValueKey('text-ok'), onPressed: () => Navigator.pop(context, controller.text), child: Text(tr('Save'))),
+    ],
   );
 }
 

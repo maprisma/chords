@@ -29,6 +29,16 @@ class TestEngine implements EngineBackend {
   bool playing = false, disposed = false, _cancelled = false;
   String? _captureDir;
 
+  /// How long speed/loop answers take (a slow engine).
+  Duration rpcDelay = Duration.zero;
+
+  /// How long capture_start takes to answer.
+  Duration captureStartDelay = Duration.zero;
+
+  /// No capture events at all (an engine that died while recording).
+  bool silentCapture = false;
+  bool capturing = false;
+
   /// Levels reported while listening (cycled).
   List<double> levels = const [.2, .5, .35, .7, .1];
 
@@ -41,6 +51,7 @@ class TestEngine implements EngineBackend {
       beats: [for (var i = 0; i < bars * 4; i++) i * .5],
       downbeats: [for (var i = 0; i < bars; i++) i * 2.0],
       chords: [for (var i = 0; i < bars; i++) TimedChord(start: i * 2.0, end: i * 2.0 + 2, chord: Chord.parse(names[i % 4]))],
+      tempoAlternatives: const [60, 240],
     );
   }
 
@@ -131,12 +142,14 @@ class TestEngine implements EngineBackend {
   @override
   Future<void> setSpeed(double f) async {
     calls.add('speed $f');
+    await Future<void>.delayed(rpcDelay);
     factor = f;
   }
 
   @override
   Future<void> setLoop(double? a, double? b) async {
     calls.add('loop $a $b');
+    await Future<void>.delayed(rpcDelay);
     loopA = a;
     loopB = b;
   }
@@ -150,10 +163,13 @@ class TestEngine implements EngineBackend {
   @override
   Future<void> captureStart({required String destDir, int maxSeconds = maxCaptureSeconds, bool stopOnSilence = true}) async {
     calls.add('capture_start $maxSeconds $stopOnSilence');
+    await Future<void>.delayed(captureStartDelay);
     captured = 0;
     _captureDir = destDir;
+    capturing = true;
     var i = 0;
     _capture?.cancel();
+    if (silentCapture) return;
     _capture = Timer.periodic(const Duration(milliseconds: 200), (_) {
       captured += .2;
       final level = levels[i++ % levels.length];
@@ -172,6 +188,7 @@ class TestEngine implements EngineBackend {
   Future<EngineLoadResult> captureStop() async {
     calls.add('capture_stop');
     _capture?.cancel();
+    capturing = false;
     final dir = _captureDir;
     if (dir == null) throw EngineError('not_capturing', 'no capture running');
     _captureDir = null;
@@ -184,6 +201,7 @@ class TestEngine implements EngineBackend {
   Future<void> captureCancel() async {
     calls.add('capture_cancel');
     _capture?.cancel();
+    capturing = false;
     _captureDir = null;
   }
 

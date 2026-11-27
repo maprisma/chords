@@ -200,6 +200,12 @@ final class SongSource {
 }
 
 /// Saved practice state in `practice.json`.
+/// A strumming pattern: D, U, X, - and spaces (≤ 32), with at least one D or U stroke.
+bool validStrum(Object? v) => v is String && RegExp(r'^[DUXdux\- ]{1,32}$').hasMatch(v) && RegExp('[DUdu]').hasMatch(v);
+
+/// Half time, as detected, double time.
+bool validTempoFactor(Object? v) => v is num && (v == 0.5 || v == 1 || v == 2);
+
 final class PracticeState {
   const PracticeState({
     this.speed = 1.0,
@@ -211,6 +217,7 @@ final class PracticeState {
     this.easy = false,
     this.reduce = false,
     this.strum,
+    this.tempoFactor = 1.0,
   });
 
   final double speed;
@@ -225,6 +232,10 @@ final class PracticeState {
   final int? capo;
   final bool easy;
   final bool reduce;
+
+  /// How the beat grid is read: 0.5 half time (every second beat), 2.0 double time, 1.0 as
+  /// detected. Any other value counts as 1.0.
+  final double tempoFactor;
 
   /// The strumming pattern for Practice (from Ask AI's beginner tips), e.g. `D DU UDU`.
   final String? strum;
@@ -241,6 +252,8 @@ final class PracticeState {
     bool? easy,
     bool? reduce,
     String? strum,
+    bool clearStrum = false,
+    double? tempoFactor,
   }) => PracticeState(
     speed: (speed ?? this.speed).clamp(0.5, 1.0),
     loopStart: clearLoop ? null : (loopStart ?? this.loopStart),
@@ -250,7 +263,8 @@ final class PracticeState {
     capo: clearCapo ? null : (capo ?? this.capo)?.clamp(0, 12),
     easy: easy ?? this.easy,
     reduce: reduce ?? this.reduce,
-    strum: strum ?? this.strum,
+    strum: clearStrum ? null : (validStrum(strum) ? strum!.toUpperCase() : this.strum),
+    tempoFactor: validTempoFactor(tempoFactor) ? tempoFactor! : this.tempoFactor,
   );
 
   Map<String, Object?> toJson() => {
@@ -261,6 +275,7 @@ final class PracticeState {
     if (transpose != 0 || capo != null || easy || reduce)
       'view': {'transpose': transpose, 'capo': ?capo, 'easy': easy, 'reduce': reduce},
     'strum': ?strum,
+    if (tempoFactor != 1.0) 'tempo_factor': tempoFactor,
   };
 
   factory PracticeState.fromJson(Map<String, Object?> json) {
@@ -302,7 +317,8 @@ final class PracticeState {
       capo: view['capo'] is int ? (view['capo'] as int).clamp(0, 12) : null,
       easy: view['easy'] == true,
       reduce: view['reduce'] == true,
-      strum: rawStrum is String && RegExp(r'^[DUXdux\- ]{1,32}$').hasMatch(rawStrum) ? rawStrum.toUpperCase() : null,
+      strum: validStrum(rawStrum) ? (rawStrum as String).toUpperCase() : null,
+      tempoFactor: validTempoFactor(json['tempo_factor']) ? (json['tempo_factor'] as num).toDouble() : 1.0,
     );
   }
 
@@ -317,10 +333,11 @@ final class PracticeState {
       capo == other.capo &&
       easy == other.easy &&
       reduce == other.reduce &&
-      strum == other.strum;
+      strum == other.strum &&
+      tempoFactor == other.tempoFactor;
 
   @override
-  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum);
+  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor);
 }
 
 /// Metadata stored in `entry.json` for one song in the library.
@@ -664,7 +681,8 @@ final class SongLibrary {
     SourceKind? source,
     bool? favouriteOnly,
   }) {
-    var entries = _allEntries(rootDir);
+    // a growable copy: an empty library answers a constant list, which can't be sorted
+    var entries = [..._allEntries(rootDir)];
 
     if (source != null) {
       entries = entries.where((e) => e.source.kind == source).toList();
@@ -744,7 +762,8 @@ final class SongLibrary {
     String? audioSourcePath,
     bool keepAudio = true,
   }) {
-    if (source.kind == SourceKind.youtube) {
+    // a YouTube video is in the library once, downloaded or recorded with Listen
+    if (source.kind == SourceKind.youtube || source.kind == SourceKind.capture) {
       final videoId =
           source.videoId ?? (source.url == null ? null : extractYouTubeVideoId(source.url!));
       if (videoId != null) {
@@ -1131,7 +1150,7 @@ final class SongLibrary {
       throw LibraryError('already_exists', 'Entry "$id" already exists in library');
     }
     final trashed = _readEntryFromDir(src, folderId: id);
-    if (trashed != null && trashed.source.kind == SourceKind.youtube) {
+    if (trashed != null && (trashed.source.kind == SourceKind.youtube || trashed.source.kind == SourceKind.capture)) {
       final videoId =
           trashed.source.videoId ??
           (trashed.source.url == null ? null : extractYouTubeVideoId(trashed.source.url!));

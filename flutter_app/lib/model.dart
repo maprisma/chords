@@ -134,13 +134,18 @@ class ChordsModel extends ChangeNotifier {
 
   void refresh() {
     try {
-      entries = library.list(search: query, sort: sort, tag: tag, source: source, favouriteOnly: favourites);
+      // a tag nobody has any more stops filtering first
       allTags = {for (final e in library.list()) ...e.tags};
+      if (tag != null && !allTags.contains(tag)) tag = null;
+      final importing = job?.entryId;
+      entries = [
+        for (final e in library.list(search: query, sort: sort, tag: tag, source: source, favouriteOnly: favourites))
+          if (e.id != importing) e,
+      ];
       diskUsage = library.totalSizeBytes();
     } on Object {
       entries = [];
     }
-    if (tag != null && !allTags.contains(tag)) tag = null;
     notifyListeners();
   }
 
@@ -210,6 +215,7 @@ class ChordsModel extends ChangeNotifier {
       case PositionEvent(:final t, :final playing):
         practice?.enginePosition(t, playing);
       case CaptureEvent(:final seconds, :final level, :final silent):
+        _quietTicks = 0;
         final j = job;
         if (j != null && j.listening && !j.cancelled) {
           j.seconds = seconds;
@@ -254,8 +260,9 @@ class ChordsModel extends ChangeNotifier {
 
   Future<void> cancelImport() async {
     final j = job;
-    if (j == null) return;
+    if (j == null || j.cancelled) return;
     j.cancelled = true;
+    _captureWatch?.cancel();
     if (j.stage == 'ai') {
       services.ai.cancel();
     } else {
@@ -370,6 +377,10 @@ class ChordsModel extends ChangeNotifier {
 
   /// The YouTube link opens in the browser (desktop portal) and Listen starts.
   Future<void> listenInstead(String url) async {
+    if (busy) {
+      notice(tr('An import is running; wait for it or cancel it.'));
+      return;
+    }
     final opened = await services.openUri(url);
     if (!opened) notice(tr('The browser could not be opened. Start the song yourself.'));
     await startListening(url: url);
@@ -377,6 +388,14 @@ class ChordsModel extends ChangeNotifier {
 
   /// Listen: the desktop's sound is recorded until Stop (or silence after the song).
   Future<void> startListening({String? url}) async {
+    // a video already in the library (downloaded or recorded) opens instead
+    final existing = url == null ? null : library.findByYouTubeUrl(url);
+    if (existing != null) {
+      await open(existing.id);
+      notice(tr('This video is already in your library.'));
+      onOpenPage?.call('sheet');
+      return;
+    }
     final j = ImportJob(url ?? tr('Desktop sound'), stage: 'capture')..url = url;
     if (!_startJob(j)) return;
     try {
@@ -387,6 +406,13 @@ class ChordsModel extends ChangeNotifier {
       j.entryId = entry.id;
       await practice?.pause();
       await engine.captureStart(destDir: library.entryDir(entry.id), maxSeconds: maxCaptureSeconds, stopOnSilence: true);
+      if (j.cancelled) {
+        // Cancel came while the recording was starting: make sure it stops
+        await engine.captureCancel().catchError((_) {});
+        return;
+      }
+      _quietTicks = 0;
+      _captureWatch = Timer.periodic(const Duration(seconds: 1), (_) => _watchCapture(j));
     } on Object catch (e) {
       if (j.cancelled) return;
       _discard(j.entryId);
@@ -397,11 +423,33 @@ class ChordsModel extends ChangeNotifier {
 
   bool _stopping = false;
 
+  /// The engine sends `capture` about five times a second; when they stop coming the engine is
+  /// gone (it has no event for that): Listen ends instead of hanging.
+  Timer? _captureWatch;
+  /// Seconds (watch ticks) since the last capture event.
+  int _quietTicks = 0;
+  static const captureSilenceSeconds = 5;
+
+  void _watchCapture(ImportJob j) {
+    if (job != j || !j.listening || j.cancelled) {
+      _captureWatch?.cancel();
+      return;
+    }
+    if (++_quietTicks < captureSilenceSeconds) return;
+    _captureWatch?.cancel();
+    j.cancelled = true;
+    unawaited(engine.captureCancel().catchError((_) {}));
+    _discard(j.entryId);
+    _endJob();
+    notice(tr('The audio engine stopped.'));
+  }
+
   /// Stop: the recording is saved and analysed like any import.
   Future<void> stopListening() async {
     final j = job;
     if (j == null || !j.listening || _stopping || j.entryId == null) return;
     _stopping = true;
+    _captureWatch?.cancel();
     j.stage = 'decode';
     j.fraction = null;
     notifyListeners();
@@ -410,7 +458,9 @@ class ChordsModel extends ChangeNotifier {
       final loaded = await engine.captureStop();
       if (j.cancelled) return;
       _loaded = id;
-      final entry = _adopt(library.get(id)!, loaded);
+      final now = library.get(id);
+      if (now == null) throw LibraryError('gone', tr('The recording’s library entry is gone.'));
+      final entry = _adopt(now, loaded);
       await _analyse(j, entry);
     } on Object catch (e) {
       if (j.cancelled) return;
@@ -473,6 +523,10 @@ class ChordsModel extends ChangeNotifier {
   /// Pasted text: a chord sheet becomes a library entry and opens in the editor. Chord names
   /// are read in Settings › Note names (German: B = B flat, H = B).
   Future<bool> importText(String text, {String title = ''}) async {
+    if (text.length > 1024 * 1024) {
+      notice(tr('That text is too long for a chord sheet.'));
+      return false;
+    }
     final song = parseSheet(text, naming: naming);
     if (song.distinctChords.isEmpty) {
       notice(tr('That text has no chords in it.'));
@@ -655,6 +709,19 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Half time (0.5), as detected (1) or double time (2): the beat grid of Practice and the
+  /// tempo shown. Slow songs are often detected at double tempo.
+  double get tempoFactor => practiceState.tempoFactor;
+
+  /// The song's tempo as shown (with the factor), null when unknown.
+  double? get shownTempo => base?.tempo == null ? null : base!.tempo! * tempoFactor;
+
+  void setTempoFactor(double f) {
+    _savePractice(practiceState.copyWith(tempoFactor: f));
+    practice?.retime(this);
+    notifyListeners();
+  }
+
   void setEditing(bool on) {
     editing = on;
     notifyListeners();
@@ -798,11 +865,24 @@ class ChordsModel extends ChangeNotifier {
   @override
   void dispose() {
     practice?.dispose();
+    _captureWatch?.cancel();
     _engineEvents?.cancel();
     unawaited(_engine?.dispose());
     _notices.close();
     super.dispose();
   }
+}
+
+/// [beats] read at another tempo: half time keeps every second beat, double time puts a beat
+/// between each two.
+List<double> scaleBeats(List<double> beats, double factor) {
+  if (factor == .5) return [for (var i = 0; i < beats.length; i += 2) beats[i]];
+  if (factor == 2) {
+    return [
+      for (var i = 0; i < beats.length; i++) ...[beats[i], if (i + 1 < beats.length) (beats[i] + beats[i + 1]) / 2],
+    ];
+  }
+  return beats;
 }
 
 /// The practice player: position, play/pause, speed, A–B loop, the chord timeline as played.
@@ -854,7 +934,15 @@ class PracticeController extends ChangeNotifier {
       duration = timeline.isEmpty ? 0 : timeline.last.end;
       beats = [for (var t = 0.0; t < duration - 1e-6; t += beat) t];
     }
+    beats = scaleBeats(beats, m.tempoFactor);
     if (position.value > duration) position.value = 0;
+    // a loop saved for a longer version of the song is dropped
+    final a = loopA, b = loopB;
+    if (a != null && (a >= duration || (b != null && (b <= a || b > duration + .01)))) {
+      loopA = null;
+      loopB = null;
+      m._savePracticeTiming(clearLoop: true);
+    }
     notifyListeners();
   }
 
@@ -906,8 +994,11 @@ class PracticeController extends ChangeNotifier {
 
   bool get _engineHolds => model._loaded == model.currentId;
 
+  /// Pause or hide while Play is still loading: it doesn't start afterwards.
+  bool _playCancelled = false;
+
   Future<void> play() async {
-    if (playing || duration <= 0) return;
+    if (playing || loading || duration <= 0) return;
     if (position.value >= duration - .05) position.value = loopA ?? 0;
     if (!hasAudio) {
       playing = true;
@@ -916,13 +1007,22 @@ class PracticeController extends ChangeNotifier {
       return;
     }
     loading = true;
+    _playCancelled = false;
     notifyListeners();
+    bool stop() => _disposed || _playCancelled;
     await _guard(() async {
       await model._ensureLoaded();
+      if (stop()) return;
       await model.engine.setSpeed(speed);
       await model.engine.setLoop(loopB == null ? null : loopA, loopB);
       await model.engine.seek(position.value);
+      if (stop()) return;
       await model.engine.play();
+      if (stop()) {
+        // too late to keep it from starting: stop it again
+        await model.engine.pause();
+        return;
+      }
       playing = true;
     });
     loading = false;
@@ -930,6 +1030,10 @@ class PracticeController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    if (loading) {
+      _playCancelled = true;
+      return;
+    }
     if (!playing) return;
     playing = false;
     if (!hasAudio) {
@@ -940,7 +1044,7 @@ class PracticeController extends ChangeNotifier {
     await _guard(() => model.engine.pause());
   }
 
-  Future<void> toggle() => playing ? pause() : play();
+  Future<void> toggle() => playing || loading ? pause() : play();
 
   Future<void> seek(double t) async {
     final to = t.clamp(0, duration).toDouble();
@@ -972,7 +1076,7 @@ class PracticeController extends ChangeNotifier {
     } else if (_engineHolds) {
       await _guard(() => model.engine.setSpeed(f));
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   /// A at the current chord's start, then B at the end of the chord being played; again: a new A.
@@ -1005,7 +1109,7 @@ class PracticeController extends ChangeNotifier {
     if (hasAudio && _engineHolds) {
       await _guard(() => model.engine.setLoop(loopB == null ? null : loopA, loopB));
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   void _startClock() {
@@ -1036,6 +1140,7 @@ class PracticeController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _playCancelled = true;
     _stopClock();
     if (playing && hasAudio) unawaited(model.engine.pause().catchError((_) {}));
     position.dispose();

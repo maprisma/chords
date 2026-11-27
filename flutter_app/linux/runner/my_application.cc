@@ -24,6 +24,12 @@ struct _MyApplication {
   FlMethodChannel* window_channel;
   gboolean busy;
   gboolean guard;
+  // "close" from Dart: the next delete-event is ours (the guard stays on for later closes).
+  gboolean closing;
+  // The window exists but its first frame hasn't come; a --toggle then flips whether it
+  // shows at the first frame instead of showing an unrendered window.
+  gboolean starting;
+  gboolean hide_on_first_frame;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -124,9 +130,10 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) self->guard = fl_value_get_bool(args);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "close") == 0) {
-    // Dart has dealt with the draft: close as the button does without the guard.
+    // Dart has dealt with it (size saved, page reset): close as the button does without the
+    // guard, once; the guard stays on, so a window that only hid (busy) asks Dart again next time.
     MyApplication* self = MY_APPLICATION(user_data);
-    self->guard = FALSE;
+    self->closing = TRUE;
     GtkWindow* window = main_window(g_application_get_default());
     if (window != nullptr) gtk_window_close(window);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
@@ -153,6 +160,14 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
 // (the import goes on); otherwise the app ends.
 static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  if (self->closing) {
+    self->closing = FALSE;
+    if (self->busy) {
+      gtk_widget_hide(widget);
+      return TRUE;
+    }
+    return FALSE;
+  }
   if (self->guard && self->window_channel != nullptr) {
     gtk_widget_show(widget);
     gtk_window_present(GTK_WINDOW(widget));
@@ -209,6 +224,12 @@ static void window_unmapped_cb(GtkWidget* widget, gpointer user_data) {
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
+  self->starting = FALSE;
+  if (self->hide_on_first_frame) {
+    // toggled off while starting: it stays hidden until the next toggle
+    self->hide_on_first_frame = FALSE;
+    return;
+  }
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
@@ -216,6 +237,11 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* existing = main_window(application);
+  if (existing != nullptr && self->starting) {
+    // still starting: it shows at its first frame
+    self->hide_on_first_frame = FALSE;
+    return;
+  }
   if (existing != nullptr) {
     gtk_widget_show(GTK_WIDGET(existing));
     gtk_window_present(existing);
@@ -223,6 +249,8 @@ static void my_application_activate(GApplication* application) {
   }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->starting = TRUE;
+  self->hide_on_first_frame = FALSE;
   // Maprisma Settings › App windows (window_style.dart): an RGBA window, so a see-through
   // background shows the desktop (Flutter paints the background itself).
   GdkVisual* rgba_visual = gdk_screen_get_rgba_visual(gtk_widget_get_screen(GTK_WIDGET(window)));
@@ -319,7 +347,14 @@ static gboolean my_application_local_command_line(GApplication* application,
 // click on the bar may take the focus first); a hidden or closed one is shown and brought up.
 static void toggle_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
   GApplication* application = G_APPLICATION(user_data);
+  MyApplication* self = MY_APPLICATION(user_data);
   GtkWindow* window = main_window(application);
+  if (window != nullptr && self->starting) {
+    // a click while the window is still starting closes it once it appears (and a second one
+    // brings it back)
+    self->hide_on_first_frame = !self->hide_on_first_frame;
+    return;
+  }
   if (window != nullptr && gtk_widget_get_visible(GTK_WIDGET(window))) {
     gtk_widget_hide(GTK_WIDGET(window));
     return;

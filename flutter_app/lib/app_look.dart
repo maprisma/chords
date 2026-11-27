@@ -28,7 +28,11 @@ class WindowHeader extends StatelessWidget {
     this.actions = const [],
     this.onBack,
     this.backKey,
+    this.wrapBelow = 640,
   });
+
+  /// Below this width (times the desktop's text size) the actions go under the title.
+  final double wrapBelow;
   final String title;
   final String? subtitle;
   final List<Widget> actions;
@@ -75,7 +79,7 @@ class WindowHeader extends StatelessWidget {
           // so the title keeps its width.
           child: LayoutBuilder(
             builder: (context, box) {
-              final narrow = actions.isNotEmpty && box.maxWidth < 640;
+              final narrow = actions.isNotEmpty && box.maxWidth < wrapBelow * MediaQuery.textScalerOf(context).scale(1);
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

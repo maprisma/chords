@@ -91,6 +91,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       home.currentState?.resetForClose();
       await AppWindow.close();
     });
+    // the close button asks Dart first (close-request above), so a pending size is saved
+    unawaited(AppWindow.guard(true));
     HardwareKeyboard.instance.addHandler(_f12);
     _windowPlace.start();
     model.addListener(_modelChanged);

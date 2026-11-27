@@ -173,19 +173,22 @@ class ChordDiagramPainter extends CustomPainter {
 
 /// A chord's name over its diagram.
 class ChordDiagram extends StatelessWidget {
-  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true, this.naming = NoteNaming.standard});
+  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true, this.naming = NoteNaming.standard, this.shapeOf = GuitarShapes.shapeFor});
   final Chord chord;
 
   /// The name as shown; default: the chord spelled in [naming].
   final String? label;
   final NoteNaming naming;
+
+  /// Where the voicing comes from (tests give a missing or bass-less one).
+  final GuitarShape? Function(Chord) shapeOf;
   final double width;
   final bool leftHanded, highlight, showName;
   final double pop;
 
   @override
   Widget build(BuildContext context) {
-    final shape = GuitarShapes.shapeFor(chord);
+    final shape = shapeOf(chord);
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final name = label ?? chord.spell(naming: naming);

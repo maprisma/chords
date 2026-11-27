@@ -417,9 +417,11 @@ final class AnalysisResult {
     List<double> beats = const [],
     List<double> downbeats = const [],
     List<TimedChord> chords = const [],
+    List<double> tempoAlternatives = const [],
   }) : beats = List<double>.unmodifiable(beats),
        downbeats = List<double>.unmodifiable(downbeats),
-       chords = List<TimedChord>.unmodifiable(chords);
+       chords = List<TimedChord>.unmodifiable(chords),
+       tempoAlternatives = List<double>.unmodifiable(tempoAlternatives);
 
   final DetectedKey? key;
   final double tempoBpm;
@@ -427,12 +429,17 @@ final class AnalysisResult {
   final List<double> downbeats;
   final List<TimedChord> chords;
 
+  /// Other readings of the tempo the engine offers (`[half, double]`, each only within
+  /// 40–240 BPM): slow songs are often detected at double tempo.
+  final List<double> tempoAlternatives;
+
   Map<String, Object?> toJson() => {
     if (key != null) 'key': key!.toJson(),
     'tempo_bpm': tempoBpm,
     'beats': beats,
     'downbeats': downbeats,
     'chords': [for (final c in chords) c.toJson()],
+    if (tempoAlternatives.isNotEmpty) 'tempo_alternatives': tempoAlternatives,
   };
 
   factory AnalysisResult.fromJson(Map<String, Object?> json) {
@@ -478,6 +485,12 @@ final class AnalysisResult {
       beats: readDoubles(json['beats'], 'beats'),
       downbeats: readDoubles(json['downbeats'], 'downbeats'),
       chords: chords,
+      // an optional extra: anything not a tempo within 40–240 BPM is left out
+      tempoAlternatives: [
+        if (json['tempo_alternatives'] case final List alts)
+          for (final v in alts.take(8))
+            if (v is num && v.isFinite && v >= 40 && v <= 240) v.toDouble(),
+      ],
     );
   }
 
@@ -486,6 +499,10 @@ final class AnalysisResult {
     if (identical(this, other)) return true;
     if (other is! AnalysisResult) return false;
     if (key != other.key || tempoBpm != other.tempoBpm) return false;
+    if (tempoAlternatives.length != other.tempoAlternatives.length) return false;
+    for (var i = 0; i < tempoAlternatives.length; i++) {
+      if (tempoAlternatives[i] != other.tempoAlternatives[i]) return false;
+    }
     if (beats.length != other.beats.length ||
         downbeats.length != other.downbeats.length ||
         chords.length != other.chords.length) {
@@ -510,6 +527,7 @@ final class AnalysisResult {
     Object.hashAll(beats),
     Object.hashAll(downbeats),
     Object.hashAll(chords),
+    Object.hashAll(tempoAlternatives),
   );
 }
 

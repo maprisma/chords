@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:maprisma_ui/window.dart' show EscFallback;
 
 import 'app_look.dart';
 import 'chord_diagram.dart';
@@ -29,6 +30,9 @@ class _SheetPageState extends State<SheetPage> {
   Timer? _debounce;
   bool _dirty = false, _wasEditing = false;
 
+  /// The Ask AI menu: registered so Esc closes it first (it is no route).
+  final aiMenu = MenuController();
+
   NoteNaming get noteNames => namingOf(widget.settings['note_names'] as String?);
   bool get leftHanded => widget.settings['left_handed'] == true;
 
@@ -36,13 +40,21 @@ class _SheetPageState extends State<SheetPage> {
   void initState() {
     super.initState();
     model.addListener(_changed);
+    EscFallback.menus.add(aiMenu);
     if (model.editing) _startEditing();
   }
 
   @override
   void dispose() {
     model.removeListener(_changed);
-    _saveIfDirty();
+    EscFallback.menus.remove(aiMenu);
+    // leaving by the sidebar with the editor open: the draft is saved, after this frame (the
+    // tree is locked now and saving updates the pages)
+    if (_dirty) {
+      _dirty = false;
+      final text = editor.text, m = model;
+      WidgetsBinding.instance.addPostFrameCallback((_) => m.saveText(text));
+    }
     _debounce?.cancel();
     editor.dispose();
     super.dispose();
@@ -90,7 +102,7 @@ class _SheetPageState extends State<SheetPage> {
       if (b.artist.isNotEmpty) b.artist,
       if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
       if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
-      if (b.tempo != null) trf('{0} BPM', [b.tempo!.round()]),
+      if (model.shownTempo != null) trf('{0} BPM', [model.shownTempo!.round()]),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -100,6 +112,8 @@ class _SheetPageState extends State<SheetPage> {
           subtitle: facts.isEmpty ? null : facts.join(' · '),
           tr: tr,
           backKey: const ValueKey('sheet-back'),
+          // four actions and Back: under the title before they get tight
+          wrapBelow: 900,
           onBack: widget.onBack,
           actions: [
             OutlinedButton.icon(
@@ -121,6 +135,7 @@ class _SheetPageState extends State<SheetPage> {
   }
 
   Widget _aiMenu(BuildContext context, Song b) => MenuAnchor(
+    controller: aiMenu,
     builder: (context, controller, _) => OutlinedButton.icon(
       key: const ValueKey('sheet-ai'),
       onPressed: model.askingAi ? null : () => controller.isOpen ? controller.close() : controller.open(),
@@ -163,7 +178,8 @@ class _SheetPageState extends State<SheetPage> {
               avatar: const Icon(Icons.auto_fix_high, size: 16),
               label: Text(tr('Easy')),
               selected: o.easy,
-              onSelected: (v) => model.setOptions(o.copyWith(easy: v, capo: v ? null : sheet.capo)),
+              // Easy off: back to the capo there was before (kept while Easy was on)
+              onSelected: (v) => model.setOptions(o.copyWith(easy: v)),
             ),
           ),
           stepper('capo', tr('Capo'), sheet.capo, sheet.capo > 0 ? () => model.setOptions(o.copyWith(easy: false, capo: sheet.capo - 1)) : null, sheet.capo < 9 ? () => model.setOptions(o.copyWith(easy: false, capo: sheet.capo + 1)) : null,
@@ -180,6 +196,7 @@ class _SheetPageState extends State<SheetPage> {
               onSelected: (v) => model.setOptions(o.copyWith(reduce: v)),
             ),
           ),
+          if (model.base?.tempo != null) TempoChoice(model: model),
           if (sheet.capo > 0 && sheet.soundingKey != null)
             Text(trf('Capo {0}: you play these shapes, it sounds in {1}.', [sheet.capo, keyName(sheet.soundingKey, noteNames)]), style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ],
@@ -190,9 +207,11 @@ class _SheetPageState extends State<SheetPage> {
   Widget _diagramRow(BuildContext context, Song played) {
     final chords = played.distinctChords;
     if (chords.isEmpty) return const SizedBox.shrink();
+    // the names and the "without the bass" line grow with the desktop's text size
+    final lines = MediaQuery.textScalerOf(context).scale(14) * 1.5;
     return SizedBox(
       key: const ValueKey('diagram-row'),
-      height: 112,
+      height: 72 * 1.15 + lines * 2 + AppSpace.xs,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: chords.length,
@@ -383,6 +402,37 @@ class SheetText extends StatelessWidget {
             ],
           ),
       ],
+    );
+  }
+}
+
+/// Half time / as detected / double time for the beat grid (Practice's beat dots, countdown and
+/// strum arrows) and the tempo shown; kept per song.
+class TempoChoice extends StatelessWidget {
+  const TempoChoice({super.key, required this.model});
+  final ChordsModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final alts = model.analysis?.tempoAlternatives ?? const <double>[];
+    final base = model.base?.tempo;
+    String tip(double f, String what) {
+      final bpm = base == null ? null : (base * f).round();
+      final heard = base != null && alts.any((a) => (a - base * f).abs() < 1.5);
+      return bpm == null ? what : (heard ? trf('{0}: {1} BPM (the engine heard this too)', [what, bpm]) : trf('{0}: {1} BPM', [what, bpm]));
+    }
+
+    return SegmentedButton<double>(
+      key: const ValueKey('tempo-factor'),
+      showSelectedIcon: false,
+      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+      segments: [
+        ButtonSegment(value: .5, label: Tooltip(message: tip(.5, tr('Half time')), child: const Text('½×'))),
+        ButtonSegment(value: 1.0, label: Tooltip(message: tip(1, tr('As detected')), child: const Text('1×'))),
+        ButtonSegment(value: 2.0, label: Tooltip(message: tip(2, tr('Double time')), child: const Text('2×'))),
+      ],
+      selected: {model.tempoFactor},
+      onSelectionChanged: (v) => model.setTempoFactor(v.first),
     );
   }
 }

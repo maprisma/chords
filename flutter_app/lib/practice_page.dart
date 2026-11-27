@@ -18,6 +18,7 @@ import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'sheet_page.dart' show TempoChoice;
 import 'theme.dart';
 
 class PracticePage extends StatefulWidget {
@@ -152,93 +153,116 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     final beat = p.beatAt(t);
     final beatInBar = beat < 0 ? -1 : beat % PracticeController.beatsPerBar;
     final beatFrac = beat < 0 ? 0.0 : ((t - p.beats[beat]) / beatLen).clamp(0.0, .999);
-    return LayoutBuilder(builder: (context, box) {
-      final big = (min(box.maxWidth * .32, box.maxHeight - 250)).clamp(130.0, 260.0);
-      return Padding(
-        padding: const EdgeInsets.all(AppSpace.lg),
-        child: Column(
-          children: [
-            SizedBox(
-              key: const ValueKey('chord-lane'),
-              height: 96,
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: ChordLanePainter(
-                  timeline: p.timeline,
-                  beats: p.beats,
-                  t: t,
-                  loopA: p.loopA,
-                  loopB: p.loopB,
-                  names: [for (final x in p.timeline) x.chord == null ? '' : chordName(x.chord!, noteNames)],
-                  scheme: scheme,
-                  radius: cornerSizes(context).control,
-                  style: text.titleMedium!.copyWith(fontWeight: FontWeight.w700),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final big = (min(box.maxWidth * .32, box.maxHeight - 250)).clamp(130.0, 260.0);
+        return Padding(
+          padding: const EdgeInsets.all(AppSpace.lg),
+          child: Column(
+            children: [
+              SizedBox(
+                key: const ValueKey('chord-lane'),
+                height: 96,
+                child: CustomPaint(
+                  size: Size.infinite,
+                  painter: ChordLanePainter(
+                    timeline: p.timeline,
+                    beats: p.beats,
+                    t: t,
+                    loopA: p.loopA,
+                    loopB: p.loopB,
+                    names: [for (final x in p.timeline) x.chord == null ? '' : chordName(x.chord!, noteNames)],
+                    scheme: scheme,
+                    radius: cornerSizes(context).control,
+                    style: text.titleMedium!.copyWith(fontWeight: FontWeight.w700),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: AppSpace.lg),
-            Expanded(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  // the current chord, big, with a soft flash behind it on a change
-                  AnimatedBuilder(
-                    animation: Listenable.merge([pop, flash]),
-                    builder: (context, _) {
-                      final glow = _reduced ? 0.0 : (1 - Curves.easeOut.transform(flash.value)) * (flash.isAnimating ? 1 : 0);
-                      return Container(
-                        key: const ValueKey('current-chord'),
-                        padding: const EdgeInsets.all(AppSpace.lg),
-                        decoration: BoxDecoration(
-                          color: Color.lerp(scheme.surfaceContainerLow, scheme.primary.withValues(alpha: .25), glow),
-                          borderRadius: BorderRadius.circular(corners(context)),
-                          border: Border.all(color: Color.lerp(scheme.outlineVariant, scheme.primary, max(glow, cur == null ? 0 : .35))!, width: 1.5),
-                          boxShadow: glow > 0 ? [BoxShadow(color: scheme.primary.withValues(alpha: .35 * glow), blurRadius: 32 * glow, spreadRadius: 4 * glow)] : null,
-                        ),
-                        child: cur?.chord == null
-                            ? SizedBox(width: big, height: big * 1.35, child: Center(child: Text(i < 0 ? tr('Get ready…') : tr('No chord'), style: text.titleMedium)))
-                            : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: AppSpace.xl),
-                  // the next chord in its countdown ring
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
+              const SizedBox(height: AppSpace.lg),
+              Expanded(
+                // a small window or a large text size: the stage shrinks instead of overflowing
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(tr('Next'), style: text.labelLarge?.copyWith(color: scheme.onSurfaceVariant)),
-                      const SizedBox(height: AppSpace.sm),
-                      SizedBox(
-                        key: const ValueKey('next-chord'),
-                        width: big * .62,
-                        height: big * .62,
-                        child: CustomPaint(
-                          painter: CountdownRingPainter(progress: next == null ? 0 : progress, color: scheme.primary, track: scheme.outlineVariant, urgent: beatsLeft <= 1 && next != null ? markColors(context).fresh : null),
-                          child: Center(
-                            child: next?.chord == null
-                                ? Text('—', style: text.headlineSmall)
-                                : ChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded),
-                          ),
-                        ),
+                      // the current chord, big, with a soft flash behind it on a change
+                      AnimatedBuilder(
+                        animation: Listenable.merge([pop, flash]),
+                        builder: (context, _) {
+                          final glow = _reduced ? 0.0 : (1 - Curves.easeOut.transform(flash.value)) * (flash.isAnimating ? 1 : 0);
+                          return Container(
+                            key: const ValueKey('current-chord'),
+                            padding: const EdgeInsets.all(AppSpace.lg),
+                            decoration: BoxDecoration(
+                              color: Color.lerp(scheme.surfaceContainerLow, scheme.primary.withValues(alpha: .25), glow),
+                              borderRadius: BorderRadius.circular(corners(context)),
+                              border: Border.all(color: Color.lerp(scheme.outlineVariant, scheme.primary, max(glow, cur == null ? 0 : .35))!, width: 1.5),
+                              boxShadow: glow > 0
+                                  ? [
+                                      BoxShadow(
+                                        color: scheme.primary.withValues(alpha: .35 * glow),
+                                        blurRadius: 32 * glow,
+                                        spreadRadius: 4 * glow,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: cur?.chord == null
+                                ? SizedBox(
+                                    width: big,
+                                    height: big * 1.35,
+                                    child: Center(child: Text(i < 0 ? tr('Get ready…') : tr('No chord'), style: text.titleMedium)),
+                                  )
+                                : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value),
+                          );
+                        },
                       ),
-                      const SizedBox(height: AppSpace.sm),
-                      Text(
-                        key: const ValueKey('beats-left'),
-                        next == null ? tr('Last chord') : (beatsLeft == 1 ? tr('in 1 beat') : trf('in {0} beats', [beatsLeft])),
-                        style: text.bodyMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                      const SizedBox(width: AppSpace.xl),
+                      // the next chord in its countdown ring
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(tr('Next'), style: text.labelLarge?.copyWith(color: scheme.onSurfaceVariant)),
+                          const SizedBox(height: AppSpace.sm),
+                          SizedBox(
+                            key: const ValueKey('next-chord'),
+                            width: big * .62,
+                            height: big * .62,
+                            child: CustomPaint(
+                              painter: CountdownRingPainter(
+                                progress: next == null ? 0 : progress,
+                                color: scheme.primary,
+                                track: scheme.outlineVariant,
+                                urgent: beatsLeft <= 1 && next != null ? markColors(context).fresh : null,
+                              ),
+                              child: Center(
+                                child: next?.chord == null
+                                    ? Text('—', style: text.headlineSmall)
+                                    : FittedBox(fit: BoxFit.scaleDown, child: ChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded)),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpace.sm),
+                          Text(
+                            key: const ValueKey('beats-left'),
+                            next == null ? tr('Last chord') : (beatsLeft == 1 ? tr('in 1 beat') : trf('in {0} beats', [beatsLeft])),
+                            style: text.bodyMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
-            const SizedBox(height: AppSpace.md),
-            _beatsAndStrum(context, p, beatInBar, beatFrac),
-          ],
-        ),
-      );
-    });
+              const SizedBox(height: AppSpace.md),
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _beatsAndStrum(context, p, beatInBar, beatFrac))),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   Widget _beatsAndStrum(BuildContext context, PracticeController p, int beatInBar, double beatFrac) {
@@ -310,12 +334,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                   children: [
                     Text(durationLabel(t), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
                     Expanded(
-                      child: Slider(
-                        key: const ValueKey('practice-seek'),
-                        value: t.clamp(0, max(p.duration, .001)),
-                        max: max(p.duration, .001),
-                        onChanged: (v) => unawaited(p.seek(v)),
-                      ),
+                      child: Slider(key: const ValueKey('practice-seek'), value: t.clamp(0, max(p.duration, .001)), max: max(p.duration, .001), onChanged: (v) => unawaited(p.seek(v))),
                     ),
                     Text(durationLabel(p.duration), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
                   ],
@@ -337,22 +356,19 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                   ),
                   IconButton(key: const ValueKey('practice-next'), tooltip: tr('Chord on (→)'), onPressed: () => unawaited(p.step(1)), icon: const Icon(Icons.skip_next)),
                   const SizedBox(width: AppSpace.md),
+                  if (widget.model.base?.tempo != null) TempoChoice(model: widget.model),
                   SegmentedButton<double>(
                     key: const ValueKey('practice-speed'),
                     showSelectedIcon: false,
-                    segments: [for (final f in const [.5, .75, 1.0]) ButtonSegment(value: f, label: Text('${(f * 100).round()} %'))],
+                    segments: [
+                      for (final f in const [.5, .75, 1.0]) ButtonSegment(value: f, label: Text('${(f * 100).round()} %')),
+                    ],
                     selected: {_nearestSpeed(p.speed)},
                     onSelectionChanged: (s) => unawaited(p.setSpeed(s.first)),
                   ),
                   const SizedBox(width: AppSpace.md),
-                  OutlinedButton.icon(
-                    key: const ValueKey('practice-loop'),
-                    onPressed: () => unawaited(p.markLoop()),
-                    icon: const Icon(Icons.repeat, size: 18),
-                    label: Text(loopLabel),
-                  ),
-                  if (p.loopA != null)
-                    IconButton(key: const ValueKey('practice-loop-clear'), tooltip: tr('Clear the loop'), onPressed: () => unawaited(p.clearLoop()), icon: const Icon(Icons.close)),
+                  OutlinedButton.icon(key: const ValueKey('practice-loop'), onPressed: () => unawaited(p.markLoop()), icon: const Icon(Icons.repeat, size: 18), label: Text(loopLabel)),
+                  if (p.loopA != null) IconButton(key: const ValueKey('practice-loop-clear'), tooltip: tr('Clear the loop'), onPressed: () => unawaited(p.clearLoop()), icon: const Icon(Icons.close)),
                 ],
               ),
             ],
@@ -367,7 +383,18 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
 
 /// The lane: chord blocks moving right → left past a play line at a third of the width.
 class ChordLanePainter extends CustomPainter {
-  ChordLanePainter({required this.timeline, required this.beats, required this.t, required this.names, required this.scheme, required this.radius, required this.style, this.loopA, this.loopB, this.pixelsPerSecond = 110});
+  ChordLanePainter({
+    required this.timeline,
+    required this.beats,
+    required this.t,
+    required this.names,
+    required this.scheme,
+    required this.radius,
+    required this.style,
+    this.loopA,
+    this.loopB,
+    this.pixelsPerSecond = 110,
+  });
   final List<TimedChord> timeline;
   final List<double> beats;
   final double t;
@@ -391,9 +418,13 @@ class ChordLanePainter extends CustomPainter {
       final a = xOf(loopA!, size), b = loopB == null ? a + 3 : xOf(loopB!, size);
       canvas.drawRect(Rect.fromLTRB(a, 0, b, lane.bottom), Paint()..color = scheme.tertiary.withValues(alpha: .16));
       for (final x in [a, if (loopB != null) b]) {
-        canvas.drawLine(Offset(x, 0), Offset(x, lane.bottom), Paint()
-          ..color = scheme.tertiary
-          ..strokeWidth = 2);
+        canvas.drawLine(
+          Offset(x, 0),
+          Offset(x, lane.bottom),
+          Paint()
+            ..color = scheme.tertiary
+            ..strokeWidth = 2,
+        );
       }
     }
     for (var i = 0; i < timeline.length; i++) {
@@ -411,13 +442,19 @@ class ChordLanePainter extends CustomPainter {
           : (past ? scheme.surfaceContainerHigh.withValues(alpha: .6) : scheme.surfaceContainerHighest);
       canvas.drawRRect(RRect.fromRectAndRadius(block, Radius.circular(min(radius, 10))), Paint()..color = fill);
       if (!now && c.chord != null) {
-        canvas.drawRRect(RRect.fromRectAndRadius(block, Radius.circular(min(radius, 10))), Paint()
-          ..color = scheme.outlineVariant
-          ..style = PaintingStyle.stroke);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(block, Radius.circular(min(radius, 10))),
+          Paint()
+            ..color = scheme.outlineVariant
+            ..style = PaintingStyle.stroke,
+        );
       }
       if (names[i].isNotEmpty && block.width > 18) {
         final tp = TextPainter(
-          text: TextSpan(text: names[i], style: style.copyWith(color: now ? scheme.onPrimary : (past ? scheme.onSurfaceVariant : scheme.onSurface))),
+          text: TextSpan(
+            text: names[i],
+            style: style.copyWith(color: now ? scheme.onPrimary : (past ? scheme.onSurfaceVariant : scheme.onSurface)),
+          ),
           textDirection: TextDirection.ltr,
           maxLines: 1,
           ellipsis: '…',
@@ -436,10 +473,14 @@ class ChordLanePainter extends CustomPainter {
     canvas.restore();
     // the play line
     final px = playX(size);
-    canvas.drawLine(Offset(px, 0), Offset(px, lane.bottom), Paint()
-      ..color = scheme.onSurface
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round);
+    canvas.drawLine(
+      Offset(px, 0),
+      Offset(px, lane.bottom),
+      Paint()
+        ..color = scheme.onSurface
+        ..strokeWidth = 2.5
+        ..strokeCap = StrokeCap.round,
+    );
     final head = Path()
       ..moveTo(px - 7, 0)
       ..lineTo(px + 7, 0)
@@ -463,16 +504,26 @@ class CountdownRingPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final r = min(size.width, size.height) / 2 - 4;
     final center = size.center(Offset.zero);
-    canvas.drawCircle(center, r, Paint()
-      ..color = track
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5);
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..color = track
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5,
+    );
     if (progress <= 0) return;
-    canvas.drawArc(Rect.fromCircle(center: center, radius: r), -pi / 2, 2 * pi * progress, false, Paint()
-      ..color = urgent ?? color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5
-      ..strokeCap = StrokeCap.round);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: r),
+      -pi / 2,
+      2 * pi * progress,
+      false,
+      Paint()
+        ..color = urgent ?? color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5
+        ..strokeCap = StrokeCap.round,
+    );
   }
 
   @override

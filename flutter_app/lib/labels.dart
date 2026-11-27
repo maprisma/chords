@@ -65,3 +65,7 @@ String errorText(Object e) => switch (e) {
   LibraryError(:final message) => message,
   _ => '$e',
 };
+
+/// The shared mic button's own texts (maprisma_ui MicButton asks tr() for them): listed here so
+/// tools/i18n-keys and the translations test see them.
+List<String> micButtonTexts() => [tr('Dictate'), tr('Stop and insert'), tr('Listening…'), trf('Dictation is not available: {0}', [''])];

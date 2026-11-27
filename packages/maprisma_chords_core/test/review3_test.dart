@@ -1,0 +1,194 @@
+// Regression tests for agy's core review 3 (capture dedup, strict capture events, strum
+// patterns, FakeEngine capture state) and the bounded stdout line splitter.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_chords_core/maprisma_chords_core.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+void main() {
+  group('BoundedLineSplitter', () {
+    test('never holds more than maxLineChars of an unfinished line', () {
+      final lines = <String>[];
+      final sp = BoundedLineSplitter(maxLineChars: 256, onLine: lines.add);
+      sp.add('a' * 200);
+      expect((sp.bufferedLength, sp.isDiscarding), (200, false));
+      sp.add('b' * 56);
+      expect((sp.bufferedLength, sp.isDiscarding), (256, false));
+      sp.add('c');
+      expect((sp.bufferedLength, sp.isDiscarding), (0, true));
+      for (var i = 0; i < 1000; i++) {
+        sp.add('d' * 1024);
+        expect(sp.bufferedLength, lessThanOrEqualTo(256));
+      }
+      sp.add('\nok line\n');
+      expect((sp.bufferedLength, sp.isDiscarding), (0, false));
+      expect(lines, ['ok line']);
+    });
+
+    test('line ends \\n, \\r, \\r\\n (split across chunks); exactly maxLineChars passes, one more is dropped', () {
+      final lines = <String>[];
+      final sp = BoundedLineSplitter(maxLineChars: 8, onLine: lines.add);
+      sp.add('12345678\r');
+      sp.add('\nabc\rdef\n');
+      sp.add('123456789\n');
+      sp.add('tail');
+      sp.close();
+      expect(lines, ['12345678', 'abc', 'def', 'tail']);
+      final dropped = <String>[];
+      BoundedLineSplitter(maxLineChars: 4, onLine: dropped.add)
+        ..add('toolong')
+        ..close();
+      expect(dropped, isEmpty, reason: 'a too-long last line is not given out on close');
+    });
+
+    test('EngineClient reads stdout through it: a huge unfinished line is not buffered', () async {
+      final tmp = Directory.systemTemp.createTempSync('chords-split-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final marker = p.join(tmp.path, 'written');
+      final script = File(p.join(tmp.path, 'engine.dart'))
+        ..writeAsStringSync('''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  int? loadId;
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final req = jsonDecode(line) as Map<String, dynamic>;
+    if (req['cmd'] == 'load') {
+      loadId = req['id'] as int;
+      stdout.write('x' * 65536);
+      await stdout.flush();
+      File(${jsonEncode(marker)}).writeAsStringSync('1');
+    } else if (req['cmd'] == 'hello') {
+      stdout.writeln();
+      stdout.writeln(jsonEncode({'event': 'position', 't': 1.0, 'playing': true, 'pad': 'p' * 400}));
+      stdout.writeln(jsonEncode({'id': loadId, 'ok': true, 'title': 'After', 'duration': 1.0, 'sample_rate': 22050, 'audio_path': '/a.wav'}));
+      stdout.writeln(jsonEncode({'id': req['id'], 'ok': true, 'version': 'v', 'formats': [], 'youtube': false}));
+    }
+  }
+}
+''');
+      final client = EngineClient(executable: Platform.resolvedExecutable, arguments: [script.path], maxLineChars: 256);
+      addTearDown(client.dispose);
+      final positions = <PositionEvent>[];
+      final sub = client.positionEvents.listen(positions.add);
+      final load = client.loadFile('/a.wav', destDir: tmp.path);
+      for (var i = 0; i < 400 && !File(marker).existsSync(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(File(marker).existsSync(), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(client.bufferedStdoutChars, lessThanOrEqualTo(256), reason: 'the 64 KiB unfinished line must not be held');
+      await client.hello();
+      expect((await load).title, 'After');
+      expect(positions, isEmpty, reason: 'an over-long event line is dropped');
+      await sub.cancel();
+    });
+  });
+
+  test('malformed capture / capture_stopped events are dropped, not guessed', () async {
+    final tmp = Directory.systemTemp.createTempSync('chords-badcap-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final script = File(p.join(tmp.path, 'engine.dart'))
+      ..writeAsStringSync(r'''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final req = jsonDecode(line) as Map<String, dynamic>;
+    for (final e in [
+      {'event': 'capture', 'seconds': 1.0, 'level_rms': 'bad', 'silent': 'yes'},
+      {'event': 'capture', 'seconds': -5.0, 'level_rms': 0.5, 'silent': false},
+      {'event': 'capture', 'seconds': 1.0, 'level_rms': 0.5},
+      {'event': 'capture_stopped', 'reason': 123, 'seconds': 'bad'},
+      {'event': 'capture_stopped', 'reason': 'because', 'seconds': 2.0},
+      {'event': 'capture', 'seconds': 2.0, 'level_rms': 0.5, 'silent': false},
+      {'event': 'capture_stopped', 'reason': 'source_ended', 'seconds': 2.0},
+    ]) {
+      stdout.writeln(jsonEncode(e));
+    }
+    stdout.writeln(jsonEncode({'id': req['id'], 'ok': true}));
+  }
+}
+''');
+    final client = EngineClient(executable: Platform.resolvedExecutable, arguments: [script.path]);
+    addTearDown(client.dispose);
+    final events = <EngineEvent>[];
+    final sub = client.events.listen(events.add);
+    await client.captureStart(destDir: tmp.path);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(events, [const CaptureEvent(seconds: 2.0, level: .5, silent: false), const CaptureStoppedEvent(reason: 'source_ended', seconds: 2.0)]);
+    await sub.cancel();
+  });
+
+  test('a video is in the library once, downloaded or recorded (both orders, and undoDelete)', () {
+    final tmp = Directory.systemTemp.createTempSync('chords-dedup-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final lib = SongLibrary(p.join(tmp.path, 'library'));
+    final yt = lib.add(title: 'YT', source: SongSource(kind: SourceKind.youtube, url: 'https://youtu.be/dQw4w9WgXcQ'));
+    final cap = lib.add(title: 'Rec', source: SongSource(kind: SourceKind.capture, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+    expect(cap.id, yt.id);
+    lib.delete(yt.id);
+    final c2 = lib.add(title: 'Rec', source: SongSource(kind: SourceKind.capture, url: 'https://youtu.be/dQw4w9WgXcQ'));
+    lib.delete(c2.id);
+    lib.add(title: 'YT', source: SongSource(kind: SourceKind.youtube, url: 'https://youtu.be/dQw4w9WgXcQ'));
+    expect(() => lib.undoDelete(c2.id), throwsA(isA<LibraryError>().having((e) => e.code, 'code', 'duplicate_youtube')));
+    // recordings without a link are never merged
+    final a = lib.add(title: 'A', source: SongSource(kind: SourceKind.capture));
+    final b = lib.add(title: 'B', source: SongSource(kind: SourceKind.capture));
+    expect(a.id, isNot(b.id));
+  });
+
+  test('a strum pattern needs a D or U stroke; copyWith keeps a valid one, clearStrum drops it', () {
+    for (final bad in ['   ', '----', 'X X', 'rm -rf']) {
+      expect(PracticeState.fromJson({'strum': bad}).strum, isNull, reason: bad);
+    }
+    expect(PracticeState.fromJson({'strum': 'd du udu'}).strum, 'D DU UDU');
+    const s = PracticeState(strum: 'D DU');
+    expect(s.copyWith(strum: '  ').strum, 'D DU');
+    expect(s.copyWith(strum: 'du').strum, 'DU');
+    expect(s.copyWith(clearStrum: true).strum, isNull);
+  });
+
+  test('FakeEngine: recording pauses playback; dispose ends the recording', () async {
+    final fake = FakeEngine();
+    await fake.play();
+    await fake.captureStart(destDir: '/tmp');
+    expect((fake.playing, fake.capturing), (false, true));
+    await fake.dispose();
+    expect(fake.capturing, isFalse);
+  });
+
+  test('analyse: tempo_alternatives are read (40–240 BPM only) and round-trip', () {
+    final a = AnalysisResult.fromJson({
+      'tempo_bpm': 140.0,
+      'tempo_alternatives': [70.0, 280.0, 'x', 35, 120],
+    });
+    expect(a.tempoAlternatives, [70.0, 120.0]);
+    final again = AnalysisResult.fromJson(jsonDecode(jsonEncode(a.toJson())) as Map<String, Object?>);
+    expect(again, a);
+    expect(AnalysisResult.fromJson({'tempo_bpm': 90.0}).tempoAlternatives, isEmpty);
+    expect(AnalysisResult.fromJson({'tempo_bpm': 90.0, 'tempo_alternatives': 'bad'}).tempoAlternatives, isEmpty);
+  });
+
+  test('practice: tempo factor ½ / 1 / 2 is kept; anything else counts as 1', () {
+    const s = PracticeState(tempoFactor: .5);
+    expect(PracticeState.fromJson(jsonDecode(jsonEncode(s.toJson())) as Map<String, Object?>), s);
+    expect(PracticeState.fromJson({'tempo_factor': 3}).tempoFactor, 1.0);
+    expect(s.copyWith(tempoFactor: 2).tempoFactor, 2.0);
+    expect(s.copyWith(tempoFactor: 7).tempoFactor, .5);
+    expect(const PracticeState().toJson().containsKey('tempo_factor'), isFalse);
+  });
+
+  test('list() of a library that has no folder yet is empty (it used to throw on sort)', () {
+    final tmp = Directory.systemTemp.createTempSync('chords-empty-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final lib = SongLibrary(p.join(tmp.path, 'never-made'));
+    for (final sort in LibrarySort.values) {
+      expect(lib.list(sort: sort), isEmpty);
+    }
+  });
+}

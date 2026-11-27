@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'line_splitter.dart';
 import 'song.dart';
 
 /// Error returned by the audio engine or transport layer.
@@ -169,7 +170,6 @@ final class PositionEvent extends EngineEvent {
   int get hashCode => Object.hash(t, playing);
 }
 
-/// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
 /// `capture {seconds, level_rms, silent}`: about five times a second while Listen records the
 /// desktop's sound.
 final class CaptureEvent extends EngineEvent {
@@ -211,11 +211,15 @@ final class CaptureStoppedEvent extends EngineEvent {
   int get hashCode => Object.hash(reason, seconds);
 }
 
+/// Why the engine ends a recording by itself (engine/README.md).
+const captureStopReasons = {'max_seconds', 'silence', 'source_ended'};
+
 /// The longest Listen recording the engine takes (seconds).
 const maxCaptureSeconds = 900;
 
+/// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
 abstract interface class EngineBackend {
-  /// All engine events (`progress` and `position`).
+  /// All engine events (`progress`, `position`, `capture`, `capture_stopped`).
   Stream<EngineEvent> get events;
 
   /// Filtered stream of [ProgressEvent]s.
@@ -301,9 +305,10 @@ final class EngineClient implements EngineBackend {
   StreamSubscription<List<int>>? _stderrSub;
   final _events = StreamController<EngineEvent>.broadcast();
   final _pending = <int, Completer<Map<String, Object?>>>{};
-  final _lineBuf = StringBuffer();
-  var _discardingLine = false;
-  var _lastWasCr = false;
+  late final _splitter = BoundedLineSplitter(maxLineChars: maxLineChars, onLine: _onLine);
+
+  /// Characters of an unfinished stdout line held right now (at most [maxLineChars]).
+  int get bufferedStdoutChars => _splitter.bufferedLength;
   var _nextId = 1;
   var _disposed = false;
   Future<void>? _starting;
@@ -353,14 +358,12 @@ final class EngineClient implements EngineBackend {
     // Drain stderr so the child never blocks on a full stderr pipe.
     _stderrSub = proc.stderr.listen((_) {}, onError: (_) {});
 
-    _lineBuf.clear();
-    _discardingLine = false;
-    _lastWasCr = false;
+    _splitter.reset();
 
     _stdoutSub = proc.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .listen(
-          _onStdoutChunk,
+          _splitter.add,
           onError: (_) {},
           onDone: _onStdoutClosed,
         );
@@ -375,56 +378,6 @@ final class EngineClient implements EngineBackend {
         }
       }),
     );
-  }
-
-  /// Splits UTF-8 chunks into lines while bounding buffered memory to [maxLineChars].
-  void _onStdoutChunk(String chunk) {
-    if (chunk.isEmpty) return;
-    var start = 0;
-    if (_lastWasCr) {
-      _lastWasCr = false;
-      if (chunk.codeUnitAt(0) == 0x0A) {
-        start = 1;
-      }
-    }
-
-    var segStart = start;
-    for (var i = start; i < chunk.length; i++) {
-      final cu = chunk.codeUnitAt(i);
-      if (cu == 0x0A || cu == 0x0D) {
-        _appendSegment(chunk, segStart, i);
-        if (_discardingLine) {
-          _discardingLine = false;
-          _lineBuf.clear();
-        } else {
-          final line = _lineBuf.toString();
-          _lineBuf.clear();
-          _onLine(line);
-        }
-        if (cu == 0x0D) {
-          if (i + 1 < chunk.length && chunk.codeUnitAt(i + 1) == 0x0A) {
-            i++;
-          } else if (i + 1 == chunk.length) {
-            _lastWasCr = true;
-          }
-        }
-        segStart = i + 1;
-      }
-    }
-    if (segStart < chunk.length) {
-      _appendSegment(chunk, segStart, chunk.length);
-    }
-  }
-
-  void _appendSegment(String chunk, int start, int end) {
-    if (_discardingLine || end <= start) return;
-    final segLen = end - start;
-    if (_lineBuf.length + segLen > maxLineChars) {
-      _lineBuf.clear();
-      _discardingLine = true;
-      return;
-    }
-    _lineBuf.write(start == 0 && end == chunk.length ? chunk : chunk.substring(start, end));
   }
 
   void _onLine(String line) {
@@ -510,18 +463,22 @@ final class EngineClient implements EngineBackend {
         }
       }
     } else if (kind == 'capture') {
+      // every field must be there and of its type, else the event is dropped
       final rawSeconds = map['seconds'];
       final rawLevel = map['level_rms'];
-      final seconds = rawSeconds is num ? rawSeconds.toDouble() : null;
-      final level = rawLevel is num ? rawLevel.toDouble() : 0.0;
-      if (seconds != null && !seconds.isNaN && !seconds.isInfinite && !level.isNaN && !level.isInfinite) {
-        _events.add(CaptureEvent(seconds: seconds, level: level.clamp(0.0, 1.0), silent: map['silent'] == true));
+      final rawSilent = map['silent'];
+      if (rawSeconds is num && rawLevel is num && rawSilent is bool) {
+        final seconds = rawSeconds.toDouble(), level = rawLevel.toDouble();
+        if (seconds.isFinite && seconds >= 0 && level.isFinite) {
+          _events.add(CaptureEvent(seconds: seconds, level: level.clamp(0.0, 1.0), silent: rawSilent));
+        }
       }
     } else if (kind == 'capture_stopped') {
       final reason = map['reason'];
       final rawSeconds = map['seconds'];
-      final seconds = rawSeconds is num && !rawSeconds.isNaN && !rawSeconds.isInfinite ? rawSeconds.toDouble() : 0.0;
-      _events.add(CaptureStoppedEvent(reason: reason is String ? reason : '', seconds: seconds));
+      if (reason is String && captureStopReasons.contains(reason) && rawSeconds is num && rawSeconds.isFinite && rawSeconds >= 0) {
+        _events.add(CaptureStoppedEvent(reason: reason, seconds: rawSeconds.toDouble()));
+      }
     } else if (kind == 'position') {
       final rawT = map['t'];
       final rawPlaying = map['playing'];
@@ -533,14 +490,7 @@ final class EngineClient implements EngineBackend {
   }
 
   void _onStdoutClosed() {
-    if (!_discardingLine && _lineBuf.isNotEmpty) {
-      final trailing = _lineBuf.toString();
-      _lineBuf.clear();
-      _onLine(trailing);
-    }
-    _lineBuf.clear();
-    _discardingLine = false;
-    _lastWasCr = false;
+    _splitter.close();
     if (!_disposed && _pending.isNotEmpty) {
       _failAllPending(
         EngineError('process_exited', 'Engine closed stdout unexpectedly'),
@@ -955,6 +905,8 @@ final class FakeEngine implements EngineBackend {
       throw RangeError.range(maxSeconds, 1, maxCaptureSeconds, 'maxSeconds');
     }
     _check('capture_start', {'dest_dir': destDir, 'max_seconds': maxSeconds, 'stop_on_silence': stopOnSilence});
+    // as the engine: our own playback pauses while recording
+    playing = false;
     capturing = true;
   }
 
@@ -975,12 +927,14 @@ final class FakeEngine implements EngineBackend {
   Future<void> quit() async {
     _check('quit');
     playing = false;
+    capturing = false;
   }
 
   @override
   Future<void> dispose() async {
     disposed = true;
     playing = false;
+    capturing = false;
     if (!_events.isClosed) {
       await _events.close();
     }
