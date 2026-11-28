@@ -234,9 +234,10 @@ Single notes of the lead line (a guitar solo, a sung melody) over the chords, ou
 - `notes[]`: `start`, `end` (s), `midi` (int, after the tuning correction), `cents` (offset of
   the note's pitch from `midi`, −50…50), `velocity` (0…1, loudness against the song's loud
   parts), `confidence` (0…1, how clearly the note stands out). Notes are ≥ 60 ms; vibrato and
-  bends stay one note; notes under confidence 0.2 are dropped; talking is removed.
-- `sections[]`: `start`, `end`, `kind` = `solo` (a lead line of ≥ 2 bars and ≥ 6 notes; a sung
-  melody counts as lead too), `speech` (talking, ≥ 1 s) or `rhythm` (the rest). Sections are
+  bends stay one note; notes under confidence 0.2 are dropped. Talking is only labelled
+  (a `speech` section); its notes stay in `notes` — a false label must never remove music.
+- `sections[]`: `start`, `end`, `kind` = `solo` (a lead line with positive proof of music, see
+  step 7), `speech` (talking, ≥ 1 s; notes may lie inside) or `rhythm` (the rest). Sections are
   contiguous and cover 0 … duration; neighbours have different kinds.
 
 How:
@@ -257,18 +258,19 @@ How:
    400 ms (so vibrato stays one note) and at strong onsets (flux z > 3); the pitch of a note
    is its median (its first half when the two differ by more than 6 semitones); a note that
    only appears when the previous one fades (no new attack, < 75 % of its strength) is dropped.
-5. **Speech rejection** per phrase (notes < 0.25 s apart), on the phrase's own cues only —
-   for this guitar app a missed solo is worse than a few stray notes while someone talks,
-   so there is no context rule and a phrase is talking only when it clearly is:
-   - its notes (3+) scatter all over the semitone grid: > 18 cents on average around their
-     own mean offset (random syllable pitches ~25; played or sung notes within ~10); or
-   - a vote of 7 cues, all measured per note, that includes a moving pitch: notes scattered
-     > 8 cents (1–2 notes: |cents| > 25), median note < 200 ms, median below G3, moving
-     pitch (over notes ≥ 360 ms = two vibrato cycles: the ~180 ms-smoothed pitch drifts
-     > 0.6 semitone over ±60 ms; or ≥ 2 notes ≥ 300 ms follow a straight line (R² ≥ 0.6)
-     sloping > 4 semitones/s), glides (start vs end ≥ 0.8 semitone, notes ≥ 360 ms; ≥ 30 %),
-     ≥ 50 % swelling notes, < 75 % of the smoothed pitch on the grid. Talking = ≥ 3 cues, ≥ 2
-     about the pitch, one of them moving (1–2-note phrases: 2 cues, 1 moving).
+5. **Speech labelling** per phrase (notes < 0.25 s apart), on the phrase's own cues. It never
+   removes notes; it only marks the phrase (a `speech` section, and its notes never form a
+   solo). A phrase is labelled speech when:
+   - its notes (3+) scatter all over the semitone grid (> 18 cents on average around their
+     own mean offset) and a non-guitar cue agrees (swelling notes, or short low notes whose
+     smoothed pitch is off the grid); or
+   - a vote of 7 cues, all measured per note, includes a moving pitch: notes scattered > 8
+     cents (1–2 notes: |cents| > 25), median note < 200 ms, median below G3, moving pitch
+     (over notes ≥ 360 ms = two vibrato cycles: drift of the ~180 ms-smoothed pitch > 0.6
+     semitone over ±60 ms; or ≥ 2 notes and ≥ 30 % of the phrase on a straight line, R² ≥ 0.6,
+     sloping > 4 semitones/s, notes ≥ 300 ms), glides (≥ 30 %, notes ≥ 360 ms), swelling notes
+     (≥ 50 %), smoothed pitch < 75 % on the grid. Talking = ≥ 3 cues, ≥ 2 about the pitch, one
+     moving (1–2-note phrases: 2 cues, 1 moving).
 6. **Octave errors** (after the speech test): a note ≥ 150 ms whose frames mostly (≥ 60 %)
    show the octave above as a ≥ 1.3× stronger peak than its own fundamental, while its odd
    harmonics (3rd, 5th) stay below 0.4× that upper peak, moves up an octave (from A2; a bass
@@ -277,18 +279,24 @@ How:
    away from both neighbours (≤ 0.6 s away, ≥ 10 semitones from each, within 4 after ±12/±24)
    joins their register — decided on the original pitches, and not when its register (within
    4 semitones) comes back two notes away (an octave riff, also a moving one).
-7. **Sections** from the notes and the beats (bar = 4 beats; 2 s without beats): a solo is a
-   run of ≥ 2 bars and ≥ 6 notes with a median note of at least E3 (lower runs are bass lines
-   or ringing chord roots), not broken by talking; speech phrases merge only when no kept note
-   lies between them.
+7. **Sections** from the notes and the beats (bar = 4 beats; 2 s without beats). A `solo` needs
+   positive proof of music: a run of non-speech notes (not broken by talking) of ≥ 2 bars and
+   ≥ 6 notes, median note ≥ E3, ≥ 80 % of its note time on the key's solo tones (the major /
+   natural minor scale — the relative key has the same tones — plus the minor pentatonic with
+   the blues b5 of the minor tonic; bent notes count by the note where the bend starts), at
+   least half of its notes held (a bend or glide ramps; a vibrato oscillates around its centre
+   and counts as held, with the centre as its pitch), and the held notes' intonation steady
+   (≤ 12 cents mean deviation around the run's own offset). Talking scatters over all 12
+   pitch classes and fails this, whatever the voice register or pauses. The key is the
+   analysis key (the `melody` command uses the cached one), else found from the notes.
+   Speech phrases merge only when no non-speech note lies between them.
 
-Measured (2026-11-28, after review round 6): Lotus Feet lesson (7:57, teacher talks and plays,
-E minor): 863 notes E2–C6, 99.7 % in the E-minor scale, 8 solo sections (55 s), no speech
-sections — the talking stays unvoiced (the voice does not stand out over the guitar), and
-the notes in the ranges an earlier version called speech are all in the E-minor scale
-(guitar). Stand by Me (2:58): 427 notes, 93.7 % in A major, 41 s lead (the sung melody),
-20 s of the vocal taken as speech. Synthetic talking: never a solo, found as speech in 4 of 5
-cases, ~11 stray notes per 6 s. Analyse time: 0.30 s for the lesson (chords alone 0.27 s).
+Measured (2026-11-28, after review round 7): Lotus Feet lesson (7:57, teacher talks and plays,
+E minor): 865 notes E2–C6, 99.7 % in the E-minor scale, 8 solo sections (55 s), no speech
+sections (the talking stays unvoiced over the guitar). Stand by Me (2:58): 530 notes (all
+kept), 91 % in A major; the loosely sung soul vocal mostly does not pass the steady-intonation
+proof, so only 15 s are labelled solo. Synthetic talking (male, tenor, female, clause-paused;
+any key): never a solo. Analyse time: 0.31 s for the lesson (chords alone 0.27 s).
 
 ## Playback (`src/player.rs`, `src/wsola.rs`)
 

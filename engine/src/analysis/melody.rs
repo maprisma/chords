@@ -77,6 +77,10 @@ const SLOPE_MIN: f32 = 4.0;
 const SCATTER_SPEECH: f32 = 18.0;
 /// A solo's median note is at least E3.
 const SOLO_MIN_MIDI: i32 = 52;
+/// Solo gates: share of note time on the key's solo tones, and the largest
+/// intonation scatter (cents) of the unbent notes.
+const SOLO_KEY_SHARE: f64 = 0.8;
+const SOLO_MAX_SCATTER: f32 = 12.0;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Note {
@@ -86,6 +90,43 @@ pub struct Note {
     pub cents: f64,
     pub velocity: f64,
     pub confidence: f64,
+    /// Part of a phrase labelled speech (not sent; sections show it).
+    #[serde(skip)]
+    pub speech: bool,
+    /// Pitch ramps inside the note (bend, scoop, glide): left out of the
+    /// solo intonation check (not sent). A vibrato is not bent.
+    #[serde(skip)]
+    pub bent: bool,
+    /// Where the note starts (the fretted note of a bend), for the solo key
+    /// check (not sent).
+    #[serde(skip)]
+    pub base: i32,
+}
+
+/// The song's key for the solo gate: tonic pitch class and mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleKey {
+    pub root: usize,
+    pub minor: bool,
+}
+
+impl ScaleKey {
+    /// Pitch classes a solo in this key uses: the major / natural minor
+    /// scale (the relative key has the same tones) plus the minor
+    /// pentatonic with the blues b5 of the minor tonic (the key's own for a
+    /// minor key, the relative minor's for a major key).
+    pub fn tones(&self) -> [bool; 12] {
+        let scale: &[usize] = if self.minor { &[0, 2, 3, 5, 7, 8, 10] } else { &[0, 2, 4, 5, 7, 9, 11] };
+        let minor_tonic = if self.minor { self.root } else { (self.root + 9) % 12 };
+        let mut t = [false; 12];
+        for iv in scale {
+            t[(self.root + iv) % 12] = true;
+        }
+        for iv in [0usize, 3, 5, 6, 7, 10] {
+            t[(minor_tonic + iv) % 12] = true;
+        }
+        t
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -225,9 +266,16 @@ fn median(v: &mut [f32]) -> f32 {
 
 /// Transcribe the lead line. `beats` (seconds) give the bar length for the
 /// sections; without beats a bar is 2 s.
+#[cfg(test)]
 pub fn melody(x: &[f32], rate: u32, beats: &[f64], cancel: &AtomicBool) -> EResult<Melody> {
+    melody_in_key(x, rate, beats, None, cancel)
+}
+
+/// [`melody`] with the song's key for the solo gate (else found from the
+/// notes themselves).
+pub fn melody_in_key(x: &[f32], rate: u32, beats: &[f64], key: Option<ScaleKey>, cancel: &AtomicBool) -> EResult<Melody> {
     let t = transcribe(x, rate, cancel)?;
-    Ok(t.with_sections(beats))
+    Ok(t.with_sections(beats, key))
 }
 
 /// Notes and talking parts, before the sections (which need the beats).
@@ -238,10 +286,20 @@ pub struct Transcription {
 }
 
 impl Transcription {
-    pub fn with_sections(self, beats: &[f64]) -> Melody {
-        let sections = sections(&self.notes, &self.speech, beats, self.duration);
+    pub fn with_sections(self, beats: &[f64], key: Option<ScaleKey>) -> Melody {
+        let key = key.or_else(|| key_from_notes(&self.notes));
+        let sections = sections(&self.notes, &self.speech, beats, self.duration, key);
         Melody { notes: self.notes, sections }
     }
+}
+
+/// Key from the (non-speech) notes' duration-weighted pitch classes.
+fn key_from_notes(notes: &[Note]) -> Option<ScaleKey> {
+    let mut h = [0.0f32; 12];
+    for n in notes.iter().filter(|n| !n.speech) {
+        h[n.midi.rem_euclid(12) as usize] += (n.end - n.start) as f32;
+    }
+    super::chords::find_key(&h).map(|k| ScaleKey { root: k.root, minor: k.minor })
 }
 
 /// The heavy part of [`melody`]; independent of the beats, so it can run
@@ -451,7 +509,14 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
         let half = (ps.len() / 2).max(MIN_NOTE_FRAMES.min(ps.len()));
         let med_head = median(&mut ps[..half].to_vec());
         let med_all = median(&mut ps.clone());
-        let med = if (med_all - med_head).abs() > 6.0 { med_head } else { med_all };
+        let mut med = if (med_all - med_head).abs() > 6.0 { med_head } else { med_all };
+        // A moving note with a small range (vibrato, half-step bend): the
+        // centre of its range is its pitch — a median over part of a
+        // vibrato cycle can land a semitone off.
+        let (plo, phi) = pitch[rw.a..rw.b].iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+        if (0.3..=1.2).contains(&(phi - plo)) && (med - (plo + phi) / 2.0).abs() < 1.0 {
+            med = (plo + phi) / 2.0;
+        }
         let q = ((rw.b - rw.a) / 5).max(1);
         let head = median(&mut ps[..q].to_vec());
         let tail = median(&mut ps[ps.len() - q..].to_vec());
@@ -493,6 +558,18 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
                 cents: ((med - midi) * 100.0).round() as f64,
                 velocity: r3(vel.clamp(0.0, 1.0) as f64),
                 confidence: r3(conf as f64),
+                speech: false,
+                base: pitch[rw.a].round() as i32,
+                bent: {
+                    // The pitch ramps inside the note (bend, scoop, glide):
+                    // it moves ≥ 0.3 semitone and ends far from where it
+                    // started (≥ 60 % of its range). A vibrato oscillates
+                    // around its centre and counts as held.
+                    let q = &pitch[rw.a..rw.b];
+                    let range = phi - plo;
+                    let ramp = (q[q.len() - 1] - q[0]).abs() >= 0.6 * range;
+                    range >= 0.3 && ramp
+                },
             },
         });
     }
@@ -517,14 +594,17 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
         phrases.push(Phrase { a: i, b: j, start: ph[0].note.start, end: ph[ph.len() - 1].note.end, speech });
         i = j;
     }
-    // A phrase is talking only on its own cues (no context rule: a missed
-    // solo is worse than a few stray notes while someone talks).
+    // A phrase is labelled talking only on its own cues. The label never
+    // removes notes; a solo needs positive proof of music (see sections).
     let ctx: Vec<bool> = phrases.iter().map(|p| p.speech).collect();
     let mut notes: Vec<Note> = Vec::new();
     let mut speech: Vec<(f64, f64)> = Vec::new();
     for (p, is_talk) in phrases.iter().zip(ctx) {
         if is_talk {
+            // Speech only labels: its notes stay (a false label must never
+            // remove music), just marked.
             speech.push((p.start, p.end));
+            notes.extend(cands[p.a..p.b].iter().map(|c| Note { speech: true, ..c.note.clone() }));
             continue;
         }
         // Octave drops (after the speech test, which needs the real
@@ -540,6 +620,7 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
                 // the neighbour rule.
                 if c.b - c.a >= frames_for(150) && up as f32 >= 0.6 * (c.b - c.a) as f32 && n.midi + 12 <= MIDI_HI as i32 {
                     n.midi += 12;
+                    n.base += 12;
                 }
                 n
             })
@@ -640,6 +721,7 @@ pub fn octave_continuity(ph: &mut [Note]) {
             let n = m + shift;
             if (n - a).abs() <= 4 && (n - b).abs() <= 4 && (MIDI_LO as i32..=MIDI_HI as i32).contains(&n) {
                 ph[i].midi = n;
+                ph[i].base += shift;
                 break;
             }
         }
@@ -722,9 +804,10 @@ pub fn is_speech(v: &[NoteFeat]) -> bool {
     let need = if v.len() <= 2 { 2 } else { 3 };
     // Register, length, envelope and even a loose intonation also fit a
     // (soul) singer: at least two cues must come from the pitch behaviour.
-    let mut measured: Vec<f32> = v.iter().filter(|x| x.frames >= frames_for(300)).map(|x| x.slope).collect();
-    // At least two long notes must slope (one merged step looks like a ramp).
-    let sloped = measured.len() >= 2 && median(&mut measured) > SLOPE_MIN;
+    // Sloping notes (long, on a line) must be at least two and ≥ 30 % of
+    // the phrase (a merged step now and then looks like a ramp).
+    let sloping = v.iter().filter(|x| x.slope > SLOPE_MIN).count();
+    let sloped = sloping >= 2 && sloping as f32 / n >= 0.3;
     let pitch_cues = [off, unsteady || sloped, glides, wobbly].iter().filter(|b| **b).count();
     // Tiny phrases: one pitch cue is enough.
     let need_pitch = if v.len() <= 2 { 1 } else { 2 };
@@ -735,11 +818,62 @@ pub fn is_speech(v: &[NoteFeat]) -> bool {
     // Clearly talking on its own: 3+ notes whose pitches scatter all over
     // the semitone grid (random syllable pitches average ~25 cents off
     // their mean; played or sung notes stay within ~10).
-    (v.len() >= 3 && scatter > SCATTER_SPEECH) || (moving && pitch_cues >= need_pitch && count >= need)
+    // (paired with a non-guitar cue — swelling notes, or short, low notes
+    // whose smoothed pitch is off the grid — so bends and expressive vibrato
+    // on a guitar do not count; higher talking is kept out of solos by the
+    // key/intonation gate anyway)
+    (v.len() >= 3 && scatter > SCATTER_SPEECH && (swells || (wobbly && short && low))) || (moving && pitch_cues >= need_pitch && count >= need)
+}
+
+/// Positive proof of music for a solo: ≥ 80 % of the note time on the
+/// key's solo tones, at least half of the notes held (talking glides; a
+/// line with wide vibrato on every note does not qualify) and steady
+/// intonation of those held notes.
+fn solo_gate(run: &[Note], tones: Option<&[bool; 12]>) -> bool {
+    let held = run.iter().filter(|n| !n.bent).count();
+    key_share(run, tones) >= SOLO_KEY_SHARE && held as f32 >= 0.5 * run.len() as f32 && steady(run)
+}
+
+/// Share of the run's note time on the key's solo tones (talking scatters
+/// over all 12 pitch classes). Without a key: 0 (no solo).
+fn key_share(run: &[Note], tones: Option<&[bool; 12]>) -> f64 {
+    let Some(t) = tones else { return 0.0 };
+    let total: f64 = run.iter().map(|n| n.end - n.start).sum();
+    // A bent note counts by where it starts (the fretted note); blues bends
+    // often end between scale tones.
+    let pc = |n: &Note| if n.bent { n.base } else { n.midi }.rem_euclid(12) as usize;
+    let on: f64 = run.iter().filter(|n| t[pc(n)]).map(|n| n.end - n.start).sum();
+    if total > 0.0 { on / total } else { 0.0 }
+}
+
+/// Steady intonation — the unbent notes sit close to the
+/// run's own tuning offset (mean circular deviation ≤ 12 cents; talking
+/// scatters ~20–25). Bent notes (bends, scoops, vibrato) are left out;
+/// fewer than three unbent notes fail.
+fn steady(run: &[Note]) -> bool {
+    let c: Vec<f32> = run.iter().filter(|n| !n.bent).map(|n| n.cents as f32).collect();
+    if c.len() < 3 {
+        return false;
+    }
+    let (s, co) = c.iter().fold((0.0f32, 0.0f32), |acc, x| {
+        let a = x / 100.0 * std::f32::consts::TAU;
+        (acc.0 + a.sin(), acc.1 + a.cos())
+    });
+    let mean = s.atan2(co) / std::f32::consts::TAU * 100.0;
+    let dev = c.iter().map(|x| {
+        let d = (x - mean).rem_euclid(100.0);
+        d.min(100.0 - d)
+    }).sum::<f32>() / c.len() as f32;
+    dev <= SOLO_MAX_SCATTER
 }
 
 /// Contiguous sections over 0…duration.
-fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64) -> Vec<Section> {
+fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64, key: Option<ScaleKey>) -> Vec<Section> {
+    // Solo candidates are the notes outside speech phrases; the speech
+    // notes stay in the output but never form or bridge a solo.
+    let music: Vec<Note> = notes.iter().filter(|n| !n.speech).cloned().collect();
+    let notes = &music[..];
+    let tones = key.map(|k| k.tones());
     let beat = if beats.len() >= 2 {
         let mut d: Vec<f32> = beats.windows(2).map(|w| (w[1] - w[0]) as f32).collect();
         median(&mut d) as f64
@@ -767,12 +901,14 @@ fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64)
         let mut ms: Vec<i32> = notes[i..j].iter().map(|n| n.midi).collect();
         ms.sort_unstable();
         let lead = ms[ms.len() / 2] >= SOLO_MIN_MIDI;
-        if e - s >= 2.0 * bar && j - i >= 6 && lead {
+        let run = &notes[i..j];
+        if e - s >= 2.0 * bar && j - i >= 6 && lead && solo_gate(run, tones.as_ref()) {
             spans.push((s, e, "solo"));
         }
         i = j;
     }
-    // Talking: merge close speech phrases, but never across a kept note.
+    // Talking: merge close speech phrases, but never across a note that is
+    // not speech.
     let note_between = |a: f64, b: f64| notes.iter().any(|n| n.start < b && n.end > a);
     let mut sp: Vec<(f64, f64)> = Vec::new();
     for &(s, e) in speech {
@@ -819,6 +955,7 @@ mod tests {
     use crate::analysis::synth;
 
     const RATE: u32 = 22050;
+    const E_MINOR: ScaleKey = ScaleKey { root: 4, minor: true };
 
     fn run(x: &[f32]) -> Melody {
         melody(x, RATE, &[], &AtomicBool::new(false)).unwrap()
@@ -899,22 +1036,107 @@ mod tests {
 
     #[test]
     fn speech_like_signal_is_no_solo() {
-        // Priority (guitar app): a missed solo is worse than a few stray
-        // notes while someone talks. Talking must never become a solo, is
-        // mostly found as speech, and leaves only a few stray notes.
-        let (mut with_speech, mut stray) = (0, 0);
+        // Talking never becomes a solo (its notes may stay: a speech label
+        // only shades the lane) and is mostly labelled speech.
+        let mut with_speech = 0;
         for seed in [777, 1234, 4242, 99, 31337] {
             let x = synth::speech_like(6.0, RATE, seed);
-            let m = run(&x);
+            let m = melody_in_key(&x, RATE, &[], Some(E_MINOR), &AtomicBool::new(false)).unwrap();
             assert!(m.sections.iter().all(|s| s.kind != "solo"), "seed {seed}: {:?}", m.sections);
             if m.sections.iter().any(|s| s.kind == "speech") {
                 with_speech += 1;
             }
-            stray += m.notes.len();
         }
-        assert!(with_speech >= 4, "speech found in {with_speech} of 5");
-        assert!(stray <= 5 * 15, "{stray} stray notes in 5 × 6 s");
+        assert!(with_speech >= 3, "speech labelled in {with_speech} of 5");
     }
+
+    /// Regression (review 7, finding 1): tenor, female and clause-paused
+    /// talking never becomes a solo — the key/intonation gate stops it, in
+    /// any key and without the speech label.
+    #[test]
+    fn higher_and_paused_speech_is_no_solo() {
+        let keys = [E_MINOR, ScaleKey { root: 0, minor: false }, ScaleKey { root: 9, minor: true }];
+        let kinds: [(&str, f32, f32, f32, f32); 4] = [
+            ("tenor", 145.0, 80.0, 0.05, 0.1),
+            ("female", 180.0, 90.0, 0.05, 0.1),
+            ("paused mid", 165.0, 130.0, 0.28, 0.14),
+            ("paused female", 233.0, 182.0, 0.28, 0.14),
+        ];
+        for (name, lo, span, glo, gspan) in kinds {
+            for seed in [777u32, 1234, 31337, 404, 606, 909, 2222, 5, 17, 42] {
+                let x = synth::speech_like_with(6.0, RATE, seed, lo, span, glo, gspan);
+                for key in keys {
+                    let m = melody_in_key(&x, RATE, &[], Some(key), &AtomicBool::new(false)).unwrap();
+                    assert!(m.sections.iter().all(|s| s.kind != "solo"), "{name} seed {seed} {key:?}: {:?}", m.sections);
+                }
+            }
+        }
+    }
+
+    /// Bent or vibrato note (MIDI path) with a plucked decay.
+    fn shaped(path: impl Fn(f32) -> f32, secs: f32) -> Vec<f32> {
+        let x = synth::harmonic_tone(path, secs, RATE, 0.5);
+        x.iter().enumerate().map(|(i, v)| v * (-(i as f32 / RATE as f32) * 1.5).exp()).collect()
+    }
+
+    /// Regression (review 7, finding 2): blues solos with half-step bends
+    /// and solos with expressive vibrato keep all notes and stay solos.
+    #[test]
+    fn bend_and_vibrato_solos_stay_solos() {
+        let a_minor = ScaleKey { root: 9, minor: true };
+        // A minor pentatonic licks, every second note bent up a half step.
+        for (line, len) in [([69, 72, 74, 76, 74, 72, 69, 67], 0.25f32), ([69, 72, 74, 76, 74, 72, 69, 67], 0.45), ([52, 55, 57, 60, 57, 55, 52, 50], 0.45)] {
+            let mut x = Vec::new();
+            for (k, m) in line.iter().cycle().take(24).enumerate() {
+                let m = *m as f32;
+                let bend = k % 2 == 1;
+                x.extend(shaped(move |t| if bend { m + 0.5 * (t / 0.08).min(1.0) } else { m }, len));
+            }
+            let mel = melody_in_key(&x, RATE, &[], Some(a_minor), &AtomicBool::new(false)).unwrap();
+            assert!(mel.notes.len() >= 21, "{len}s {}: {} notes", line[0], mel.notes.len());
+            if line[0] >= 60 {
+                assert!(mel.sections.iter().any(|s| s.kind == "solo"), "{len}s: {:?}", mel.sections);
+            }
+        }
+        // Mixed note lengths with vibrato at 4.5–5.5 Hz, any phase: ±0.55 st
+        // on every note keeps all notes and is never speech; with ±0.35 st
+        // it is also labelled a solo (with wide vibrato on every note the
+        // intonation proof is not possible — notes stay, no solo label).
+        let lens = [0.125f32, 0.25, 0.5, 0.125, 0.125, 0.25, 0.5, 0.25];
+        let line = [64, 67, 69, 71, 74, 71, 69, 67];
+        for depth in [0.55f32, 0.35] {
+            for (seed, rate) in [(1u32, 4.5f32), (2, 5.5), (3, 5.0)] {
+                let mut x = Vec::new();
+                for k in 0..24 {
+                    let m = line[k % 8] as f32;
+                    let ph = (seed as f32 * 1.7 + k as f32 * 0.9) % std::f32::consts::TAU;
+                    x.extend(shaped(move |t| m + depth * (std::f32::consts::TAU * rate * t + ph).sin(), lens[k % 8]));
+                }
+                let mel = melody_in_key(&x, RATE, &[], Some(E_MINOR), &AtomicBool::new(false)).unwrap();
+                assert!(mel.notes.len() >= 20, "±{depth} seed {seed}: {} notes", mel.notes.len());
+                assert!(mel.sections.iter().all(|s| s.kind != "speech"), "±{depth} seed {seed}: {:?}", mel.sections);
+                if depth < 0.4 {
+                    assert!(mel.sections.iter().any(|s| s.kind == "solo"), "±{depth} seed {seed}: {:?}", mel.sections);
+                }
+            }
+        }
+    }
+
+    /// Regression (review 7, finding 3): a gentle vibrato run is not
+    /// labelled speech because of two merged steps.
+    #[test]
+    fn gentle_vibrato_run_is_not_speech() {
+        let line = [45, 47, 48, 50, 52, 50, 48, 47];
+        let mut x = Vec::new();
+        for k in 0..16 {
+            let m = line[k % 8] as f32;
+            x.extend(synth::harmonic_tone(move |t| m + 0.35 * (std::f32::consts::TAU * 5.0 * t).sin(), 0.2, RATE, 0.5));
+        }
+        let mel = run(&x);
+        assert!(mel.sections.iter().all(|s| s.kind != "speech"), "{:?}", mel.sections);
+        assert!(mel.notes.len() >= 13, "{} notes", mel.notes.len());
+    }
+
 
 
     #[test]
@@ -991,7 +1213,7 @@ mod tests {
     }
 
     fn note(start: f64, end: f64) -> Note {
-        Note { start, end, midi: 64, cents: 0.0, velocity: 0.5, confidence: 0.8 }
+        Note { start, end, midi: 64, cents: 0.0, velocity: 0.5, confidence: 0.8, speech: false, bent: false, base: 64 }
     }
 
     fn inside(n: &Note, s: &Section) -> bool {
@@ -1005,7 +1227,7 @@ mod tests {
         // Speech – one kept note – speech, less than 1 s apart.
         let notes = vec![note(2.546, 2.826)];
         let speech = vec![(0.086, 2.27), (3.12, 5.15)];
-        let secs = sections(&notes, &speech, &[], 7.0);
+        let secs = sections(&notes, &speech, &[], 7.0, Some(E_MINOR));
         for s in secs.iter().filter(|s| s.kind == "speech") {
             assert!(!notes.iter().any(|n| inside(n, s)), "{secs:?}");
         }
@@ -1021,7 +1243,7 @@ mod tests {
         }
         let beats: Vec<f64> = (0..20).map(|i| i as f64 * 1.5).collect();
         let speech = vec![(6.0, 7.2)];
-        let secs = sections(&notes, &speech, &beats, 26.0);
+        let secs = sections(&notes, &speech, &beats, 26.0, Some(E_MINOR));
         let sp: Vec<&Section> = secs.iter().filter(|s| s.kind == "speech").collect();
         assert_eq!(sp.len(), 1, "{secs:?}");
         assert!((sp[0].start - 6.0).abs() < 0.01 && (sp[0].end - 7.2).abs() < 0.01, "{secs:?}");
@@ -1129,10 +1351,10 @@ mod tests {
     #[test]
     fn low_runs_are_not_solos() {
         let low: Vec<Note> = (0..20).map(|i| Note { midi: 40 + (i % 3) * 3, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.25) }).collect();
-        let secs = sections(&low, &[], &[], 8.0);
+        let secs = sections(&low, &[], &[], 8.0, Some(E_MINOR));
         assert!(secs.iter().all(|s| s.kind != "solo"), "{secs:?}");
         let high: Vec<Note> = (0..20).map(|i| Note { midi: 64 + (i % 3) * 3, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.25) }).collect();
-        assert!(sections(&high, &[], &[], 8.0).iter().any(|s| s.kind == "solo"));
+        assert!(sections(&high, &[], &[], 8.0, Some(E_MINOR)).iter().any(|s| s.kind == "solo"));
     }
 
     /// Tone with given partial amplitudes (h1, h2, …) and a plucked decay.

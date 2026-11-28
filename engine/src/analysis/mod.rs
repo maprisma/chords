@@ -51,6 +51,7 @@ pub fn analyse_melody(
     x: &[f32],
     rate: u32,
     beats: Option<Vec<f64>>,
+    key: Option<melody::ScaleKey>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<melody::Melody> {
@@ -60,7 +61,7 @@ pub fn analyse_melody(
         None => beats::beats(x, rate, cancel)?.beats,
     };
     progress(0.3);
-    let m = melody::melody(x, rate, &beats, cancel)?;
+    let m = melody::melody_in_key(x, rate, &beats, key, cancel)?;
     progress(1.0);
     Ok(m)
 }
@@ -88,7 +89,6 @@ pub fn analyse(
         chords.and_then(|(c, b)| t.map(|t| (c, b, t)))
     })?;
     progress(0.9);
-    let mel = trans.with_sections(&br.beats);
     if cancel.load(Ordering::Relaxed) {
         return err(ErrorCode::Cancelled, "cancelled");
     }
@@ -126,6 +126,7 @@ pub fn analyse(
         }
     }
     let key = chords::find_key(&sum);
+    let mel = trans.with_sections(&br.beats, key.as_ref().map(|k| melody::ScaleKey { root: k.root, minor: k.minor }));
     // Pass 1 finds the bar lines, pass 2 prefers chord changes on them.
     let (spans1, _) = chords::decode(&segs, key.as_ref(), None);
     let phase1 = chords::downbeat_phase(&br.beats, &spans1, &segs);

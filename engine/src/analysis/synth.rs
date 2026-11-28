@@ -156,6 +156,13 @@ pub fn harmonic_tone(midi_at: impl Fn(f32) -> f32, secs: f32, rate: u32, amp: f3
 /// irregular pitch of a real voice (jitter ±30 cents at ~8 Hz), vowel
 /// formants, breath noise, syllabic amplitude and noisy consonants.
 pub fn speech_like(secs: f32, rate: u32, seed: u32) -> Vec<f32> {
+    speech_like_with(secs, rate, seed, 95.0, 60.0, 0.05, 0.1)
+}
+
+/// [`speech_like`] with the syllable pitch range (`f_lo` … `f_lo + f_span`
+/// Hz) and the pause after each syllable (`gap_lo` … `gap_lo + gap_span` s;
+/// long pauses = clause-paused speech).
+pub fn speech_like_with(secs: f32, rate: u32, seed: u32, f_lo: f32, f_span: f32, gap_lo: f32, gap_span: f32) -> Vec<f32> {
     let n = (secs * rate as f32) as usize;
     let mut out = vec![0.0f32; n];
     let mut seed = seed.max(1);
@@ -167,8 +174,8 @@ pub fn speech_like(secs: f32, rate: u32, seed: u32) -> Vec<f32> {
     let mut phase = 0.0f64;
     while t0 < secs - 0.4 {
         let syl = 0.15 + 0.2 * rnd();
-        let f_start = 95.0 + 60.0 * rnd();
-        let f_end = 95.0 + 60.0 * rnd();
+        let f_start = f_lo + f_span * rnd();
+        let f_end = f_lo + f_span * rnd();
         let (f1, f2) = [(700.0, 1200.0), (400.0, 2000.0), (300.0, 900.0), (550.0, 1700.0)][(rnd() * 3.99) as usize];
         let a = (t0 * rate as f32) as usize;
         let len = (syl * rate as f32) as usize;
@@ -196,7 +203,7 @@ pub fn speech_like(secs: f32, rate: u32, seed: u32) -> Vec<f32> {
             out[a + i] += 0.3 * env * s + 0.04 * env * (rnd() * 2.0 - 1.0);
         }
         // A noisy consonant after the syllable.
-        let gap = 0.05 + 0.1 * rnd();
+        let gap = gap_lo + gap_span * rnd();
         let b = a + len;
         for i in 0..(gap * rate as f32) as usize {
             if b + i < n {

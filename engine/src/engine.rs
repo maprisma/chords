@@ -402,6 +402,20 @@ impl Engine {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .and_then(|a| serde_json::from_value(a["beats"].clone()).ok());
+        // The song's key from the cached analysis (for the solo gate).
+        let key: Option<analysis::melody::ScaleKey> = track
+            .analysis
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|a| {
+                let name = a["key"]["root"].as_str()?;
+                let root = analysis::chords::SHARP_NAMES
+                    .iter()
+                    .position(|n| *n == name)
+                    .or_else(|| analysis::chords::FLAT_NAMES.iter().position(|n| *n == name))?;
+                Some(analysis::melody::ScaleKey { root, minor: a["key"]["mode"] == "minor" })
+            });
         let job = self.begin_job()?;
         let out = self.out.clone();
         let t2 = track.clone();
@@ -411,7 +425,7 @@ impl Engine {
             req.id.clone(),
             move |job| {
                 let mut progress = progress_sender(out, "melody");
-                analysis::analyse_melody(&track.mono, ANALYSIS_RATE, beats, &job.cancel, &mut progress).and_then(|m| {
+                analysis::analyse_melody(&track.mono, ANALYSIS_RATE, beats, key, &job.cancel, &mut progress).and_then(|m| {
                     serde_json::to_value(m).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
                 })
             },
