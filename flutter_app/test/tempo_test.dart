@@ -1,6 +1,7 @@
 // Half time / double time: the beat grid of Practice and the tempo shown, kept per song.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
 import 'package:maprisma_chords/model.dart';
 
@@ -26,6 +27,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('60 BPM'), findsWidgets);
     expect(w.library.readPractice(id).tempoFactor, .5);
+    m.setPracticeView(PracticeView.big);
     w.state(tester).home.currentState!.open(Section.practice);
     await tester.pumpAndSettle();
     final p = m.practice!;

@@ -71,7 +71,7 @@ class ChordsHomeState extends State<ChordsHome> {
   Section? pendingPage;
   int _launches = 0;
 
-  /// The words of a start: `--page <name>`, a file or a YouTube link.
+  /// The words of a start: `--page <name>`, `--song <library id>`, a file or a YouTube link.
   void openWords(List<String> words) {
     Section? page;
     final imports = <Future<void> Function()>[];
@@ -80,6 +80,16 @@ class ChordsHomeState extends State<ChordsHome> {
       if (w == '--page' && i + 1 < words.length) {
         page = Section.values.where((s) => s.name == words[i + 1]).firstOrNull ?? page;
         i++;
+      } else if (w == '--song' && i + 1 < words.length) {
+        // a song of the library (an id it doesn't know does nothing)
+        final id = words[i + 1];
+        i++;
+        if (model.library.get(id) != null) {
+          imports.add(() async {
+            await model.open(id);
+            model.onOpenPage?.call('sheet');
+          });
+        }
       } else if (extractYouTubeVideoId(w) != null) {
         imports.add(() => model.importUrl(w));
       } else if (!w.startsWith('-') && File(w).existsSync()) {

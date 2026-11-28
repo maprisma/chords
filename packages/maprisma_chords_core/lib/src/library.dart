@@ -199,6 +199,16 @@ final class SongSource {
   int get hashCode => Object.hash(kind, url, videoId, originalPath);
 }
 
+/// How Practice shows the song: a timeline with a chords lane and a solo lane (the default),
+/// or the big chord diagram with the countdown ring.
+enum PracticeView {
+  timeline,
+  big;
+
+  /// `timeline` or `big`; anything else (or nothing) is the default, [timeline].
+  static PracticeView parse(Object? value) => value == 'big' ? big : timeline;
+}
+
 /// Saved practice state in `practice.json`.
 /// A strumming pattern: D, U, X, - and spaces (≤ 32), with at least one D or U stroke.
 bool validStrum(Object? v) => v is String && RegExp(r'^[DUXdux\- ]{1,32}$').hasMatch(v) && RegExp('[DUdu]').hasMatch(v);
@@ -219,6 +229,7 @@ final class PracticeState {
     this.strum,
     this.tempoFactor = 1.0,
     this.mainChords,
+    this.view = PracticeView.timeline,
   });
 
   final double speed;
@@ -244,6 +255,9 @@ final class PracticeState {
   /// The strumming pattern for Practice (from Ask AI's beginner tips), e.g. `D DU UDU`.
   final String? strum;
 
+  /// Practice's view of this song (`practice_view`, written only when not the default).
+  final PracticeView view;
+
   PracticeState copyWith({
     double? speed,
     double? loopStart,
@@ -259,6 +273,7 @@ final class PracticeState {
     bool clearStrum = false,
     double? tempoFactor,
     bool? mainChords,
+    PracticeView? view,
   }) => PracticeState(
     speed: (speed ?? this.speed).clamp(0.5, 1.0),
     loopStart: clearLoop ? null : (loopStart ?? this.loopStart),
@@ -271,6 +286,7 @@ final class PracticeState {
     strum: clearStrum ? null : (validStrum(strum) ? strum!.toUpperCase() : this.strum),
     tempoFactor: validTempoFactor(tempoFactor) ? tempoFactor! : this.tempoFactor,
     mainChords: mainChords ?? this.mainChords,
+    view: view ?? this.view,
   );
 
   Map<String, Object?> toJson() => {
@@ -283,6 +299,7 @@ final class PracticeState {
     'strum': ?strum,
     if (tempoFactor != 1.0) 'tempo_factor': tempoFactor,
     'main_chords': ?mainChords,
+    if (view != PracticeView.timeline) 'practice_view': view.name,
   };
 
   factory PracticeState.fromJson(Map<String, Object?> json) {
@@ -332,6 +349,7 @@ final class PracticeState {
       strum: validStrum(rawStrum) ? (rawStrum as String).toUpperCase() : null,
       tempoFactor: validTempoFactor(json['tempo_factor']) ? (json['tempo_factor'] as num).toDouble() : 1.0,
       mainChords: json['main_chords'] is bool ? json['main_chords'] as bool : null,
+      view: PracticeView.parse(json['practice_view']),
     );
   }
 
@@ -348,10 +366,11 @@ final class PracticeState {
       reduce == other.reduce &&
       strum == other.strum &&
       tempoFactor == other.tempoFactor &&
-      mainChords == other.mainChords;
+      mainChords == other.mainChords &&
+      view == other.view;
 
   @override
-  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor, mainChords);
+  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor, mainChords, view);
 }
 
 /// Metadata stored in `entry.json` for one song in the library.

@@ -89,6 +89,41 @@ Song withCapo(Song s, int capo) {
   );
 }
 
+/// One solo section as guitar tab for the sheet and the PDF: its time and the tab's lines
+/// (high e on top; staves separated by an empty line).
+class SoloTab {
+  const SoloTab({required this.start, required this.end, required this.lines});
+  final double start, end;
+  final List<String> lines;
+}
+
+/// The melody's solo sections as tab, played the way the sheet is: with its capo and transpose
+/// (the sound moves with Transpose like the chords), simplified for beginners when Easy is on.
+/// [width] is the longest line in characters.
+List<SoloTab> soloTabs(Melody? melody, {required int capo, int transpose = 0, double? easyTempo, List<double> barStarts = const [], int width = 72}) {
+  if (melody == null) return const [];
+  final out = <SoloTab>[];
+  for (final section in melody.soloSections) {
+    var notes = melody.notesIn(section);
+    if (easyTempo != null && easyTempo > 0) notes = TabMapper.simplify(notes, tempoBpm: easyTempo);
+    if (notes.isEmpty) continue;
+    final tab = TabMapper.map(notes, capo: capo.clamp(0, 12), transpose: transpose.clamp(-24, 24), dropOutOfRange: true);
+    if (tab.isEmpty) continue;
+    final lines = ChordPro.tabSection(tab, barStarts: barStarts, maxLineWidth: width.clamp(16, 400)).lines;
+    if (lines.isEmpty) continue;
+    out.add(SoloTab(start: section.start, end: section.end, lines: [for (final l in lines) l.lyrics]));
+  }
+  return out;
+}
+
+/// A labelled stretch of the timeline (a sheet section, or a detected solo).
+class TimelineSpan {
+  const TimelineSpan(this.start, this.end, this.label, {this.solo = false});
+  final double start, end;
+  final String label;
+  final bool solo;
+}
+
 SheetResult computeSheet(Song base, SheetOptions o) {
   // the sheet without the recording's timeline (that one sounds; it is mapped below)
   var s = base.copyWith(clearTimeline: true).transpose(o.transpose);
@@ -756,6 +791,36 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Practice's view of the open song (Timeline or Big chord), kept per song.
+  PracticeView get practiceView => practiceState.view;
+
+  void setPracticeView(PracticeView v) {
+    if (v == practiceState.view) return;
+    // the open player's speed goes with it (a first practice.json keeps the default speed)
+    _savePractice(practiceState.copyWith(view: v, speed: practice?.speed));
+    notifyListeners();
+  }
+
+  /// The timeline's zoom: seconds visible (4, 8 or 16), for this session.
+  static const timelineZooms = [4.0, 8.0, 16.0];
+  double timelineSeconds = 8;
+
+  void setTimelineSeconds(double s) {
+    if (!timelineZooms.contains(s) || s == timelineSeconds) return;
+    timelineSeconds = s;
+    notifyListeners();
+  }
+
+  /// The tempo Easy simplifies the solo for (null: Easy off or no tempo).
+  double? get _easyTempo => options.easy ? shownTempo : null;
+
+  /// The open song's solos as tab, as the sheet is played.
+  List<SoloTab> soloTabsFor({int width = 72}) {
+    final s = sheet;
+    if (s == null) return const [];
+    return soloTabs(analysis?.melody, capo: s.capo, transpose: options.transpose, easyTempo: _easyTempo, barStarts: analysis?.downbeats ?? const [], width: width);
+  }
+
   void setEditing(bool on) {
     editing = on;
     notifyListeners();
@@ -856,6 +921,9 @@ class ChordsModel extends ChangeNotifier {
     }
     practice = c;
     c.retime(this);
+    // a song with a saved loop starts at its A
+    final a = c.loopA;
+    if (a != null && a < c.duration) c.position.value = a;
     try {
       current = library.markPlayed(currentId!);
     } on Object {
@@ -889,7 +957,20 @@ class ChordsModel extends ChangeNotifier {
     }
     File('$stem.pdf').writeAsBytesSync(pdf, flush: true);
     final s = sheet;
-    if (s != null) File('$stem.cho').writeAsStringSync(ChordPro.write(s.played));
+    if (s != null) {
+      final cho = StringBuffer(ChordPro.write(s.played));
+      // the solos as tab blocks after the chords
+      final tabs = soloTabsFor();
+      for (var i = 0; i < tabs.length; i++) {
+        cho.writeln();
+        cho.writeln('{start_of_tab: ${tabs.length == 1 ? 'Solo' : 'Solo ${i + 1}'}}');
+        for (final l in tabs[i].lines) {
+          cho.writeln(l);
+        }
+        cho.writeln('{end_of_tab}');
+      }
+      File('$stem.cho').writeAsStringSync(cho.toString());
+    }
     return '$stem.pdf';
   }
 
@@ -939,6 +1020,17 @@ class PracticeController extends ChangeNotifier {
 
   /// The chords as played, with their times.
   List<TimedChord> timeline = [];
+
+  /// The solo lane: the detected melody as tab (sorted by start, played as the sheet is) and the
+  /// solo sections.
+  List<TabNote> tab = const [];
+  List<MelodySection> solos = const [];
+
+  /// Where someone talks (a teacher in a lesson): shaded, no notes.
+  List<MelodySection> talks = const [];
+
+  /// Labels over the timeline: the sheet's sections (clock) or the detected solos (audio).
+  List<TimelineSpan> spans = const [];
   List<double> beats = [];
   double duration = 0;
   bool hasAudio = false;
@@ -976,6 +1068,7 @@ class PracticeController extends ChangeNotifier {
     }
     // the recording's beats read at half or double time (the clock's are already)
     if (hasAudio) beats = scaleBeats(beats, m.tempoFactor);
+    _retimeSolo(m, s);
     if (position.value > duration) position.value = 0;
     // a loop saved for a longer version of the song is dropped
     final a = loopA, b = loopB;
@@ -985,6 +1078,66 @@ class PracticeController extends ChangeNotifier {
       m._savePracticeTiming(clearLoop: true);
     }
     notifyListeners();
+  }
+
+  void _retimeSolo(ChordsModel m, SheetResult s) {
+    final melody = hasAudio ? m.analysis?.melody : null;
+    if (melody == null || melody.notes.isEmpty) {
+      tab = const [];
+      solos = const [];
+      talks = [
+        for (final x in melody?.sections ?? const <MelodySection>[])
+          if (x.kind == MelodySectionKind.speech) x,
+      ];
+    } else {
+      final speech = [for (final x in melody.sections) if (x.kind == MelodySectionKind.speech) x];
+      // talking is no solo: notes in it are left out
+      var notes = speech.isEmpty ? melody.notes : [for (final n in melody.notes) if (!speech.any((x) => x.containsTime(n.start))) n];
+      final easy = m._easyTempo;
+      if (easy != null && easy > 0) notes = TabMapper.simplify(notes, tempoBpm: easy);
+      tab = TabMapper.map(notes, capo: s.capo.clamp(0, 12), transpose: m.options.transpose.clamp(-24, 24), dropOutOfRange: true);
+      solos = melody.soloSections;
+      talks = [
+        for (final x in melody.sections)
+          if (x.kind == MelodySectionKind.speech) x,
+      ];
+    }
+    if (hasAudio) {
+      spans = [
+        for (var i = 0; i < solos.length; i++) TimelineSpan(solos[i].start, solos[i].end, solos.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1]), solo: true),
+      ];
+    } else {
+      // the clock plays the sheet's chords one bar each: a section spans its chords
+      final bar = timeline.isEmpty ? 0.0 : timeline.first.duration;
+      final out = <TimelineSpan>[];
+      var at = 0;
+      for (final x in s.played.sections) {
+        final n = x.lines.fold<int>(0, (a, l) => a + l.chords.length);
+        if (n > 0 && x.name.trim().isNotEmpty) out.add(TimelineSpan(at * bar, (at + n) * bar, x.name.trim(), solo: x.kind == SectionKind.solo));
+        at += n;
+      }
+      spans = out;
+    }
+  }
+
+  /// The tab note sounding at [t] (index into [tab]), -1 when none.
+  int noteAt(double t) {
+    // the last note starting at or before t
+    var lo = 0, hi = tab.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (tab[mid].start <= t + 1e-6) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    // overlapping notes: the latest one still sounding
+    for (var i = found; i >= 0 && i > found - 4; i--) {
+      if (t < tab[i].end) return i;
+    }
+    return -1;
   }
 
   /// The chord at [t] (index into the timeline), -1 before the first.

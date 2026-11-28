@@ -1,4 +1,6 @@
-// Practice: the beginner replay. Synced to the player's position:
+// Practice: the beginner replay, in two views (kept per song): Timeline (the default,
+// timeline_view.dart: a chords lane and a solo lane scrolling under a play line) or Big chord.
+// Big chord, synced to the player's position:
 // - a chord lane scrolling right → left (blocks as long as the chords, a play line, the A–B loop
 //   shaded, beat ticks with bigger downbeats);
 // - the current chord as a big diagram whose finger dots pop in one after another, a soft flash
@@ -20,6 +22,7 @@ import 'labels.dart';
 import 'model.dart';
 import 'sheet_page.dart' show TempoChoice;
 import 'theme.dart';
+import 'timeline_view.dart';
 
 class PracticePage extends StatefulWidget {
   const PracticePage({super.key, required this.model, required this.settings, required this.onBack});
@@ -104,8 +107,20 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     return KeyEventResult.ignored;
   }
 
+  /// Another song was opened while Practice shows: its player instead of the old one.
+  void _follow() {
+    final now = widget.model.practice ?? (widget.model.hasSong ? widget.model.openPractice() : null);
+    if (now == null || now == c) return;
+    c?.removeListener(_changed);
+    c = now
+      ..addListener(_changed)
+      ..position.addListener(_moved);
+    _shown = -2;
+  }
+
   @override
   Widget build(BuildContext context) {
+    _follow();
     final p = c;
     final m = widget.model;
     final sheet = m.sheet;
@@ -131,6 +146,8 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
           Expanded(
             child: p.timeline.isEmpty
                 ? Center(child: Text(tr('This song has no chords to practise yet.'), key: const ValueKey('practice-empty')))
+                : m.practiceView == PracticeView.timeline
+                ? TimelineView(key: const ValueKey('timeline-view'), controller: p, model: m, noteNames: noteNames, leftHanded: leftHanded)
                 : ValueListenableBuilder<double>(valueListenable: p.position, builder: (context, t, _) => _stage(context, p, t)),
           ),
           _transport(context, p),
@@ -138,6 +155,23 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
       ),
     );
   }
+
+  Widget _viewSwitch(BuildContext context) => SegmentedButton<PracticeView>(
+    key: const ValueKey('practice-view'),
+    showSelectedIcon: false,
+    style: const ButtonStyle(visualDensity: VisualDensity.compact),
+    // icons with their names as tooltips
+    segments: [
+      ButtonSegment(value: PracticeView.timeline, icon: const Icon(Icons.view_timeline_outlined, key: ValueKey('view-timeline')), tooltip: tr('Timeline')),
+      ButtonSegment(value: PracticeView.big, icon: const Icon(Icons.grid_on_outlined, key: ValueKey('view-big')), tooltip: tr('Big chord')),
+    ],
+    selected: {widget.model.practiceView},
+    onSelectionChanged: (v) {
+      widget.model.setPracticeView(v.first);
+      // the keys (Space, ← / →) stay with the page
+      focus.requestFocus();
+    },
+  );
 
   Widget _stage(BuildContext context, PracticeController p, double t) {
     final scheme = Theme.of(context).colorScheme;
@@ -335,13 +369,17 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
             children: [
               ValueListenableBuilder<double>(
                 valueListenable: p.position,
-                builder: (context, t, _) => Row(
+                // the view switch at the end of the seek row: it costs no height
+                child: _viewSwitch(context),
+                builder: (context, t, view) => Row(
                   children: [
                     Text(durationLabel(t), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
                     Expanded(
                       child: Slider(key: const ValueKey('practice-seek'), value: t.clamp(0, max(p.duration, .001)), max: max(p.duration, .001), onChanged: (v) => unawaited(p.seek(v))),
                     ),
                     Text(durationLabel(p.duration), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+                    const SizedBox(width: AppSpace.md),
+                    view!,
                   ],
                 ),
               ),

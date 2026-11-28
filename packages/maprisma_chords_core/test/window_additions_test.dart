@@ -103,6 +103,22 @@ Future<void> main() async {
       final old = PracticeState.fromJson(jsonDecode('{"speed": 0.5, "loop": {"a": 1, "b": 2}}') as Map<String, Object?>);
       expect([old.speed, old.loopStart, old.transpose, old.capo], [.5, 1.0, 0, null]);
     });
+
+    test('practice.json keeps the Practice view per song (timeline by default)', () {
+      final lib = SongLibrary(p.join(tmp.path, 'library'));
+      final e = lib.add(title: 'V', source: SongSource(kind: SourceKind.paste));
+      expect(lib.readPractice(e.id).view, PracticeView.timeline);
+      expect(const PracticeState().toJson().containsKey('practice_view'), isFalse);
+      lib.writePractice(e.id, const PracticeState(speed: .75).copyWith(view: PracticeView.big));
+      expect(lib.readPractice(e.id).view, PracticeView.big);
+      expect(lib.readPractice(e.id).speed, .75);
+      expect(const PracticeState(view: PracticeView.big).toJson()['practice_view'], 'big');
+      expect(const PracticeState(view: PracticeView.big), isNot(const PracticeState()));
+      // anything else falls back to the timeline
+      for (final bad in [null, 'BIG', 3, true, 'grid']) {
+        expect(PracticeState.fromJson({'practice_view': bad}).view, PracticeView.timeline, reason: '$bad');
+      }
+    });
   });
 
   test('interface languages: tr/trf, configureLanguage, the 8 catalogs', () {

@@ -254,6 +254,7 @@ class _SheetPageState extends State<SheetPage> {
       ..._aiCards(context),
       const SizedBox(height: AppSpace.lg),
       SheetText(song: played, noteNames: noteNames),
+      SoloTabsView(model: model),
     ],
   );
 
@@ -548,3 +549,45 @@ List<Object> sheetBlocks(SongSection s) {
 /// The diagram row's diagrams: large enough for beginners (about 1.6× the old 72 px), smaller
 /// on a narrow page.
 double diagramWidth(double pageWidth) => (pageWidth / 7 - AppSpace.lg).clamp(96.0, 140.0);
+
+/// The detected solos as guitar tab under the chords (monospace, high e on top), played as the
+/// sheet is (capo, transpose, Easy).
+class SoloTabsView extends StatelessWidget {
+  const SoloTabsView({super.key, required this.model});
+  final ChordsModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final style = TextStyle(fontFamily: monoFont(context), fontSize: 13, height: 1.25, color: scheme.onSurface);
+    return LayoutBuilder(
+      builder: (context, box) {
+        // as many characters as fit (a monospace character is about 0.6 of the size wide)
+        final char = MediaQuery.textScalerOf(context).scale(13) * .62;
+        final width = (box.maxWidth / char).floor().clamp(24, 160);
+        final tabs = model.soloTabsFor(width: width);
+        if (tabs.isEmpty) return const SizedBox.shrink();
+        return Column(
+          key: const ValueKey('solo-tabs'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < tabs.length; i++) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpace.md, bottom: AppSpace.xs),
+                child: Text(
+                  '${tabs.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1])} · ${durationLabel(tabs[i].start)}–${durationLabel(tabs[i].end)}',
+                  style: text.titleSmall?.copyWith(color: scheme.primary),
+                ),
+              ),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SelectableText(tabs[i].lines.join('\n'), key: ValueKey('solo-tab-$i'), style: style),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}

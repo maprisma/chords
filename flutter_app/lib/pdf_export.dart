@@ -22,6 +22,22 @@ List<String> pdfFacts(SheetResult sheet, Song base, {double? tempo, NoteNaming n
   if ((tempo ?? base.tempo) != null) trf('{0} BPM', [(tempo ?? base.tempo)!.round()]),
 ];
 
+/// Tab lines as staves (the empty lines between them dropped).
+List<List<String>> tabStaves(List<String> lines) {
+  final out = <List<String>>[[]];
+  for (final l in lines) {
+    if (l.isEmpty) {
+      if (out.last.isNotEmpty) out.add([]);
+    } else {
+      out.last.add(l);
+    }
+  }
+  return [for (final s in out) if (s.isNotEmpty) s];
+}
+
+/// Characters in a PDF tab line: the page's width in 9 pt monospace.
+const pdfTabWidth = 88;
+
 /// Bars as lead-sheet rows for the monospace PDF: four bars a row, "| A      | F#m    |".
 List<String> leadSheetRows(List<List<Chord>> bars, String Function(Chord) name, {int perRow = 4}) {
   final cells = [for (final b in bars) b.map(name).join(' ')];
@@ -93,7 +109,7 @@ String _latin1(String s) => String.fromCharCodes(s.runes.map((r) => r <= 0xff ? 
   return (top.toString().trimRight(), lyric);
 }
 
-Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, NoteNaming noteNames = NoteNaming.standard, PdfFonts? fonts, double? tempo}) async {
+Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, NoteNaming noteNames = NoteNaming.standard, PdfFonts? fonts, double? tempo, List<SoloTab> solos = const [], bool compress = true}) async {
   final f = fonts ?? PdfFonts.system();
   final clean = f.unicode ? (String s) => s : _latin1;
   final sans = f.sans ?? pw.Font.helvetica();
@@ -104,7 +120,8 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
   String name(Chord c) => chordName(c, noteNames);
   final facts = pdfFacts(sheet, base, tempo: tempo, noteNames: noteNames);
   const ink = PdfColor.fromInt(0xff1c1c1c), soft = PdfColor.fromInt(0xff6b6b6b), accent = PdfColor.fromInt(0xff1f5fbf);
-  final doc = pw.Document(title: clean(played.title), author: clean(played.artist), creator: 'Maprisma Chords');
+  final doc = pw.Document(title: clean(played.title), author: clean(played.artist), creator: 'Maprisma Chords', compress: compress);
+  final tabStyle = pw.TextStyle(font: mono, fontSize: 9, color: ink);
   final chordStyle = pw.TextStyle(font: monoBold, fontSize: 10.5, color: accent);
   final lyricStyle = pw.TextStyle(font: mono, fontSize: 10.5, color: ink);
   doc.addPage(pw.MultiPage(
@@ -154,6 +171,19 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
                 ],
               ),
             ),
+      ],
+      // the solos as tab under the chords
+      for (var i = 0; i < solos.length; i++) ...[
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 10, bottom: 4),
+          child: pw.Text(clean('${solos.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1])} · ${durationLabel(solos[i].start)}–${durationLabel(solos[i].end)}'), style: pw.TextStyle(font: bold, fontSize: 11, color: accent)),
+        ),
+        // one stave (six lines) never splits over two pages
+        for (final stave in tabStaves(solos[i].lines))
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(bottom: 6),
+            child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [for (final l in stave) pw.Text(clean(l), style: tabStyle)]),
+          ),
       ],
       pw.SizedBox(height: 18),
       pw.Text(clean(tr('Made with Maprisma Chords')), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
@@ -224,7 +254,7 @@ Future<String?> exportSheet(BuildContext context, ChordsModel model, Map<String,
   if (sheet == null || base == null) return null;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: namingOf(settings['note_names'] as String?), tempo: model.shownTempo);
+    final bytes = await buildSheetPdf(sheet, base, paper: settings['paper'] as String? ?? 'a4', leftHanded: settings['left_handed'] == true, noteNames: namingOf(settings['note_names'] as String?), tempo: model.shownTempo, solos: model.soloTabsFor(width: pdfTabWidth));
     final path = model.export(bytes);
     messenger
       ..hideCurrentSnackBar()

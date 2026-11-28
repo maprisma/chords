@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/chord_diagram.dart';
+import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
 import 'package:maprisma_chords/practice_page.dart';
 
 import 'helpers.dart';
 
+/// Practice in the Big chord view (these tests are about it; the timeline has its own).
 Future<void> openPractice(WidgetTester tester, ChordsTest w, String id) async {
   await w.state(tester).model.open(id);
   w.state(tester).home.currentState!.open(Section.practice);
+  await tester.pumpAndSettle();
+  w.state(tester).model.setPracticeView(PracticeView.big);
   await tester.pumpAndSettle();
 }
 
