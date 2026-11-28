@@ -113,7 +113,7 @@ List<Helper> get ownHelpers => [
     files: ['.claude/.credentials.json'],
     env: ['ANTHROPIC_API_KEY'],
     login: 'claude auth login',
-    note: 'No tools: it only reads what Maprisma Guitar Chords sends.',
+    note: 'No tools: it only reads what Maprisma Chords sends.',
     jail: null,
     web: (
       off: ['--tools', ''],

@@ -17,6 +17,7 @@ import 'practice_page.dart';
 import 'settings_page.dart';
 import 'sheet_page.dart';
 import 'theme.dart';
+import 'window.dart';
 
 /// The window's pages, in the sidebar's order.
 enum Section { library, sheet, practice, askAi, help, settings }
@@ -184,7 +185,8 @@ class ChordsHomeState extends State<ChordsHome> {
       ..showSnackBar(
         SnackBar(
           content: Text(n.text),
-          duration: n.action == null ? const Duration(seconds: 4) : const Duration(seconds: 12),
+          duration: n.action == null ? const Duration(seconds: 7) : const Duration(seconds: 12),
+          showCloseIcon: true,
           action: n.action == null ? null : SnackBarAction(label: n.action!, onPressed: n.onAction ?? () {}),
         ),
       );
@@ -206,9 +208,25 @@ class ChordsHomeState extends State<ChordsHome> {
   }
 
   Future<void> pasteFromClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text?.trim() ?? '';
-    if (text.isEmpty) return;
+    String text = '';
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      text = data?.text?.trim() ?? '';
+    } on Object catch (e) {
+      final fallback = (await AppWindow.clipboardText())?.trim() ?? '';
+      if (fallback.isEmpty) {
+        model.notice(trf('Could not read the clipboard: {0}', ['$e']));
+        return;
+      }
+      text = fallback;
+    }
+    if (text.isEmpty) {
+      text = (await AppWindow.clipboardText())?.trim() ?? '';
+    }
+    if (text.isEmpty) {
+      model.notice(tr('Nothing to paste: copy a YouTube link, audio file or chord sheet first.'));
+      return;
+    }
     await takeText(text);
   }
 
@@ -228,6 +246,10 @@ class ChordsHomeState extends State<ChordsHome> {
     }
   }
 
+  void _showProgressPage() {
+    if (mounted && section != Section.library) open(Section.library);
+  }
+
   /// A link imports, a chord sheet opens in the editor, a path (or a file manager's list of
   /// `file://` lines: the first one) imports that file.
   Future<void> takeText(String text) async {
@@ -236,10 +258,18 @@ class ChordsHomeState extends State<ChordsHome> {
       return;
     }
     final t = text.trim();
-    if (extractYouTubeVideoId(t) != null) return model.importUrl(t);
+    if (t.isEmpty) {
+      model.notice(tr('Nothing to paste: copy a YouTube link, audio file or chord sheet first.'));
+      return;
+    }
+    final ytUrl = findYouTubeUrl(t);
+    if (ytUrl != null) {
+      _showProgressPage();
+      return model.importUrl(ytUrl);
+    }
     final lines = [
       for (final l in t.split('\n'))
-        if (l.trim().isNotEmpty) l.trim(),
+        if (l.trim().isNotEmpty && !l.trim().startsWith('#')) l.trim(),
     ];
     if (lines.isNotEmpty && lines.every((l) => l.startsWith('file:'))) {
       final paths = [for (final l in lines) ?filePath(l)];
@@ -248,12 +278,22 @@ class ChordsHomeState extends State<ChordsHome> {
         return;
       }
       if (paths.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      _showProgressPage();
       return model.importFile(paths.first);
     }
-    if (lines.length == 1 && t.startsWith('/') && File(t).existsSync()) return model.importFile(t);
+    if (lines.length == 1 && (t.startsWith('/') || t.startsWith('~/'))) {
+      final home = Platform.environment['HOME'];
+      final path = (t.startsWith('~/') && home != null && home.isNotEmpty) ? '$home${t.substring(1)}' : t;
+      _showProgressPage();
+      return model.importFile(path);
+    }
+    if (isYouTubeHostUrl(t)) {
+      model.notice(tr('Could not import this YouTube link: it has no video ID. Copy the link of a single video, not a playlist or channel.'));
+      return;
+    }
     final uri = lines.length == 1 ? Uri.tryParse(t) : null;
     if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
-      model.notice(tr('Only YouTube links can be imported.'));
+      model.notice(tr('Only YouTube video links can be imported directly. Play it in your browser and press Listen instead.'));
       return;
     }
     await model.importText(t);
@@ -267,24 +307,30 @@ class ChordsHomeState extends State<ChordsHome> {
     final isWeb = RegExp(r'^https?://', caseSensitive: false);
     final web = [
       for (final f in d.files)
-        if (isWeb.hasMatch(f.path)) f.path,
+        if (isWeb.hasMatch(f.path.trim())) f.path.trim(),
     ];
     final local = [
       for (final f in d.files)
-        if (!isWeb.hasMatch(f.path)) f.path,
+        if (f.path.trim().isNotEmpty && !isWeb.hasMatch(f.path.trim())) f.path.trim(),
     ];
     if (local.isEmpty && web.isNotEmpty) {
-      unawaited(takeText(web.first));
+      final yt = web.map(findYouTubeUrl).whereType<String>().firstOrNull;
+      unawaited(takeText(yt ?? web.first));
       return;
     }
     if (local.isNotEmpty) {
       // the note first, so a refusal (not audio, busy) is the message that stays
       if (local.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      _showProgressPage();
       unawaited(model.importFile(local.first));
       return;
     }
     final raw = d.rawText?.trim();
-    if (raw != null && raw.isNotEmpty) unawaited(takeText(raw));
+    if (raw != null && raw.isNotEmpty) {
+      unawaited(takeText(raw));
+      return;
+    }
+    model.notice(tr('Nothing could be imported from that drop. Drop an audio file or YouTube link, or copy the link and press Paste.'));
   }
 
   Widget _page() => switch (section) {
@@ -298,6 +344,7 @@ class ChordsHomeState extends State<ChordsHome> {
         open(s);
       },
       onPaste: pasteFromClipboard,
+      onTakeText: takeText,
       onSetting: widget.onSetting,
       onHelp: () => open(Section.help),
     ),

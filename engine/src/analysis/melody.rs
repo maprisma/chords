@@ -155,12 +155,20 @@ pub struct Section {
     pub instrument: Option<SoloInstrument>,
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+pub const MELODY_CLASSIFIER_VERSION: u8 = 2;
+
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
     pub notes: Vec<Note>,
     pub sections: Vec<Section>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instruments: Vec<SoloInstrument>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub version: u8,
 }
 
 fn r3(x: f64) -> f64 {
@@ -317,7 +325,7 @@ impl Transcription {
             }
         }
         let instruments = present_instruments(&self.notes);
-        Melody { notes: self.notes, sections, instruments }
+        Melody { notes: self.notes, sections, instruments, version: MELODY_CLASSIFIER_VERSION }
     }
 }
 
@@ -1185,117 +1193,125 @@ fn extract_timbre(
 /// 0 = Guitar, 1 = Violin, 2 = Saxophone, 3 = Trumpet, 4 = Flute, 5 = Keys.
 const N_INST: usize = 6;
 
-/// Per-note log-likelihood scores `[guitar, violin, saxophone, trumpet, flute, keys]`.
-fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
-    let mut g = 0.30f32; // mild guitar prior in a guitar-focused app
-    let mut v = 0.0f32;
-    let mut sax = -0.55f32;
-    let mut trp = -0.65f32;
-    let mut flt = -0.65f32;
-    let mut k = -0.45f32;
-
-    // 1. Physical pitch ranges (hard vetoes + register likelihoods).
-    if tb.midi < 55.0 {
-        v -= 18.0;
-        g += 2.2;
+/// Soft clamped range log-likelihood penalty (never poisons an entire phrase like a -18 veto).
+fn range_ll(m: f32, lo: f32, hi: f32) -> f32 {
+    let d = if m < lo {
+        lo - m
+    } else if m > hi {
+        m - hi
     } else {
+        0.0
+    };
+    (-0.35 * d).max(-3.0)
+}
+
+/// Instrument-neutral per-note log-likelihood scores `[guitar, violin, saxophone, trumpet, flute, keys]`.
+fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
+    let mut g = 0.0f32;
+    let mut v = 0.0f32;
+    let mut sax = -0.35f32;
+    let mut trp = -0.45f32;
+    let mut flt = -0.45f32;
+    let mut k = -0.35f32;
+
+    // 1. Soft physical pitch ranges + register likelihoods.
+    g += range_ll(tb.midi, 40.0, 84.0);
+    v += range_ll(tb.midi, 55.0, 96.0);
+    sax += range_ll(tb.midi, 46.0, 78.0);
+    trp += range_ll(tb.midi, 52.0, 86.0);
+    flt += range_ll(tb.midi, 60.0, 96.0);
+    k += range_ll(tb.midi, 36.0, 96.0);
+
+    if tb.midi < 55.0 {
+        g += 1.4;
+    } else {
+        if tb.midi >= 64.0 {
+            v += 0.45;
+        }
         if tb.midi >= 70.0 {
-            v += 0.65;
+            v += 0.75;
         }
         if tb.midi >= 74.0 {
-            v += 1.25;
+            v += 1.15;
             g -= 0.35;
         }
         if tb.midi >= 78.0 {
-            v += 1.9;
-            g -= 0.8;
+            v += 1.65;
+            g -= 0.75;
         }
         if tb.midi >= 82.0 {
-            v += 2.6;
-            g -= 1.6;
+            v += 2.3;
+            g -= 1.4;
         }
-        if tb.midi < 62.0 {
-            v -= 1.3;
-            g += 0.7;
+        if tb.midi < 60.0 {
+            v -= 0.9;
+            g += 0.5;
         }
     }
-    if tb.midi > 86.0 {
-        g -= 3.0;
-    }
-
-    // Saxophone range (bari/tenor/alto C3..G5 = MIDI 46..79).
-    if tb.midi < 44.0 || tb.midi > 82.0 {
-        sax -= 18.0;
-    } else if (50.0..=72.0).contains(&tb.midi) {
-        sax += 0.55;
+    if (50.0..=72.0).contains(&tb.midi) {
+        sax += 0.45;
     } else if tb.midi >= 76.0 {
-        sax -= 1.2;
+        sax -= 0.9;
     }
-
-    // Trumpet range (E3..C6 = MIDI 52..86).
-    if tb.midi < 51.0 || tb.midi > 88.0 {
-        trp -= 18.0;
-    } else if (58.0..=81.0).contains(&tb.midi) {
-        trp += 0.50;
+    if (58.0..=81.0).contains(&tb.midi) {
+        trp += 0.45;
     }
-
-    // Flute range (C4..C7 = MIDI 60..96).
-    if tb.midi < 59.0 {
-        flt -= 18.0;
-    } else if tb.midi >= 64.0 {
-        flt += 0.55;
+    if tb.midi >= 64.0 {
+        flt += 0.45;
     }
 
     // 2. Attack envelope: bowed/blown vs plucked/struck.
-    if tb.swell || tb.attack_ms >= 55.0 {
-        v += 1.5;
-        sax += 0.9;
-        flt += 1.0;
-        g -= 0.5;
+    if tb.swell || tb.attack_ms >= 50.0 {
+        v += 1.65;
+        sax += 1.0;
+        flt += 1.1;
+        g -= 0.6;
         k -= 1.0;
-    } else if tb.dur_s >= 0.14 && tb.attack_ms <= 22.0 && tb.attacked && tb.sustain_db_s <= -4.5 {
-        g += 0.9;
-        k += 0.4;
-        v -= 0.6;
-        sax -= 0.8;
-        trp -= 0.7;
-        flt -= 0.9;
+    } else if tb.dur_s >= 0.14 && tb.attack_ms <= 22.0 && tb.attacked && tb.sustain_db_s <= -5.0 {
+        g += 1.1;
+        k += 0.45;
+        v -= 0.7;
+        sax -= 0.9;
+        trp -= 0.75;
+        flt -= 1.0;
     } else if tb.attack_ms >= 22.0 && tb.attack_ms <= 55.0 && tb.sustain_db_s >= -3.8 {
-        sax += 0.5;
-        trp += 0.6;
-        flt += 0.4;
+        v += 0.55;
+        sax += 0.55;
+        trp += 0.65;
+        flt += 0.45;
     }
 
     // 3. Sustain & harmonic profile (most informative on held notes >= 160 ms).
     if tb.dur_s >= 0.16 {
         if tb.sustain_db_s >= -3.5 {
-            v += 1.1;
-            sax += 1.0;
-            trp += 1.0;
-            flt += 1.0;
+            v += 1.35;
+            sax += 1.1;
+            trp += 1.1;
+            flt += 1.1;
+            g -= 0.35;
         } else if tb.sustain_db_s <= -8.5 {
-            g += 1.0;
-            v -= 0.9;
+            g += 1.25;
+            v -= 1.0;
             sax -= 1.4;
             trp -= 1.4;
             flt -= 1.4;
         }
-        if tb.tilt_drop_db <= 2.2 && tb.upper_ratio >= 0.25 {
-            v += 1.1;
+        if tb.tilt_drop_db <= 2.4 && tb.upper_ratio >= 0.22 {
+            v += 1.2;
         } else if tb.tilt_drop_db >= 5.5 {
-            g += 1.0;
-            v -= 0.9;
-            sax -= 1.1;
+            g += 1.15;
+            v -= 1.0;
+            sax -= 1.2;
             trp -= 1.4;
-            k += 0.3;
+            k += 0.35;
         }
 
         // Flute: dominant fundamental (pure airy tone, minimal upper harmonics).
         if tb.h1_share >= 0.62 && tb.upper_ratio <= 0.20 && tb.sustain_db_s >= -4.0 {
-            flt += 2.6;
-            v -= 0.6;
-            trp -= 1.8;
-            sax -= 1.2;
+            flt += 2.8;
+            v -= 2.2;
+            trp -= 2.2;
+            sax -= 1.6;
         } else if tb.upper_ratio >= 0.45 {
             flt -= 1.8;
         }
@@ -1323,24 +1339,24 @@ fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
         {
             sax += 2.1;
             if tb.midi < 72.0 {
-                sax += 0.6; // warm sax register vs higher violin
+                sax += 0.6;
             }
         }
     }
 
     // 4. Vibrato vs bend vs fixed-pitch grid.
-    if tb.vib_score >= 0.30 {
-        v += 1.7;
+    if tb.vib_score >= 0.28 {
+        v += 1.8;
         sax += 0.9;
         flt += 0.5;
         k -= 1.5;
     }
     if tb.bent {
-        g += 1.2;
+        g += 1.1;
         sax += 0.3;
         k -= 2.0;
-        if tb.midi < 76.0 {
-            v -= 0.8;
+        if tb.midi < 74.0 {
+            v -= 0.7;
         }
     } else if tb.dur_s >= 0.18 && tb.grid >= 0.92 && tb.vib_score < 0.10 && tb.attack_ms <= 24.0 {
         k += 1.3;
@@ -1351,20 +1367,35 @@ fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
     [g, v, sax, trp, flt, k]
 }
 
-/// Three-level phrase-smoothed solo instrument classification with conservative song-level gates
-/// so pure solo-guitar tracks stay 100% Guitar while multi-instrument recordings (violin, saxophone,
-/// trumpet, flute, keys, or two contrasting guitars) cleanly separate per instrument.
+fn phrase_median_midi(ph: &[usize], notes: &[Note]) -> f32 {
+    let mut ms: Vec<i32> = ph.iter().map(|&i| notes[i].midi).collect();
+    ms.sort_unstable();
+    ms[ms.len() / 2] as f32
+}
+
+/// Three-level pitch-and-time segmented solo instrument classification:
+/// 1. Splits phrases on BOTH time gap (>= 0.45 s) AND pitch jump (> 12 st from running median)
+///    so a stray low accompaniment note never poisons a high violin/wind phrase.
+/// 2. Duration-weighted trimmed-mean phrase scoring (drops worst 15% of duration per class)
+///    followed by phrase Viterbi smoothing.
+/// 3. Song-level gates & single-source plucked-guitar guard so solo guitar tracks stay 100% Guitar
+///    while multi-instrument tracks cleanly separate Guitar (or Guitar 1/2), Violin, Saxophone,
+///    Trumpet, Flute, and Keys.
 fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     let music_idx: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| !n.speech).map(|(i, _)| i).collect();
     if music_idx.is_empty() {
         return;
     }
-    // 1. Group non-speech notes into phrases (gap < 0.45 s).
+
+    // 1. Group non-speech notes into pitch-coherent phrases (gap < 0.45 s AND |midi - median| <= 12).
     let mut phrases: Vec<Vec<usize>> = Vec::new();
     let mut cur = vec![music_idx[0]];
     for &idx in &music_idx[1..] {
         let prev = *cur.last().unwrap();
-        if notes[idx].start - notes[prev].end < 0.45 {
+        let gap = notes[idx].start - notes[prev].end;
+        let med = phrase_median_midi(&cur, notes);
+        let jump = (notes[idx].midi as f32 - med).abs();
+        if gap < 0.45 && jump <= 12.0 {
             cur.push(idx);
         } else {
             phrases.push(cur);
@@ -1373,30 +1404,61 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     }
     phrases.push(cur);
 
-    // Sum weighted per-note LLR scores per phrase.
+    // Per-note scores + robust duration-weighted trimmed-mean phrase scores (drop lowest 15%).
     let mut ph_scores: Vec<[f32; N_INST]> = Vec::with_capacity(phrases.len());
     for ph in &phrases {
         let mut s = [0.0f32; N_INST];
-        for &idx in ph {
-            let ns = note_instrument_scores(&timbres[idx]);
-            let w = timbres[idx].weight;
-            for c in 0..N_INST {
-                s[c] += ns[c] * w;
+        let note_s: Vec<([f32; N_INST], f32)> = ph
+            .iter()
+            .map(|&idx| (note_instrument_scores(&timbres[idx]), timbres[idx].weight))
+            .collect();
+        let total_w: f32 = note_s.iter().map(|(_, w)| *w).sum();
+        for c in 0..N_INST {
+            if note_s.len() >= 4 {
+                let mut pairs: Vec<(f32, f32)> = note_s.iter().map(|(ns, w)| (ns[c], *w)).collect();
+                pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut drop_w = total_w * 0.15;
+                let mut kept_sum = 0.0f32;
+                let mut kept_w = 0.0f32;
+                for (val, w) in pairs {
+                    if drop_w >= w {
+                        drop_w -= w;
+                        continue;
+                    }
+                    let use_w = w - drop_w;
+                    drop_w = 0.0;
+                    kept_sum += val * use_w;
+                    kept_w += use_w;
+                }
+                s[c] = if kept_w > 0.0 { (kept_sum / kept_w) * total_w } else { 0.0 };
+            } else {
+                for &(ns, w) in &note_s {
+                    s[c] += ns[c] * w;
+                }
             }
         }
         ph_scores.push(s);
     }
 
-    // 2. Phrase-level Viterbi with switch penalty so solos don't flicker on fast articulation.
-    const SWITCH_COST: f32 = 4.5;
+    // 2. Phrase-level Viterbi with moderate switch cost (lower on big pitch leaps between phrases).
+    const BASE_SWITCH_COST: f32 = 3.2;
     let m = phrases.len();
     let mut dp = vec![[f32::NEG_INFINITY; N_INST]; m];
     let mut back = vec![[0usize; N_INST]; m];
     dp[0] = ph_scores[0];
     for i in 1..m {
+        let med_prev = phrase_median_midi(&phrases[i - 1], notes);
+        let med_cur = phrase_median_midi(&phrases[i], notes);
+        let gap = (notes[phrases[i][0]].start - notes[*phrases[i - 1].last().unwrap()].end).max(0.0) as f32;
+        // Switching instruments is much more likely across a large register leap or long pause.
+        let switch_cost = if (med_cur - med_prev).abs() >= 10.0 || gap >= 1.5 {
+            BASE_SWITCH_COST * 0.55
+        } else {
+            BASE_SWITCH_COST
+        };
         for c in 0..N_INST {
             for p in 0..N_INST {
-                let pen = if p == c { 0.0 } else { SWITCH_COST };
+                let pen = if p == c { 0.0 } else { switch_cost };
                 let cand = dp[i - 1][p] + ph_scores[i][c] - pen;
                 if cand > dp[i][c] {
                     dp[i][c] = cand;
@@ -1423,19 +1485,25 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     let mut held_cnt = [0usize; N_INST];
     let mut sig_cnt = [0usize; N_INST];
     let mut violin_high = 0usize;
+    let mut total_held = 0usize;
+    let mut total_plucked = 0usize;
 
     for (ph, &st) in phrases.iter().zip(&states) {
         for &idx in ph {
             let tb = &timbres[idx];
             n_cnt[st] += 1;
             dur_sum[st] += tb.dur_s;
-            if st == 1 && tb.midi >= 75.0 {
+            if st == 1 && tb.midi >= 74.0 {
                 violin_high += 1;
             }
             if tb.dur_s >= 0.18 {
+                total_held += 1;
+                if tb.sustain_db_s <= -5.5 && tb.tilt_drop_db >= 3.5 && !tb.swell {
+                    total_plucked += 1;
+                }
                 held_cnt[st] += 1;
                 let matches = match st {
-                    1 => tb.swell || tb.vib_score >= 0.28 || (tb.sustain_db_s >= -3.5 && tb.tilt_drop_db <= 2.5),
+                    1 => tb.swell || tb.vib_score >= 0.25 || (tb.sustain_db_s >= -3.8 && tb.tilt_drop_db <= 2.8),
                     2 => tb.sustain_db_s >= -3.8 && tb.h2_h3_share >= 0.42 && tb.upper_ratio >= 0.20 && tb.upper_ratio <= 0.75 && tb.tilt_drop_db <= 2.5,
                     3 => tb.sustain_db_s >= -3.8 && tb.upper_ratio >= 0.68 && tb.tilt_drop_db <= 0.8 && tb.h1_share <= 0.38,
                     4 => tb.sustain_db_s >= -4.0 && tb.h1_share >= 0.60 && tb.upper_ratio <= 0.22,
@@ -1449,13 +1517,26 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
         }
     }
 
-    let allow_violin = n_cnt[1] >= 18
-        && dur_sum[1] >= 3.5
-        && ((violin_high * 100 >= n_cnt[1] * 12) || (held_cnt[1] >= 6 && sig_cnt[1] * 100 >= held_cnt[1] * 25));
-    let allow_sax = n_cnt[2] >= 18 && dur_sum[2] >= 3.5 && held_cnt[2] >= 8 && sig_cnt[2] * 100 >= held_cnt[2] * 55;
-    let allow_trumpet = n_cnt[3] >= 18 && dur_sum[3] >= 3.5 && held_cnt[3] >= 8 && sig_cnt[3] * 100 >= held_cnt[3] * 55;
-    let allow_flute = n_cnt[4] >= 18 && dur_sum[4] >= 3.5 && held_cnt[4] >= 8 && sig_cnt[4] * 100 >= held_cnt[4] * 65;
-    let allow_keys = n_cnt[5] >= 18 && dur_sum[5] >= 3.5 && held_cnt[5] >= 8 && sig_cnt[5] * 100 >= held_cnt[5] * 80;
+    // Pure solo-guitar guard + song-level share gate:
+    // Each non-guitar instrument needs >= 18 notes, >= 4.0 s duration, AND either >= 10% of the
+    // song's melodic notes (or >= 12 s total) plus its acoustic timbre signature, so an overdriven
+    // solo electric guitar lesson never leaks stray Violin/Wind notes while real multi-instrument
+    // solos (e.g. Jean-Luc Ponty violin in Lotus Feet) come through cleanly across the whole track.
+    let total_music = music_idx.len().max(1);
+    let has_presence = |c: usize| {
+        n_cnt[c] >= 18
+            && dur_sum[c] >= 4.0
+            && (n_cnt[c] * 100 >= total_music * 10 || dur_sum[c] >= 12.0)
+    };
+    let single_plucked_guitar = total_held >= 20 && total_plucked * 100 >= total_held * 75 && violin_high < 12;
+
+    let allow_violin = !single_plucked_guitar
+        && has_presence(1)
+        && ((violin_high * 100 >= n_cnt[1] * 15) || (held_cnt[1] >= 8 && sig_cnt[1] * 100 >= held_cnt[1] * 30));
+    let allow_sax = !single_plucked_guitar && has_presence(2) && held_cnt[2] >= 8 && sig_cnt[2] * 100 >= held_cnt[2] * 55;
+    let allow_trumpet = !single_plucked_guitar && has_presence(3) && held_cnt[3] >= 8 && sig_cnt[3] * 100 >= held_cnt[3] * 55;
+    let allow_flute = !single_plucked_guitar && has_presence(4) && held_cnt[4] >= 8 && sig_cnt[4] * 100 >= held_cnt[4] * 65;
+    let allow_keys = !single_plucked_guitar && has_presence(5) && held_cnt[5] >= 8 && sig_cnt[5] * 100 >= held_cnt[5] * 80;
 
     let mut phrase_inst = Vec::with_capacity(phrases.len());
     for (ph, &st) in phrases.iter().zip(&states) {

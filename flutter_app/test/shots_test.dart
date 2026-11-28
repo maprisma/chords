@@ -155,13 +155,20 @@ void main() {
     await tester.pumpAndSettle();
     await saveShot(tester, 'dark-11-band-stacked');
 
-    // Switch to Violin solo + Bass clef notation transcript
+    // Switch to Violin solo + Bass clef notation transcript + Piano chord diagrams
+    w.state(tester).model.setChordDiagramMode('piano');
     w.state(tester).model.setSoloInstrument('violin');
     w.state(tester).model.setNotationInstrument('bass');
     await w.state(tester).model.practice!.seek(2.4);
     await tester.pumpAndSettle();
-    await saveShot(tester, 'dark-11b-violin-bass-notation');
+    await saveShot(tester, 'dark-11b-violin-piano-bass-notation');
 
+    // Silent window for Violin (seek to t=0.5 where only Guitar plays) -> shows jump overlay!
+    await w.state(tester).model.practice!.seek(0.5);
+    await tester.pumpAndSettle();
+    await saveShot(tester, 'dark-11c-violin-jump-overlay');
+
+    w.state(tester).model.setChordDiagramMode('guitar');
     w.state(tester).model.setSoloInstrument('all');
     w.state(tester).model.setNotationInstrument(null);
     w.state(tester).model.setTimelineSplit(true);

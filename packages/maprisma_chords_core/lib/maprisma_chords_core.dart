@@ -1,5 +1,5 @@
-/// Maprisma Guitar Chords' pure-Dart core: chord theory, Song model, ChordPro and
-/// chords-over-lyrics parsing, beginner simplifier, guitar voicing table,
+/// Maprisma Chords' pure-Dart core: chord theory, Song model, ChordPro and
+/// chords-over-lyrics parsing, beginner simplifier, chord voicing table,
 /// private song library, audio engine client, AI prompts, and CLI.
 library;
 

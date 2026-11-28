@@ -7,6 +7,7 @@ import 'package:maprisma_chords/band_lanes.dart';
 import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
 import 'package:maprisma_chords/notation_lane.dart';
+import 'package:maprisma_chords/piano_diagram.dart';
 import 'package:maprisma_chords/timeline_view.dart';
 
 import 'helpers.dart';
@@ -456,6 +457,72 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('help-page')), findsOneWidget);
       expect(find.byKey(const ValueKey('help-toggle-anim')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Multi-instrument piano diagrams & silent-window navigation', () {
+    test('pianoKeysForChord and pianoNotesReadout spell triads and 7ths cleanly', () {
+      final c = Chord.parse('C');
+      expect(pianoKeysForChord(c), [0, 4, 7]);
+      expect(pianoNotesReadout(c, NoteNaming.standard), 'C · E · G');
+
+      final am = Chord.parse('Am');
+      expect(pianoKeysForChord(am), [9, 12, 16]);
+      expect(pianoNotesReadout(am, NoteNaming.standard), 'A · C · E');
+
+      final g7 = Chord.parse('G7');
+      expect(pianoKeysForChord(g7), [7, 11, 14, 17]);
+    });
+
+    testWidgets('Guitar/Piano toggle switches diagrams on Practice dock & Sheet, and silent instrument window shows clickable Jump overlay', (tester) async {
+      late String id;
+      final a = TestEngine.demoAnalysis().copyWith(
+        melody: Melody(
+          version: 2,
+          instruments: const ['guitar', 'violin'],
+          notes: [
+            MelodyNote(start: 0.2, end: 0.9, midi: 64, velocity: 0.85, confidence: 0.9, instrument: 'guitar'),
+            MelodyNote(start: 1.0, end: 1.8, midi: 67, velocity: 0.85, confidence: 0.9, instrument: 'guitar'),
+            MelodyNote(start: 12.0, end: 13.0, midi: 76, velocity: 0.9, confidence: 0.95, instrument: 'violin'),
+            MelodyNote(start: 13.0, end: 14.0, midi: 79, velocity: 0.9, confidence: 0.95, instrument: 'violin'),
+          ],
+          sections: [
+            MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo, instrument: 'guitar'),
+            MelodySection(start: 12.0, end: 14.0, kind: MelodySectionKind.solo, instrument: 'violin'),
+          ],
+        ),
+      );
+      final w = await openWindow(tester, size: const Size(1280, 820), before: (w) => id = addAudioSong(w, title: 'Lotus Feet', analysis: a));
+      await w.state(tester).model.open(id);
+
+      // Sheet: toggle Guitar -> Piano chord diagrams
+      w.state(tester).home.currentState!.open(Section.sheet);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('sheet-chord-mode')), findsOneWidget);
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('sheet-chord-mode')), matching: find.text('Piano')));
+      await tester.pumpAndSettle();
+      expect(w.state(tester).model.chordDiagramMode, 'piano');
+      expect(find.byType(PianoChordDiagram), findsWidgets);
+
+      // Practice: Piano chord mode persists, activity strip renders, and Violin at t=0.5 shows jump overlay!
+      w.state(tester).home.currentState!.open(Section.practice);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dock-chord-mode')), findsOneWidget);
+      expect(find.byKey(const ValueKey('practice-activity-strip')), findsOneWidget);
+
+      w.state(tester).model.setSoloInstrument('violin');
+      await w.state(tester).model.practice!.seek(0.5);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('solo-window-jump')), findsOneWidget);
+      expect(find.text('Violin not playing here'), findsOneWidget);
+      expect(find.byKey(const ValueKey('solo-jump-next')), findsOneWidget);
+
+      // Clicking Next Violin jumps straight to Violin's phrase at 12.0 s!
+      await tester.tap(find.byKey(const ValueKey('solo-jump-next')));
+      await tester.pumpAndSettle();
+      expect(w.state(tester).model.practice!.position.value, closeTo(12.0, 0.25));
+      expect(find.byKey(const ValueKey('solo-window-jump')), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

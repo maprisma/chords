@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -205,5 +207,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(w.opened, [url]);
     expect(tester.takeException(), isNull);
+  });
+
+  group('YouTube paste, right-click Paste menu, drop & clear import errors', () {
+    testWidgets('right-clicking drop zone opens Paste context menu with tooltip and imports YouTube link', (tester) async {
+      final w = await openWindow(tester);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': 'youtube.com/watch?v=dQw4w9WgXcQ'};
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+      // Right-click on the drop zone header (not inside the TextField)
+      final header = find.text('Drop an audio file or paste a YouTube link');
+      final center = tester.getCenter(header);
+      await tester.tapAt(center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('context-paste')), findsOneWidget);
+      expect(find.text('YouTube link, file path or chord sheet (Ctrl+V)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('context-paste')));
+      await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
+      expect(w.engine.calls.first, 'load https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('empty clipboard, playlist URL, non-YouTube URL and empty drop each explain why import failed', (tester) async {
+      final w = await openWindow(tester);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': ''};
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+      // 1. Empty clipboard via Paste button
+      final notices = <String>[];
+      final sub = w.state(tester).model.notices.listen((n) => notices.add(n.text));
+      addTearDown(sub.cancel);
+      await tester.tap(find.byKey(const ValueKey('paste-link')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(notices, contains('Nothing to paste: copy a YouTube link, audio file or chord sheet first.'));
+      expect(find.text('Nothing to paste: copy a YouTube link, audio file or chord sheet first.'), findsOneWidget);
+
+      // 2. YouTube playlist URL (no single video ID)
+      await w.state(tester).home.currentState!.takeText('https://www.youtube.com/playlist?list=PL123');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('no video ID'), findsOneWidget);
+
+      // 3. Non-YouTube web URL
+      await w.state(tester).home.currentState!.takeText('https://example.com/some-song');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Only YouTube video links'), findsOneWidget);
+
+      // 4. Empty drop payload
+      w.state(tester).home.currentState!.dropped(const DropDoneDetails(files: [], localPosition: Offset.zero, globalPosition: Offset.zero));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Nothing could be imported from that drop'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('pasting a YouTube link into the Quick-Add box switches the action button to Import', (tester) async {
+      final w = await openWindow(tester);
+      await tester.enterText(find.byKey(const ValueKey('ask-field')), 'https://youtu.be/dQw4w9WgXcQ?si=123');
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byKey(const ValueKey('ask-go')), matching: find.text('Import')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('ask-go')));
+      await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
+      expect(w.engine.calls.first, 'load https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    });
   });
 }

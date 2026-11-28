@@ -75,8 +75,8 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       _FeatureCardData(
         keyId: 'help-timeline',
         icon: Icons.view_timeline_outlined,
-        title: tr('Guitar chords, solo tab and notation'),
-        body: tr('Synced guitar chord diagrams, 6-string solo tab and treble notation scroll under the play line, with optional bass and drums cards. Stack or split side by side.'),
+        title: tr('Chords, multi-instrument solos and notation'),
+        body: tr('Synced guitar and piano chord diagrams, per-instrument solo timelines (guitar, violin, sax, trumpet, flute, keys) and notation scroll under the play line, with optional bass and drums cards. Stack or split side by side.'),
         painter: (t) => _TimelineDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
       _FeatureCardData(
@@ -97,7 +97,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
         keyId: 'help-export',
         icon: Icons.picture_as_pdf_outlined,
         title: tr('Edit, check with AI and export'),
-        body: tr('Tweak the ChordPro sheet beside a live preview, let your AI helper suggest chord fixes and strumming patterns, and export clean PDFs with solo tabs.'),
+        body: tr('Tweak the ChordPro sheet beside a live preview, let your AI helper suggest chord fixes, voicings and practice tips for any instrument, and export clean PDFs with solo tabs.'),
         painter: (t) => _SheetAiDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
     ];
@@ -119,7 +119,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       children: [
         WindowHeader(
           title: tr('Help'),
-          subtitle: tr('Interactive tour of Maprisma Guitar Chords’ features and shortcuts.'),
+          subtitle: tr('Interactive tour of Maprisma Chords’ features and shortcuts.'),
           tr: tr,
           backKey: const ValueKey('help-back'),
           onBack: widget.onBack,

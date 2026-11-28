@@ -1,8 +1,20 @@
+import 'package:flutter/services.dart';
 import 'package:maprisma_ui/window.dart';
 
 /// The native window (linux/runner/my_application.cc, "maprisma-chords/window").
 abstract final class AppWindow {
   static final _channel = WindowChannel('maprisma-chords/window');
+  static const _raw = MethodChannel('maprisma-chords/window');
+
+  /// GTK3 clipboard fallback (reads text/uri-list and UTF-8 text when Flutter's
+  /// Clipboard.getData returns empty on Linux/Wayland); null when unavailable.
+  static Future<String?> clipboardText() async {
+    try {
+      return await _raw.invokeMethod<String>('clipboard').timeout(const Duration(milliseconds: 400), onTimeout: () => null);
+    } on Object {
+      return null;
+    }
+  }
 
   /// Calls from the runner: a second start's words ("open") and the close button while the
   /// guard is on ("close-request").

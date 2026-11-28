@@ -140,7 +140,7 @@ void main() {
       final w = await openWindow(tester);
       home(tester, w).dropped(DropDoneDetails(files: [DropItemFile('HTTPS://www.youtube.com/watch?v=dQw4w9WgXcQ')], localPosition: Offset.zero, globalPosition: Offset.zero));
       await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
-      expect(w.engine.calls.first, startsWith('load HTTPS://'));
+      expect(w.engine.calls.first, 'load https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     });
 
     testWidgets('a saved loop starting below 0 is dropped', (tester) async {

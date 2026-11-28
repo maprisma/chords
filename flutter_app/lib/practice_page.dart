@@ -20,6 +20,7 @@ import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'piano_diagram.dart';
 import 'sheet_page.dart' show TempoChoice;
 import 'theme.dart';
 import 'timeline_view.dart';
@@ -103,6 +104,14 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     if (e.logicalKey == LogicalKeyboardKey.arrowRight) {
       unawaited(p.step(1));
       return KeyEventResult.handled;
+    }
+    if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.keyN || e.logicalKey == LogicalKeyboardKey.keyP)) {
+      final (prev, next) = p.adjacentSpans(widget.model.soloInstrument, p.position.value);
+      final target = e.logicalKey == LogicalKeyboardKey.keyN ? next : prev;
+      if (target != null) {
+        unawaited(p.seek(target));
+        return KeyEventResult.handled;
+      }
     }
     return KeyEventResult.ignored;
   }
@@ -263,7 +272,9 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                                     height: big * 1.35,
                                     child: Center(child: Text(i < 0 ? tr('Get ready…') : tr('No chord'), style: text.titleMedium)),
                                   )
-                                : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value),
+                                : (widget.model.chordDiagramMode == 'piano'
+                                      ? PianoChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), noteNames: noteNames, width: big * 1.15, highlight: true)
+                                      : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value)),
                           );
                         },
                       ),
@@ -290,7 +301,9 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                                     ? Text('—', style: text.headlineSmall)
                                     : FittedBox(
                                         fit: BoxFit.scaleDown,
-                                        child: ChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded),
+                                        child: widget.model.chordDiagramMode == 'piano'
+                                            ? PianoChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), noteNames: noteNames, width: big * .48, showNotes: false)
+                                            : ChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded),
                                       ),
                               ),
                             ),
@@ -401,7 +414,32 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                       children: [
                         if (times) Text(durationLabel(t), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
                         Expanded(
-                          child: Slider(key: const ValueKey('practice-seek'), value: t.clamp(0, max(p.duration, .001)), max: max(p.duration, .001), onChanged: (v) => unawaited(p.seek(v))),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Slider(key: const ValueKey('practice-seek'), value: t.clamp(0, max(p.duration, .001)), max: max(p.duration, .001), onChanged: (v) => unawaited(p.seek(v))),
+                              if (p.duration > 0 && p.activitySpansFor(widget.model.soloInstrument).isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                                  child: SizedBox(
+                                    key: const ValueKey('practice-activity-strip'),
+                                    height: 4,
+                                    child: CustomPaint(
+                                      painter: _ActivityStripPainter(
+                                        duration: p.duration,
+                                        allSpans: p.activitySpansFor('all'),
+                                        activeSpans: p.activitySpansFor(widget.model.soloInstrument),
+                                        accent: widget.model.soloInstrument == 'all'
+                                            ? Theme.of(context).colorScheme.primary
+                                            : Theme.of(context).colorScheme.tertiary,
+                                        muted: Theme.of(context).colorScheme.outlineVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                         if (times) Text(durationLabel(p.duration), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
                         const SizedBox(width: AppSpace.sm),
@@ -608,4 +646,43 @@ class CountdownRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(CountdownRingPainter old) => old.progress != progress || old.color != color || old.urgent != urgent;
+}
+
+/// Thin presence strip under the seek slider showing where the selected instrument plays.
+class _ActivityStripPainter extends CustomPainter {
+  const _ActivityStripPainter({
+    required this.duration,
+    required this.allSpans,
+    required this.activeSpans,
+    required this.accent,
+    required this.muted,
+  });
+
+  final double duration;
+  final List<(double, double)> allSpans;
+  final List<(double, double)> activeSpans;
+  final Color accent, muted;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (duration <= 0) return;
+    final track = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(2));
+    canvas.drawRRect(track, Paint()..color = muted.withValues(alpha: .28));
+    final dimPaint = Paint()..color = muted.withValues(alpha: .55);
+    for (final (s, e) in allSpans) {
+      final x1 = (s / duration * size.width).clamp(0.0, size.width);
+      final x2 = max(x1 + 2.0, (e / duration * size.width).clamp(0.0, size.width));
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(x1, 0, x2, size.height), const Radius.circular(2)), dimPaint);
+    }
+    final activePaint = Paint()..color = accent;
+    for (final (s, e) in activeSpans) {
+      final x1 = (s / duration * size.width).clamp(0.0, size.width);
+      final x2 = max(x1 + 3.0, (e / duration * size.width).clamp(0.0, size.width));
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(x1, 0, x2, size.height), const Radius.circular(2)), activePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ActivityStripPainter old) =>
+      old.duration != duration || old.accent != accent || old.activeSpans.length != activeSpans.length || old.allSpans.length != allSpans.length;
 }

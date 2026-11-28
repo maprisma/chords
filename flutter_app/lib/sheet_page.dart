@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
@@ -9,6 +10,7 @@ import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
 import 'pdf_export.dart';
+import 'piano_diagram.dart';
 import 'theme.dart';
 
 /// The open song: a diagram of every chord, then chords over the lyrics (or bars). The toolbar
@@ -147,12 +149,14 @@ class _SheetPageState extends State<SheetPage> {
             noteNames: noteNames,
             leftHanded: leftHanded,
             capo: sheet.capo,
+            chordMode: model.chordDiagramMode,
+            onChordMode: model.setChordDiagramMode,
             onClose: () => model.setPreviewChord(null),
             onAskAi: widget.onAskAi == null
                 ? null
                 : (name) => widget.onAskAi!(
                     category: 'chords',
-                    prompt: trf('How do I play {0} easily on guitar and switch to it smoothly?', [name]),
+                    prompt: trf('How do I play {0} easily and switch to it smoothly?', [name]),
                   ),
           ),
       ],
@@ -253,12 +257,17 @@ class _SheetPageState extends State<SheetPage> {
     final lines = MediaQuery.textScalerOf(context).scale(16) * 1.5;
     final scheme = Theme.of(context).colorScheme;
     final r = cornerSizes(context).small;
+    final isPiano = model.chordDiagramMode == 'piano';
     return LayoutBuilder(
       builder: (context, box) {
         final width = diagramWidth(box.maxWidth);
+        final pianoW = max(124.0, width * 1.38);
+        final rowH = isPiano
+            ? (pianoW * 0.44).clamp(32.0, 74.0) + lines * 2 + AppSpace.sm + (interactive ? 14 : 0)
+            : width * 1.15 + lines * 2 + AppSpace.sm + (interactive ? 12 : 0);
         return SizedBox(
           key: const ValueKey('diagram-row'),
-          height: width * 1.15 + lines * 2 + AppSpace.sm + (interactive ? 12 : 0),
+          height: rowH,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: chords.length,
@@ -266,14 +275,23 @@ class _SheetPageState extends State<SheetPage> {
             itemBuilder: (context, i) {
               final c = chords[i];
               final selected = interactive && model.previewChord == c;
-              final diagram = ChordDiagram(
-                key: ValueKey('diagram-$c'),
-                chord: c,
-                label: chordName(c, noteNames),
-                width: width,
-                leftHanded: leftHanded,
-                highlight: selected,
-              );
+              final diagram = isPiano
+                  ? PianoChordDiagram(
+                      key: ValueKey('diagram-$c'),
+                      chord: c,
+                      label: chordName(c, noteNames),
+                      noteNames: noteNames,
+                      width: pianoW,
+                      highlight: selected,
+                    )
+                  : ChordDiagram(
+                      key: ValueKey('diagram-$c'),
+                      chord: c,
+                      label: chordName(c, noteNames),
+                      width: width,
+                      leftHanded: leftHanded,
+                      highlight: selected,
+                    );
               if (!interactive) return diagram;
               return Material(
                 color: selected ? scheme.primary.withValues(alpha: .12) : Colors.transparent,
@@ -307,12 +325,30 @@ class _SheetPageState extends State<SheetPage> {
           _SheetCard(
             key: const ValueKey('sheet-diagrams-card'),
             toggleKey: const ValueKey('toggle-sheet-diagrams'),
-            icon: Icons.grid_on_outlined,
-            title: tr('Guitar chords'),
+            icon: model.chordDiagramMode == 'piano' ? Icons.piano_outlined : Icons.grid_on_outlined,
+            title: tr('Chord diagrams'),
             badge: '${distinct.length}',
             open: model.showSheetDiagrams,
             onToggle: () => model.toggleSheetSection('diagrams'),
-            child: _diagramRow(context, played, interactive: true),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SegmentedButton<String>(
+                  key: const ValueKey('sheet-chord-mode'),
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: [
+                    ButtonSegment(value: 'guitar', icon: const Icon(Icons.grid_on_outlined, size: 15), label: Text(tr('Guitar'))),
+                    ButtonSegment(value: 'piano', icon: const Icon(Icons.piano_outlined, size: 15), label: Text(tr('Piano'))),
+                  ],
+                  selected: {model.chordDiagramMode},
+                  onSelectionChanged: (v) => model.setChordDiagramMode(v.first),
+                ),
+                const SizedBox(height: AppSpace.sm),
+                _diagramRow(context, played, interactive: true),
+              ],
+            ),
           ),
         ..._aiCards(context),
         const SizedBox(height: AppSpace.md),
@@ -321,7 +357,7 @@ class _SheetPageState extends State<SheetPage> {
           toggleKey: const ValueKey('toggle-sheet-chords'),
           icon: Icons.music_note_outlined,
           title: tr('Chords'),
-          badge: tr('Click a chord for guitar fingering'),
+          badge: tr('Click a chord for fingering'),
           open: model.showSheetChords,
           onToggle: () => model.toggleSheetSection('chords'),
           child: SheetText(song: played, noteNames: noteNames, selected: model.previewChord, onSelectChord: _togglePreview),
@@ -800,7 +836,8 @@ class _SheetCard extends StatelessWidget {
   }
 }
 
-/// Pinned guitar handling / fingering preview shown when clicking any chord on the Sheet page.
+/// Pinned chord voicing / fingering preview (Guitar fretboard or Piano keys) shown when clicking
+/// any chord on the Sheet page.
 class _GuitarHandlingPreview extends StatefulWidget {
   const _GuitarHandlingPreview({
     super.key,
@@ -808,6 +845,8 @@ class _GuitarHandlingPreview extends StatefulWidget {
     required this.noteNames,
     required this.leftHanded,
     required this.capo,
+    required this.chordMode,
+    required this.onChordMode,
     required this.onClose,
     this.onAskAi,
   });
@@ -816,6 +855,8 @@ class _GuitarHandlingPreview extends StatefulWidget {
   final NoteNaming noteNames;
   final bool leftHanded;
   final int capo;
+  final String chordMode;
+  final ValueChanged<String> onChordMode;
   final VoidCallback onClose;
   final ValueChanged<String>? onAskAi;
 
@@ -861,15 +902,25 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                 child: LayoutBuilder(
                   builder: (context, box) {
                     final narrow = box.maxWidth < 520;
-                    final diagram = ChordDiagram(
-                      key: const ValueKey('chord-preview-diagram'),
-                      chord: widget.chord,
-                      label: name,
-                      width: narrow ? 88 : 108,
-                      leftHanded: widget.leftHanded,
-                      highlight: true,
-                      shapeOf: (_) => shape,
-                    );
+                    final isPiano = widget.chordMode == 'piano';
+                    final diagram = isPiano
+                        ? PianoChordDiagram(
+                            key: const ValueKey('chord-preview-diagram'),
+                            chord: widget.chord,
+                            label: name,
+                            noteNames: widget.noteNames,
+                            width: narrow ? 148 : 196,
+                            highlight: true,
+                          )
+                        : ChordDiagram(
+                            key: const ValueKey('chord-preview-diagram'),
+                            chord: widget.chord,
+                            label: name,
+                            width: narrow ? 88 : 108,
+                            leftHanded: widget.leftHanded,
+                            highlight: true,
+                            shapeOf: (_) => shape,
+                          );
                     final details = Column(
                       key: const ValueKey('chord-preview-guide'),
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -884,15 +935,26 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Text(name, style: text.titleLarge?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
-                                  if (shape != null)
+                                  SegmentedButton<String>(
+                                    key: const ValueKey('preview-mode-toggle'),
+                                    showSelectedIcon: false,
+                                    style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                                    segments: [
+                                      ButtonSegment(value: 'guitar', label: Text(tr('Guitar'))),
+                                      ButtonSegment(value: 'piano', label: Text(tr('Piano'))),
+                                    ],
+                                    selected: {widget.chordMode},
+                                    onSelectionChanged: (v) => widget.onChordMode(v.first),
+                                  ),
+                                  if (!isPiano && shape != null)
                                     _badge(
                                       context,
                                       shape.barre != null ? tr('Barre chord') : tr('Open chord'),
                                       accent: shape.barre == null,
                                     ),
-                                  if (shape != null && shape.baseFret > 1) _badge(context, trf('fret {0}', [shape.baseFret])),
-                                  if (widget.capo > 0) _badge(context, trf('Capo {0}', [widget.capo])),
-                                  if (hasAlt)
+                                  if (!isPiano && shape != null && shape.baseFret > 1) _badge(context, trf('fret {0}', [shape.baseFret])),
+                                  if (!isPiano && widget.capo > 0) _badge(context, trf('Capo {0}', [widget.capo])),
+                                  if (!isPiano && hasAlt)
                                     SegmentedButton<bool>(
                                       key: const ValueKey('preview-voicing-toggle'),
                                       showSelectedIcon: false,
@@ -925,7 +987,17 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                           ],
                         ),
                         const SizedBox(height: AppSpace.sm),
-                        if (shape == null)
+                        if (isPiano) ...[
+                          Text(
+                            trf('Notes: {0}', [pianoNotesReadout(widget.chord, widget.noteNames)]),
+                            style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            tr('Root key is marked with a solid dot; play the chord tones together or arpeggiate.'),
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ] else if (shape == null)
                           Text(tr('No diagram for this chord'), style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant))
                         else ...[
                           Wrap(

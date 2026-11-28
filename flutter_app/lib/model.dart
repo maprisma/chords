@@ -148,6 +148,7 @@ String instrumentDisplayName(String id) => switch (id) {
   'flute' => tr('Flute'),
   'keys' => tr('Keys'),
   'bass' => tr('Bass'),
+  'drums' => tr('Drums'),
   _ => tr('Lead'),
 };
 
@@ -186,6 +187,7 @@ class ChordsModel extends ChangeNotifier {
     showSheetDiagrams = s['sheet_diagrams'] != false;
     showSheetChords = s['sheet_chords'] != false;
     showSheetSolo = s['sheet_solo'] != false;
+    chordDiagramMode = s['chord_mode'] == 'piano' ? 'piano' : 'guitar';
     try {
       library.emptyTrash();
     } on Object {
@@ -429,24 +431,29 @@ class ChordsModel extends ChangeNotifier {
 
   /// A YouTube link: one already in the library opens; else it is downloaded and analysed.
   Future<void> importUrl(String url) async {
-    final existing = library.findByYouTubeUrl(url);
+    final normalized = normalizeYouTubeUrl(url);
+    if (normalized == null) {
+      notice(tr('Could not import this YouTube link: it has no valid video ID. Copy the link of a single video.'));
+      return;
+    }
+    final existing = library.findByYouTubeUrl(normalized);
     if (existing != null) {
       await open(existing.id);
       notice(tr('This video is already in your library.'));
       onOpenPage?.call('sheet');
       return;
     }
-    final j = ImportJob(url, stage: 'download');
+    final j = ImportJob(normalized, stage: 'download');
     if (!_startJob(j)) return;
     try {
       await _stopMelody();
       if (j.cancelled) return;
       var entry = library.add(
         title: tr('YouTube song'),
-        source: SongSource(kind: SourceKind.youtube, url: url.trim()),
+        source: SongSource(kind: SourceKind.youtube, url: normalized),
       );
       j.entryId = entry.id;
-      final loaded = await engine.loadUrl(url.trim(), destDir: library.entryDir(entry.id));
+      final loaded = await engine.loadUrl(normalized, destDir: library.entryDir(entry.id));
       if (j.cancelled) return;
       _loaded = entry.id;
       final title = loaded.title;
@@ -459,7 +466,7 @@ class ChordsModel extends ChangeNotifier {
       _endJob();
       if (e is EngineError && e.code == 'youtube_unavailable') {
         // play it in the browser and record what the desktop plays
-        notice(e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}', action: tr('Listen instead'), onAction: () => unawaited(listenInstead(url.trim())));
+        notice(e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}', action: tr('Listen instead'), onAction: () => unawaited(listenInstead(normalized)));
       } else {
         notice(errorText(e));
       }
@@ -763,7 +770,8 @@ class ChordsModel extends ChangeNotifier {
     // Songs analysed before melody/band/per-instrument detection existed get filled in
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
-        (analysis!.melody == null || (analysis!.melody!.notes.length >= 20 && analysis!.melody!.instruments.isEmpty));
+        (analysis!.melody == null ||
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 2)));
     final needsBand = analysis != null && analysis!.band == null;
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
@@ -887,6 +895,21 @@ class ChordsModel extends ChangeNotifier {
 
   /// Which collapsible Sheet sections are expanded (persisted).
   late bool showSheetDiagrams, showSheetChords, showSheetSolo;
+
+  /// Chord diagram display mode across Practice & Sheet: `'guitar'` or `'piano'` (persisted).
+  late String chordDiagramMode;
+
+  void setChordDiagramMode(String mode) {
+    final next = mode == 'piano' ? 'piano' : 'guitar';
+    if (chordDiagramMode == next) return;
+    chordDiagramMode = next;
+    try {
+      services.settings.set('chord_mode', next);
+    } on Object {
+      // kept for this session
+    }
+    notifyListeners();
+  }
 
   void toggleSheetSection(String section) {
     final bool next;
@@ -1017,7 +1040,8 @@ class ChordsModel extends ChangeNotifier {
     try {
       await _ensureLoaded(id);
       if (_disposed || _melodyCancelled || currentId != id || busy) return;
-      final needsMelody = initial.melody == null || (initial.melody!.notes.length >= 20 && initial.melody!.instruments.isEmpty);
+      final needsMelody = initial.melody == null ||
+          (initial.melody!.notes.length >= 20 && (initial.melody!.instruments.isEmpty || initial.melody!.version < 2));
       final Melody? m = needsMelody ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
       if (_disposed || _melodyCancelled) return;
       BandAnalysis? b;
@@ -1122,7 +1146,7 @@ class ChordsModel extends ChangeNotifier {
   GuitarCoachResult? coachAnswer;
   String? coachError;
 
-  Future<void> askGuitarCoach(String question, {String category = 'chords', String? language}) async {
+  Future<void> askGuitarCoach(String question, {String category = 'chords', String? instrument, String? language}) async {
     final q = question.trim();
     if (q.isEmpty || askingCoach) return;
     askingCoach = true;
@@ -1135,6 +1159,8 @@ class ChordsModel extends ChangeNotifier {
       final res = await services.ai.guitarCoach(
         question: q,
         category: category,
+        instrument: instrument,
+        detectedInstruments: practice?.soloInstruments ?? const [],
         songTitle: b?.title,
         artist: b?.artist,
         chords: s?.played.distinctChords ?? const [],
@@ -1583,8 +1609,75 @@ class PracticeController extends ChangeNotifier {
   /// Per-note talking flags matching [tabFor].
   List<bool> inTalkFor(String instrument) => instrument == 'all' ? inTalk : (inTalkByInstrument[instrument] ?? const []);
 
-  /// Melodic notes for [instrument] (for Violin / Keys / Notation transcript).
+  /// Melodic notes for [instrument] (for Violin / Winds / Keys / Notation transcript).
   List<MelodyNote> melodyFor(String instrument) => melodyByInstrument[instrument] ?? const [];
+
+  /// Merged contiguous active time spans `(start, end)` where [instrument] plays (gap <= 2.2 s).
+  List<(double, double)> activitySpansFor(String instrument) {
+    final raw = <(double, double)>[];
+    if (instrument == 'all') {
+      for (final n in tab) {
+        raw.add((n.start, n.end));
+      }
+    } else if (instrument == 'violin') {
+      for (final n in violinNotes) {
+        raw.add((n.start, n.end));
+      }
+    } else if (instrument == 'bass') {
+      for (final n in bassTab) {
+        raw.add((n.start, n.end));
+      }
+    } else if (instrument == 'drums') {
+      for (final h in drums) {
+        raw.add((h.time, h.time + 0.2));
+      }
+    } else if (isGuitarInstrument(instrument)) {
+      for (final n in tabFor(instrument)) {
+        raw.add((n.start, n.end));
+      }
+    } else {
+      for (final n in melodyFor(instrument)) {
+        raw.add((n.start, n.end));
+      }
+    }
+    if (raw.isEmpty) return const [];
+    final out = <(double, double)>[raw.first];
+    for (var i = 1; i < raw.length; i++) {
+      final (s, e) = raw[i];
+      final last = out.last;
+      if (s <= last.$2 + 2.2) {
+        out[out.length - 1] = (last.$1, e > last.$2 ? e : last.$2);
+      } else {
+        out.add((s, e));
+      }
+    }
+    return out;
+  }
+
+  /// Whether [instrument] has at least one note overlapping `[from, to]`.
+  bool hasNotesInWindow(String instrument, double from, double to) {
+    for (final (s, e) in activitySpansFor(instrument)) {
+      if (s > to) break;
+      if (e >= from) return true;
+    }
+    return false;
+  }
+
+  /// Returns `(prevStart, nextStart)` of active spans for [instrument] around playhead [t].
+  (double?, double?) adjacentSpans(String instrument, double t) {
+    final spans = activitySpansFor(instrument);
+    double? prev;
+    double? next;
+    for (final (s, _) in spans) {
+      if (s < t - 1.2) {
+        prev = s;
+      } else if (s > t + 0.6) {
+        next = s;
+        break;
+      }
+    }
+    return (prev, next);
+  }
 
   /// Active note index in [list] at time [t] (ignoring talking notes).
   int tabNoteAt(List<TabNote> list, List<bool> talkingFlags, double t) {

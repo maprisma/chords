@@ -124,6 +124,42 @@ String? normalizeYouTubeUrl(String rawUrl) {
   return id == null ? null : 'https://www.youtube.com/watch?v=$id';
 }
 
+/// Finds and normalizes a YouTube video URL anywhere inside [rawText] (e.g. a
+/// bare link, `text/x-moz-url` (`url\ntitle`), wrapped in `<...>` or quotes, or
+/// copied share text like `"Song title https://youtu.be/..."`).
+String? findYouTubeUrl(String rawText) {
+  final trimmed = rawText.trim();
+  if (trimmed.isEmpty) return null;
+  final direct = normalizeYouTubeUrl(trimmed);
+  if (direct != null) return direct;
+  // Scan whitespace/newline-separated tokens (strip surrounding punctuation/brackets).
+  final strip = RegExp(r'''^[<("'\[{\s]+|[>)"'\]}\s,;]+$''');
+  for (final token in trimmed.split(RegExp(r'\s+'))) {
+    final cleaned = token.replaceAll(strip, '');
+    if (cleaned.isEmpty) continue;
+    final found = normalizeYouTubeUrl(cleaned);
+    if (found != null) return found;
+  }
+  // Scan explicit URL substrings inside arbitrary text.
+  for (final m in RegExp(r'https?://[^\s<>"\)\]]+', caseSensitive: false).allMatches(trimmed)) {
+    final found = normalizeYouTubeUrl(m.group(0)!);
+    if (found != null) return found;
+  }
+  return null;
+}
+
+/// True when [rawUrl] points to a YouTube host (even if it has no single video
+/// ID, such as a playlist, channel, search page, or home URL).
+bool isYouTubeHostUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.contains(' ')) return false;
+  final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:').hasMatch(trimmed);
+  final uri = Uri.tryParse(hasScheme ? trimmed : 'https://$trimmed');
+  if (uri == null) return false;
+  if (uri.scheme != 'https' && uri.scheme != 'http') return false;
+  return _youtubeHosts.contains(uri.host.toLowerCase());
+}
+
 /// Metadata describing where a library song came from.
 final class SongSource {
   factory SongSource({

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a Maprisma Guitar Chords release: dist/maprisma-chords-<version>-x86_64.tar.gz and its SHA-256
+"""Build a Maprisma Chords release: dist/maprisma-chords-<version>-x86_64.tar.gz and its SHA-256
 (after Maprisma Settings' and Maprisma Playground's tools/build-release.py).
 
 The generated translations are checked against their sources, the committed files are copied to a

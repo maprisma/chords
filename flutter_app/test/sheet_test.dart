@@ -118,7 +118,7 @@ void main() {
     expect(find.byKey(const ValueKey('corrections-card')), findsNothing);
   });
 
-  testWidgets('Export PDF writes a PDF and the .cho to ~/Documents/Maprisma Guitar Chords', (tester) async {
+  testWidgets('Export PDF writes a PDF and the .cho to ~/Documents/Maprisma Chords', (tester) async {
     late String id;
     final w = await openWindow(tester, before: (w) => id = addSheet(w));
     await openSheet(tester, w, id);

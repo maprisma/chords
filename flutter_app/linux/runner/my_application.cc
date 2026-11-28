@@ -8,8 +8,8 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
-// Maprisma Guitar Chords' window: one instance (com.maprisma.Chords; a second start shows
-// the first window), a header bar titled "Maprisma Guitar Chords", and the
+// Maprisma Chords' window: one instance (com.maprisma.Chords; a second start shows
+// the first window), a header bar titled "Maprisma Chords", and the
 // "maprisma-chords/window" channel: "titlebar" (dark or light, as the desktop's palette)
 // and, to Dart, "open" with a second start's words. `--toggle` (the bar icon, Maprisma Shell,
 // the Launcher) hides the window when it is shown (in front or not) and shows it otherwise.
@@ -150,6 +150,32 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     GtkWindow* window = main_window(g_application_get_default());
     g_autoptr(FlValue) geometry = window != nullptr ? window_geometry(window) : fl_value_new_null();
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(geometry));
+  } else if (g_strcmp0(name, "clipboard") == 0) {
+    // GTK3 clipboard fallback for Wayland/Linux browsers & file managers that
+    // advertise text/uri-list or UTF-8 text when Flutter's Clipboard.getData
+    // returns empty.
+    GtkClipboard* cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    g_autofree gchar* text = cb != nullptr ? gtk_clipboard_wait_for_text(cb) : nullptr;
+    if ((text == nullptr || *text == '\0') && cb != nullptr) {
+      const char* targets[] = {"text/uri-list", "text/plain;charset=utf-8", "UTF8_STRING", "text/plain"};
+      for (gsize i = 0; i < G_N_ELEMENTS(targets); i++) {
+        GtkSelectionData* sdata = gtk_clipboard_wait_for_contents(cb, gdk_atom_intern_static_string(targets[i]));
+        if (sdata != nullptr) {
+          gint len = gtk_selection_data_get_length(sdata);
+          const guchar* raw = gtk_selection_data_get_data(sdata);
+          if (len > 0 && raw != nullptr) {
+            g_free(text);
+            text = g_strndup(reinterpret_cast<const gchar*>(raw), len);
+          }
+          gtk_selection_data_free(sdata);
+          if (text != nullptr && *text != '\0') break;
+        }
+      }
+    }
+    g_autoptr(FlValue) val = (text != nullptr && *text != '\0' && g_utf8_validate(text, -1, nullptr))
+        ? fl_value_new_string(text)
+        : fl_value_new_null();
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(val));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }
@@ -260,10 +286,10 @@ static void my_application_activate(GApplication* application) {
   }
   GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
   gtk_widget_show(GTK_WIDGET(header_bar));
-  gtk_header_bar_set_title(header_bar, "Maprisma Guitar Chords");
+  gtk_header_bar_set_title(header_bar, "Maprisma Chords");
   gtk_header_bar_set_show_close_button(header_bar, TRUE);
   gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
-  gtk_window_set_title(window, "Maprisma Guitar Chords");
+  gtk_window_set_title(window, "Maprisma Chords");
   gtk_window_set_default_size(window, 1180, 760);
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
   g_signal_connect(window, "map", G_CALLBACK(window_mapped_cb), nullptr);
@@ -287,6 +313,23 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  // Broaden desktop_drop's GTK3 drag-and-drop targets for Linux/Wayland
+  // browsers: accept UTF-8 text/plain & text/uri-list (dropping UTF-16
+  // text/x-moz-url which desktop_drop truncates at its first NUL byte) and
+  // accept COPY | LINK | MOVE drag actions so dragging a YouTube link or tab
+  // straight from Chrome/Brave/Firefox works reliably.
+  static GtkTargetEntry drop_entries[] = {
+      {const_cast<char*>("application/vnd.portal.filetransfer"), GTK_TARGET_OTHER_APP, 0},
+      {const_cast<char*>("text/uri-list"), GTK_TARGET_OTHER_APP, 0},
+      {const_cast<char*>("text/plain;charset=utf-8"), GTK_TARGET_OTHER_APP, 0},
+      {const_cast<char*>("UTF8_STRING"), GTK_TARGET_OTHER_APP, 0},
+      {const_cast<char*>("text/plain"), GTK_TARGET_OTHER_APP, 0},
+      {const_cast<char*>("STRING"), GTK_TARGET_OTHER_APP, 0},
+  };
+  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_ALL, drop_entries,
+                    G_N_ELEMENTS(drop_entries),
+                    static_cast<GdkDragAction>(GDK_ACTION_COPY | GDK_ACTION_LINK | GDK_ACTION_MOVE));
 
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   self->window_channel = fl_method_channel_new(

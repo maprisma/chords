@@ -4,7 +4,7 @@ import 'package:maprisma_core_kit/files.dart'
     show chmodPath, makePrivateFolder, userHome, xdgConfigHome, xdgDataHome;
 import 'package:path/path.dart' as p;
 
-/// Where Maprisma Guitar Chords keeps its files:
+/// Where Maprisma Chords keeps its files:
 ///
 /// - `~/.config/maprisma-chords/settings.json` (app settings)
 /// - `~/.local/share/maprisma-chords/library/` (saved song entries)

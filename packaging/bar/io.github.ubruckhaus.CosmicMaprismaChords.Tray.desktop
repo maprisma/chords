@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Maprisma Guitar Chords tray
-Name[de]=Maprisma Guitar Chords im Systembereich
-Name[fr]=Icône de notification Maprisma Guitar Chords
-Name[es]=Bandeja de Maprisma Guitar Chords
-Name[it]=Area di notifica di Maprisma Guitar Chords
-Name[pt]=Bandeja do Maprisma Guitar Chords
-Name[nl]=Maprisma Guitar Chords in het systeemvak
-Name[pl]=Zasobnik Maprisma Guitar Chords
+Name=Maprisma Chords tray
+Name[de]=Maprisma Chords im Systembereich
+Name[fr]=Icône de notification Maprisma Chords
+Name[es]=Bandeja de Maprisma Chords
+Name[it]=Area di notifica di Maprisma Chords
+Name[pt]=Bandeja do Maprisma Chords
+Name[nl]=Maprisma Chords in het systeemvak
+Name[pl]=Zasobnik Maprisma Chords
 Exec=maprisma-chords-tray
 Icon=io.github.ubruckhaus.CosmicMaprismaChords-symbolic
 Terminal=false

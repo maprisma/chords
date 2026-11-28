@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Maprisma Guitar Chords: Maprisma's frame and colours; a chord box with finger dots. -->
+  <!-- Maprisma Chords: Maprisma's frame and colours; a chord box with finger dots. -->
   <rect x="4" y="4" width="56" height="56" rx="14" fill="#1a2234"/>
   <g fill="none" stroke="#4dd6c8" stroke-linecap="round">
     <path d="M18 17 H46" stroke-width="4"/>

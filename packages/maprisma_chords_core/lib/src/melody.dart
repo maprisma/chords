@@ -294,6 +294,7 @@ final class Melody {
     List<MelodyNote> notes = const [],
     List<MelodySection> sections = const [],
     List<String> instruments = const [],
+    int version = 0,
   }) {
     if (notes.length > maxMelodyNotes) {
       throw RangeError.range(notes.length, 0, maxMelodyNotes, 'notes.length');
@@ -305,6 +306,7 @@ final class Melody {
       notes: List<MelodyNote>.unmodifiable(notes),
       sections: List<MelodySection>.unmodifiable(sections),
       instruments: List<String>.unmodifiable(instruments),
+      version: version,
     );
   }
 
@@ -312,6 +314,7 @@ final class Melody {
     required this.notes,
     required this.sections,
     this.instruments = const [],
+    this.version = 0,
   });
 
   /// Empty melody with no notes or sections.
@@ -322,6 +325,9 @@ final class Melody {
 
   /// Solo instruments detected in [notes], ordered by note count (e.g. `['guitar', 'violin']`).
   final List<String> instruments;
+
+  /// Classifier schema version (`0` = legacy, `2` = pitch-segmented multi-instrument classifier).
+  final int version;
 
   bool get isEmpty => notes.isEmpty && sections.isEmpty;
   bool get isNotEmpty => !isEmpty;
@@ -354,6 +360,7 @@ final class Melody {
     'notes': [for (final n in notes) n.toJson()],
     'sections': [for (final s in sections) s.toJson()],
     if (instruments.isNotEmpty) 'instruments': instruments,
+    if (version > 0) 'version': version,
   };
 
   factory Melody.fromJson(Map<String, Object?> json) {
@@ -402,10 +409,14 @@ final class Melody {
       }
     }
 
+    final rawVer = json['version'];
+    final ver = rawVer is int && rawVer >= 0 ? rawVer : 0;
+
     return Melody._(
       notes: List<MelodyNote>.unmodifiable(notes),
       sections: List<MelodySection>.unmodifiable(sections),
       instruments: List<String>.unmodifiable(instruments),
+      version: ver,
     );
   }
 
@@ -415,7 +426,8 @@ final class Melody {
     if (other is! Melody) return false;
     if (notes.length != other.notes.length ||
         sections.length != other.sections.length ||
-        instruments.length != other.instruments.length) {
+        instruments.length != other.instruments.length ||
+        version != other.version) {
       return false;
     }
     for (var i = 0; i < notes.length; i++) {
@@ -432,7 +444,7 @@ final class Melody {
 
   @override
   int get hashCode =>
-      Object.hash(Object.hashAll(notes), Object.hashAll(sections), Object.hashAll(instruments));
+      Object.hash(Object.hashAll(notes), Object.hashAll(sections), Object.hashAll(instruments), version);
 
   @override
   String toString() =>

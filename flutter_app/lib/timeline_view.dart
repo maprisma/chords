@@ -24,6 +24,7 @@ import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
 import 'notation_lane.dart';
+import 'piano_diagram.dart';
 import 'theme.dart';
 
 /// Where the play line sits, as a share of the width.
@@ -769,7 +770,15 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                 painter: soloPainterFor(),
               ),
             ),
-            if (soloEmpty) _melodyEmptyOverlay(context, primaryKey: true),
+            if (soloEmpty)
+              _melodyEmptyOverlay(context, primaryKey: true)
+            else if (soloInst != 'all')
+              _EmptyWindowJumpOverlay(
+                clock: clock,
+                seconds: seconds,
+                instrument: soloInst,
+                onJump: _seek,
+              ),
           ],
         ),
       ),
@@ -1428,6 +1437,8 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
     final next = _nextIdx >= 0 && _nextIdx < p.timeline.length ? p.timeline[_nextIdx] : null;
     final reduced = widget.clock.reduced;
 
+    final isPiano = widget.model.chordDiagramMode == 'piano';
+
     Widget currentDiagram(double width) => AnimatedBuilder(
       animation: _flash,
       builder: (context, child) {
@@ -1446,7 +1457,7 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
       child: cur?.chord == null
           ? SizedBox(
               width: width,
-              height: width * 1.15,
+              height: isPiano ? width * 0.72 : width * 1.15,
               child: Center(
                 child: Text(
                   _curIdx < 0 ? tr('Get ready…') : tr('No chord'),
@@ -1455,27 +1466,35 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                 ),
               ),
             )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ChordDiagram(
-                  chord: cur!.chord!,
-                  label: chordName(cur.chord!, widget.noteNames),
-                  width: width,
-                  leftHanded: widget.leftHanded,
-                  highlight: true,
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _fretReadout(cur.chord!),
-                  style: text.labelSmall?.copyWith(
-                    fontFamily: monoFont(context),
-                    color: scheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
+          : (isPiano
+                ? PianoChordDiagram(
+                    chord: cur!.chord!,
+                    label: chordName(cur.chord!, widget.noteNames),
+                    noteNames: widget.noteNames,
+                    width: max(112.0, width * 1.3),
+                    highlight: true,
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ChordDiagram(
+                        chord: cur!.chord!,
+                        label: chordName(cur.chord!, widget.noteNames),
+                        width: width,
+                        leftHanded: widget.leftHanded,
+                        highlight: true,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _fretReadout(cur.chord!),
+                        style: text.labelSmall?.copyWith(
+                          fontFamily: monoFont(context),
+                          color: scheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  )),
     );
 
     Widget nextWidget(double ringSize) => Column(
@@ -1501,12 +1520,20 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                       padding: const EdgeInsets.all(14),
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: ChordDiagram(
-                          chord: next!.chord!,
-                          label: chordName(next.chord!, widget.noteNames),
-                          width: ringSize * .52,
-                          leftHanded: widget.leftHanded,
-                        ),
+                        child: isPiano
+                            ? PianoChordDiagram(
+                                chord: next!.chord!,
+                                label: chordName(next.chord!, widget.noteNames),
+                                noteNames: widget.noteNames,
+                                width: ringSize * .85,
+                                showNotes: false,
+                              )
+                            : ChordDiagram(
+                                chord: next!.chord!,
+                                label: chordName(next.chord!, widget.noteNames),
+                                width: ringSize * .52,
+                                leftHanded: widget.leftHanded,
+                              ),
                       ),
                     ),
             ),
@@ -1612,20 +1639,29 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                       selected: m.soloInstrument == 'all',
                       onTap: () => m.setSoloInstrument('all'),
                     ),
-                    for (final inst in insts)
-                      filterPill(
-                        key: ValueKey('filter-inst-$inst'),
-                        label: instrumentDisplayName(inst),
-                        count: multiInst ? p.instrumentCounts[inst] : null,
-                        selected: m.soloInstrument == inst,
-                        onTap: () => m.setSoloInstrument(inst),
+                        for (final inst in insts)
+                          filterPill(
+                            key: ValueKey('filter-inst-$inst'),
+                            label: instrumentDisplayName(inst),
+                            count: multiInst ? p.instrumentCounts[inst] : null,
+                            selected: m.soloInstrument == inst,
+                            onTap: () => m.setSoloInstrument(inst),
+                          ),
+                      ],
+                    ),
+                    if (m.soloInstrument != 'all' && p.activitySpansFor(m.soloInstrument).isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _InstrumentJumpRow(
+                        key: const ValueKey('instrument-jump-row'),
+                        clock: widget.clock,
+                        instrument: m.soloInstrument,
+                        onJump: (t) => unawaited(p.seek(t)),
                       ),
+                    ],
                   ],
                 ),
-              ],
-            ),
-          ),
-        ],
+              ),
+            ],
         if (multiInst) ...[
           const SizedBox(height: 6),
           KeyedSubtree(
@@ -1738,7 +1774,25 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        sectionLabel(Icons.grid_on_outlined, tr('Guitar chords')),
+                        Row(
+                          children: [
+                            Icon(isPiano ? Icons.piano_outlined : Icons.grid_on_outlined, size: 13, color: scheme.primary),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                tr('Chords'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.labelSmall?.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
+                              ),
+                            ),
+                            _ChordModeMiniToggle(
+                              key: const ValueKey('dock-chord-mode'),
+                              mode: m.chordDiagramMode,
+                              onChanged: m.setChordDiagramMode,
+                            ),
+                          ],
+                        ),
                         const SizedBox(height: 4),
                         Center(
                           child: FittedBox(fit: BoxFit.scaleDown, child: currentDiagram(diagW)),
@@ -1863,4 +1917,179 @@ class _ClockCountdownRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ClockCountdownRingPainter old) => old.clock != clock || old.color != color || old.track != track || old.urgent != urgent;
+}
+
+/// Compact `[Guitar | Piano]` icon switch for chord diagram mode.
+class _ChordModeMiniToggle extends StatelessWidget {
+  const _ChordModeMiniToggle({super.key, required this.mode, required this.onChanged});
+  final String mode;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget btn(String id, IconData icon, String tip) {
+      final on = mode == id;
+      return Tooltip(
+        message: tip,
+        child: InkWell(
+          key: ValueKey('chord-mode-$id'),
+          onTap: () => onChanged(id),
+          borderRadius: BorderRadius.circular(5),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+            decoration: BoxDecoration(
+              color: on ? scheme.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Icon(icon, size: 13, color: on ? scheme.onPrimary : scheme.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(1),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          btn('guitar', Icons.grid_on_outlined, tr('Guitar')),
+          btn('piano', Icons.piano_outlined, tr('Piano')),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact Prev / Next phrase jump buttons for the active instrument in the right dock.
+class _InstrumentJumpRow extends StatelessWidget {
+  const _InstrumentJumpRow({super.key, required this.clock, required this.instrument, required this.onJump});
+  final TimelineClock clock;
+  final String instrument;
+  final ValueChanged<double> onJump;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return AnimatedBuilder(
+      animation: clock,
+      builder: (context, _) {
+        final (prev, next) = clock.p.adjacentSpans(instrument, clock.highlight);
+        if (prev == null && next == null) return const SizedBox.shrink();
+        Widget chip(Key key, String label, double? target, {bool leading = false}) {
+          final fg = target == null ? scheme.onSurfaceVariant.withValues(alpha: .45) : scheme.onSecondaryContainer;
+          final icon = Icon(leading ? Icons.chevron_left : Icons.chevron_right, size: 14, color: fg);
+          final txt = Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.labelSmall?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          );
+          return InkWell(
+            key: key,
+            onTap: target == null ? null : () => onJump(target),
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: target == null ? scheme.surfaceContainerLow : scheme.secondaryContainer.withValues(alpha: .7),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: target == null ? scheme.outlineVariant.withValues(alpha: .4) : scheme.outlineVariant),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: leading ? [icon, const SizedBox(width: 1), txt] : [txt, const SizedBox(width: 1), icon],
+              ),
+            ),
+          );
+        }
+        return Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            if (prev != null) chip(const ValueKey('jump-inst-prev'), durationLabel(prev), prev, leading: true),
+            if (next != null) chip(const ValueKey('jump-inst-next'), durationLabel(next), next),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Ghost pill shown inside the Solo lane ONLY when the selected instrument is silent in the
+/// currently visible timeline window, offering one-click jump chips to its previous/next phrase.
+class _EmptyWindowJumpOverlay extends StatelessWidget {
+  const _EmptyWindowJumpOverlay({
+    required this.clock,
+    required this.seconds,
+    required this.instrument,
+    required this.onJump,
+  });
+
+  final TimelineClock clock;
+  final double seconds;
+  final String instrument;
+  final ValueChanged<double> onJump;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return AnimatedBuilder(
+      animation: clock,
+      builder: (context, _) {
+        final from = clock.t - seconds * playLineAt;
+        final to = clock.t + seconds * (1 - playLineAt);
+        if (clock.p.hasNotesInWindow(instrument, from, to)) return const SizedBox.shrink();
+        final (prev, next) = clock.p.adjacentSpans(instrument, clock.highlight);
+        final name = instrumentDisplayName(instrument);
+        return Center(
+          child: Container(
+            key: const ValueKey('solo-window-jump'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainer.withValues(alpha: .92),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  trf('{0} not playing here', [name]),
+                  style: text.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+                if (prev != null)
+                  ActionChip(
+                    key: const ValueKey('solo-jump-prev'),
+                    visualDensity: VisualDensity.compact,
+                    label: Text('◂ ${durationLabel(prev)}'),
+                    onPressed: () => onJump(prev),
+                  ),
+                if (next != null)
+                  ActionChip(
+                    key: const ValueKey('solo-jump-next'),
+                    visualDensity: VisualDensity.compact,
+                    label: Text(trf('Next {0} · {1} ▸', [name, durationLabel(next)])),
+                    onPressed: () => onJump(next),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

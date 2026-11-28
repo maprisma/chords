@@ -587,7 +587,12 @@ impl Engine {
         let chords = req_chords.or(cached_chords);
         let sections = req_sections.or(cached_sections);
         let tuning = req_tuning.or(cached_tuning);
-        let mel = sections.map(|sections| analysis::melody::Melody { notes: Vec::new(), sections, instruments: Vec::new() });
+        let mel = sections.map(|sections| analysis::melody::Melody {
+            notes: Vec::new(),
+            sections,
+            instruments: Vec::new(),
+            version: analysis::melody::MELODY_CLASSIFIER_VERSION,
+        });
         let job = self.begin_job()?;
         let out = self.out.clone();
         let t2 = track.clone();

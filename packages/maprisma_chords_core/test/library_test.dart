@@ -39,6 +39,18 @@ void main() {
         expect(extractYouTubeVideoId(bad), isNull, reason: bad);
       }
     });
+
+    test('findYouTubeUrl extracts and normalizes URLs from share text and browser drops', () {
+      const want = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+      expect(findYouTubeUrl('http://www.youtube.com/watch?v=dQw4w9WgXcQ'), want);
+      expect(findYouTubeUrl('youtube.com/watch?v=dQw4w9WgXcQ'), want);
+      expect(findYouTubeUrl('https://youtu.be/dQw4w9WgXcQ?si=xyz\nLotus Feet - Jean-Luc Ponty'), want);
+      expect(findYouTubeUrl('Check this out: <https://youtu.be/dQw4w9WgXcQ>'), want);
+      expect(findYouTubeUrl('https://www.youtube.com/playlist?list=PL123'), isNull);
+      expect(isYouTubeHostUrl('https://www.youtube.com/playlist?list=PL123'), isTrue);
+      expect(isYouTubeHostUrl('https://www.youtube.com/@artist'), isTrue);
+      expect(isYouTubeHostUrl('https://example.com/song'), isFalse);
+    });
   });
 
   group('SongLibrary', () {

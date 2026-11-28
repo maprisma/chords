@@ -33,7 +33,7 @@ class ChordsServices {
   final ChordsAi ai;
   final Future<Map<String, dynamic>> Function() readLook;
 
-  /// Where Export puts the PDF and the .cho: ~/Documents/Maprisma Guitar Chords.
+  /// Where Export puts the PDF and the .cho: ~/Documents/Maprisma Chords.
   final String exportDir;
   final Map<String, String> environment;
 
@@ -64,7 +64,7 @@ class ChordsServices {
     return null;
   }
 
-  /// XDG_DOCUMENTS_DIR from user-dirs.dirs, else ~/Documents; plus "Maprisma Guitar Chords".
+  /// XDG_DOCUMENTS_DIR from user-dirs.dirs, else ~/Documents; plus "Maprisma Chords".
   static String defaultExportDir(Map<String, String> env) {
     final home = userHome(env);
     var docs = p.join(home, 'Documents');
@@ -80,6 +80,6 @@ class ChordsServices {
     } on Object {
       // ~/Documents
     }
-    return p.join(docs, 'Maprisma Guitar Chords');
+    return p.join(docs, 'Maprisma Chords');
   }
 }

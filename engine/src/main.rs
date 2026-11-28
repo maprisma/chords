@@ -1,4 +1,4 @@
-//! maprisma-chords-engine: audio engine of Maprisma Guitar Chords.
+//! maprisma-chords-engine: audio engine of Maprisma Chords.
 //!
 //! A long-running child process speaking JSON lines on stdin/stdout
 //! (see README.md). It exits when stdin closes, on `quit`, or when the

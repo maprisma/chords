@@ -85,12 +85,12 @@ pub fn icon(look: Look) -> &'static str {
 pub const ALL_ICONS: [Look; 2] = [Look::Hidden, Look::Shown];
 
 /// Every text of the bar, for the translation test (tools/i18n-keys reads the tr() calls).
-/// ("Maprisma Guitar Chords", the title, is a name and stays as it is.)
-pub const TEXTS: &[&str] = &["Click to open Maprisma Guitar Chords", "Click to hide Maprisma Guitar Chords", "Open Maprisma Guitar Chords", "Settings…", "Quit tray"];
+/// ("Maprisma Chords", the title, is a name and stays as it is.)
+pub const TEXTS: &[&str] = &["Click to open Maprisma Chords", "Click to hide Maprisma Chords", "Open Maprisma Chords", "Settings…", "Quit tray"];
 
 /// The tooltip's line.
 pub fn status_line(shown: bool) -> String {
-    if shown { tr("Click to hide Maprisma Guitar Chords") } else { tr("Click to open Maprisma Guitar Chords") }
+    if shown { tr("Click to hide Maprisma Chords") } else { tr("Click to open Maprisma Chords") }
 }
 
 #[cfg(test)]
@@ -125,8 +125,8 @@ mod tests {
         for l in ALL_ICONS {
             assert!(icon(l).starts_with(crate::APP_ID) && icon(l).ends_with("-symbolic"));
         }
-        assert_eq!(status_line(false), "Click to open Maprisma Guitar Chords");
-        assert_eq!(status_line(true), "Click to hide Maprisma Guitar Chords");
+        assert_eq!(status_line(false), "Click to open Maprisma Chords");
+        assert_eq!(status_line(true), "Click to hide Maprisma Chords");
     }
 
     #[test]

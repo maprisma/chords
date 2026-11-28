@@ -239,7 +239,7 @@ fn pw_thread(
         *pw::keys::MEDIA_ROLE => "Music",
         *pw::keys::STREAM_CAPTURE_SINK => "true",
         *pw::keys::NODE_NAME => "maprisma-chords-listen",
-        *pw::keys::APP_NAME => "Maprisma Guitar Chords",
+        *pw::keys::APP_NAME => "Maprisma Chords",
     };
     let stream = match pw::stream::StreamBox::new(&core, "maprisma-chords-listen", props) {
         Ok(s) => s,

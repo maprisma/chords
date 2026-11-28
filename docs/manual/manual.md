@@ -1,13 +1,13 @@
-# Maprisma Guitar Chords: user manual
+# Maprisma Chords: user manual
 
-Maprisma Guitar Chords turns a guitar song into an easy chord sheet for beginners and lets you
-practise along with the recording. This manual walks through its four pages: **Library**,
+Maprisma Chords turns any song into a synced multi-instrument chord, solo and notation sheet and
+lets you practise along with the recording. This manual walks through its four pages: **Library**,
 **Sheet**, **Practice** and **Settings**. The pictures show the dark look; the
 [light look](#light-look) is at the end.
 
 ## Opening and closing
 
-Start Maprisma Guitar Chords from the app menu or click its bar icon (COSMIC panel, KDE tray, Maprisma
+Start Maprisma Chords from the app menu or click its bar icon (COSMIC panel, KDE tray, Maprisma
 Shell on Hyprland). The bar icon opens the window and closes it again. **Esc** closes the
 innermost thing first (a menu, a dialog, the editor), goes back from a side page, and on the
 Library closes the window. The window remembers its size.
@@ -79,7 +79,7 @@ Above the toolbar:
   until you press **Apply**. **Beginner tips and strumming** gives a strumming pattern and the
   chord changes worth practising.
 - **Export PDF** saves a printable sheet (A4 or Letter, see Settings) and a ChordPro `.cho` file
-  next to it in `~/Documents/Maprisma Guitar Chords`.
+  next to it in `~/Documents/Maprisma Chords`.
 - **Practice** goes to the Practice page.
 
 ## Practice
@@ -113,7 +113,7 @@ When the sheet is transposed, the recording still sounds in its own key, and Pra
 | **Appearance** | follow the desktop, light or dark; light and dark keep the desktop's accent colour and corners |
 | **Corners** | like the desktop, slightly rounded, rounded or square |
 | **App skin** | a visual accent for cards and borders; *Native* keeps your desktop theme untouched |
-| **F12 saves a screenshot** | a picture of the window goes to `~/Pictures/Maprisma Guitar Chords`, with an optional note about what is wrong |
+| **F12 saves a screenshot** | a picture of the window goes to `~/Pictures/Maprisma Chords`, with an optional note about what is wrong |
 | **Left-handed diagrams** | the strings mirrored, the low E string on the right (the preview shows C, F and Bm) |
 | **Note names** | C D E F G A B, Do Re Mi Fa Sol La Si, or C D E F G A H (German) |
 | **Default speed** | where Practice starts for a song you haven't practised yet |
@@ -125,7 +125,7 @@ Maprisma app), and **Your data** says where everything is kept:
 
 - songs: `~/.local/share/maprisma-chords/library` (only you can read it);
 - settings: `~/.config/maprisma-chords`;
-- exports: `~/Documents/Maprisma Guitar Chords`.
+- exports: `~/Documents/Maprisma Chords`.
 
 What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI, your request
 goes to the AI helper you chose in Maprisma Settings. Nothing else.
@@ -139,7 +139,7 @@ goes to the AI helper you chose in Maprisma Settings. Nothing else.
 | The song is longer than 15 minutes | use a shorter part (Listen records up to 15 minutes) |
 | No sound device was found | check that PipeWire (with `pipewire-alsa`) is running |
 | Hardly anything was recorded | start the song first, then press Listen, and check the volume |
-| The audio engine is not installed | reinstall Maprisma Guitar Chords in Maprisma Settings |
+| The audio engine is not installed | reinstall Maprisma Chords in Maprisma Settings |
 
 The detection gets most chords of a clear guitar or band recording right, not all. Use
 **Main chords only**, **Ask AI › Check the detected chords**, or **Edit** to fix the rest.

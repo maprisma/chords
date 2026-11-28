@@ -1,7 +1,7 @@
 name: maprisma_chords
-description: "Maprisma Guitar Chords: turn a guitar song into an easy chord sheet for beginners."
+description: "Maprisma Chords: turn any song into a synced multi-instrument chord, solo, and notation sheet."
 publish_to: 'none'
-version: 0.4.1+6
+version: 0.5.0+7
 
 environment:
   sdk: ^3.13.5

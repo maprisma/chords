@@ -23,6 +23,7 @@ class LibraryPage extends StatefulWidget {
     required this.askField,
     required this.onOpen,
     required this.onPaste,
+    required this.onTakeText,
     required this.onSetting,
     required this.onHelp,
   });
@@ -32,6 +33,7 @@ class LibraryPage extends StatefulWidget {
   final TextEditingController askField;
   final Future<void> Function(String id, Section page) onOpen;
   final Future<void> Function() onPaste;
+  final Future<void> Function(String text) onTakeText;
   final VoidCallback onHelp;
 
   @override
@@ -44,22 +46,96 @@ class _LibraryPageState extends State<LibraryPage> {
   ChordsModel get model => widget.model;
 
   @override
+  void initState() {
+    super.initState();
+    widget.askField.addListener(_onAskFieldChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant LibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.askField != widget.askField) {
+      oldWidget.askField.removeListener(_onAskFieldChanged);
+      widget.askField.addListener(_onAskFieldChanged);
+    }
+  }
+
+  void _onAskFieldChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    widget.askField.removeListener(_onAskFieldChanged);
     search.dispose();
     askFocus.dispose();
     super.dispose();
   }
 
+  bool get _hasYouTubeInput => findYouTubeUrl(widget.askField.text) != null;
+
   void _askOrImport() {
     final words = widget.askField.text.trim();
     if (words.isEmpty || model.busy) return;
-    // Smart input: if the user pasted a YouTube link straight into the search/AI bar, import it!
-    if (extractYouTubeVideoId(words) != null) {
+    // Smart input: YouTube links (and other URLs) go through takeText so valid
+    // YouTube links import immediately and invalid URLs explain why.
+    final yt = findYouTubeUrl(words);
+    if (yt != null) {
       widget.askField.clear();
-      unawaited(model.importUrl(words));
+      unawaited(widget.onTakeText(yt));
+      return;
+    }
+    if (isYouTubeHostUrl(words) || RegExp(r'^https?://', caseSensitive: false).hasMatch(words)) {
+      unawaited(widget.onTakeText(words));
       return;
     }
     unawaited(model.askAiForSong(words));
+  }
+
+  Future<void> _showPasteMenu(BuildContext context, Offset globalPosition) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final pos = RelativeRect.fromRect(Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0), Offset.zero & overlay.size);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final choice = await showMenu<String>(
+      context: context,
+      position: pos,
+      constraints: const BoxConstraints(minWidth: 260, maxWidth: 360),
+      items: [
+        PopupMenuItem<String>(
+          key: const ValueKey('context-paste'),
+          value: 'paste',
+          enabled: !model.busy,
+          child: Tooltip(
+            message: tr('Paste a YouTube link, audio file path or chord sheet (Ctrl+V)'),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.content_paste, size: 18, color: model.busy ? scheme.outline : scheme.primary),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(tr('Paste'), style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                      Text(
+                        tr('YouTube link, file path or chord sheet (Ctrl+V)'),
+                        style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+    if (choice == 'paste' && mounted) await widget.onPaste();
   }
 
   Future<void> _pasteChords() async {
@@ -133,137 +209,145 @@ class _LibraryPageState extends State<LibraryPage> {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final job = model.job;
-    return Container(
-      key: const ValueKey('drop-zone'),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(corners(context)),
-        border: Border.all(color: job != null ? scheme.primary.withValues(alpha: .55) : scheme.outlineVariant, width: 1.5),
-      ),
-      padding: const EdgeInsets.all(AppSpace.lg),
-      child: job != null
-          ? (job.listening ? _recording(context, job) : _progress(context, job))
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: .14),
-                        borderRadius: BorderRadius.circular(cornerSizes(context).control),
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapUp: (d) => unawaited(_showPasteMenu(context, d.globalPosition)),
+      child: Container(
+        key: const ValueKey('drop-zone'),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(corners(context)),
+          border: Border.all(color: job != null ? scheme.primary.withValues(alpha: .55) : scheme.outlineVariant, width: 1.5),
+        ),
+        padding: const EdgeInsets.all(AppSpace.lg),
+        child: job != null
+            ? (job.listening ? _recording(context, job) : _progress(context, job))
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: .14),
+                          borderRadius: BorderRadius.circular(cornerSizes(context).control),
+                        ),
+                        child: Icon(Icons.queue_music, size: 20, color: scheme.primary),
                       ),
-                      child: Icon(Icons.queue_music, size: 20, color: scheme.primary),
-                    ),
-                    const SizedBox(width: AppSpace.md),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      const SizedBox(width: AppSpace.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(tr('Drop an audio file or paste a YouTube link'), style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                            Text(
+                              tr('Drop an audio file or YouTube link anywhere, right-click to paste, listen to desktop sound, or ask AI.'),
+                              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpace.md),
+                  LayoutBuilder(
+                    builder: (context, box) {
+                      final isYt = _hasYouTubeInput;
+                      final field = TextField(
+                        key: const ValueKey('ask-field'),
+                        controller: widget.askField,
+                        focusNode: askFocus,
+                        enabled: !model.busy,
+                        onSubmitted: (_) => _askOrImport(),
+                        decoration: InputDecoration(
+                          hintText: tr('Paste a YouTube link, or type title and artist for Ask AI…'),
+                          prefixIcon: Icon(isYt ? Icons.ondemand_video_outlined : Icons.auto_awesome_outlined, size: 18),
+                          suffixIcon: MicButton(appId: 'com.maprisma.Chords', tr: tr, controller: widget.askField, focusNode: askFocus, enabled: !model.busy),
+                        ),
+                      );
+                      final go = FilledButton.icon(
+                        key: const ValueKey('ask-go'),
+                        onPressed: model.busy ? null : _askOrImport,
+                        icon: Icon(isYt ? Icons.download : Icons.auto_awesome_outlined, size: 18),
+                        label: Text(isYt ? tr('Import') : tr('Ask AI')),
+                      );
+                      if (box.maxWidth < 300 * MediaQuery.textScalerOf(context).scale(1)) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            field,
+                            const SizedBox(height: AppSpace.sm),
+                            Align(alignment: Alignment.centerRight, child: go),
+                          ],
+                        );
+                      }
+                      return Row(
                         children: [
-                          Text(tr('Drop an audio file or paste a YouTube link'), style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-                          Text(
-                            tr('Drop an audio file anywhere, paste a YouTube link, listen to desktop sound, or ask AI.'),
-                            style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpace.md),
-                LayoutBuilder(
-                  builder: (context, box) {
-                    final field = TextField(
-                      key: const ValueKey('ask-field'),
-                      controller: widget.askField,
-                      focusNode: askFocus,
-                      enabled: !model.busy,
-                      onSubmitted: (_) => _askOrImport(),
-                      decoration: InputDecoration(
-                        hintText: tr('Title and artist, e.g. “Knockin’ on Heaven’s Door – Bob Dylan”'),
-                        prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                        suffixIcon: MicButton(appId: 'com.maprisma.Chords', tr: tr, controller: widget.askField, focusNode: askFocus, enabled: !model.busy),
-                      ),
-                    );
-                    final go = FilledButton.icon(
-                      key: const ValueKey('ask-go'),
-                      onPressed: model.busy ? null : _askOrImport,
-                      icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                      label: Text(tr('Ask AI')),
-                    );
-                    if (box.maxWidth < 300 * MediaQuery.textScalerOf(context).scale(1)) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          field,
-                          const SizedBox(height: AppSpace.sm),
-                          Align(alignment: Alignment.centerRight, child: go),
+                          Expanded(child: field),
+                          const SizedBox(width: AppSpace.sm),
+                          go,
                         ],
                       );
-                    }
-                    return Row(
-                      children: [
-                        Expanded(child: field),
-                        const SizedBox(width: AppSpace.sm),
-                        go,
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: AppSpace.md),
-                Wrap(
-                  spacing: AppSpace.sm,
-                  runSpacing: AppSpace.sm,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    FilledButton.tonalIcon(
-                      key: const ValueKey('paste-link'),
-                      onPressed: widget.onPaste,
-                      icon: const Icon(Icons.content_paste, size: 18),
-                      label: Text(tr('Paste')),
-                    ),
-                    Tooltip(
-                      message: tr('Records what your desktop plays: start the song anywhere, e.g. in your browser.'),
-                      child: OutlinedButton.icon(
-                        key: const ValueKey('listen'),
-                        onPressed: () => model.startListening(),
-                        icon: const Icon(Icons.hearing, size: 18),
-                        label: Text(tr('Listen')),
+                    },
+                  ),
+                  const SizedBox(height: AppSpace.md),
+                  Wrap(
+                    spacing: AppSpace.sm,
+                    runSpacing: AppSpace.sm,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Tooltip(
+                        message: tr('Paste a YouTube link, audio file path or chord sheet (Ctrl+V)'),
+                        child: FilledButton.tonalIcon(
+                          key: const ValueKey('paste-link'),
+                          onPressed: widget.onPaste,
+                          icon: const Icon(Icons.content_paste, size: 18),
+                          label: Text(tr('Paste')),
+                        ),
                       ),
-                    ),
-                    OutlinedButton.icon(
-                      key: const ValueKey('paste-chords'),
-                      onPressed: _pasteChords,
-                      icon: const Icon(Icons.edit_note, size: 18),
-                      label: Text(tr('Paste chords…')),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpace.xs),
-                Row(
-                  children: [
-                    Checkbox(
-                      key: const ValueKey('keep-audio'),
-                      visualDensity: VisualDensity.compact,
-                      value: widget.settings['keep_audio'] != false,
-                      onChanged: (v) => widget.onSetting('keep_audio', v ?? true),
-                    ),
-                    Expanded(
-                      child: Text(
-                        tr('Keep a copy of dropped audio in the library'),
-                        style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                      Tooltip(
+                        message: tr('Records what your desktop plays: start the song anywhere, e.g. in your browser.'),
+                        child: OutlinedButton.icon(
+                          key: const ValueKey('listen'),
+                          onPressed: () => model.startListening(),
+                          icon: const Icon(Icons.hearing, size: 18),
+                          label: Text(tr('Listen')),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                      OutlinedButton.icon(
+                        key: const ValueKey('paste-chords'),
+                        onPressed: _pasteChords,
+                        icon: const Icon(Icons.edit_note, size: 18),
+                        label: Text(tr('Paste chords…')),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpace.xs),
+                  Row(
+                    children: [
+                      Checkbox(
+                        key: const ValueKey('keep-audio'),
+                        visualDensity: VisualDensity.compact,
+                        value: widget.settings['keep_audio'] != false,
+                        onChanged: (v) => widget.onSetting('keep_audio', v ?? true),
+                      ),
+                      Expanded(
+                        child: Text(
+                          tr('Keep a copy of dropped audio in the library'),
+                          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+      ),
     );
   }
 

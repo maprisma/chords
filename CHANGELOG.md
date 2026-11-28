@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 (2026-11-29)
+
+Multi-instrument overhaul — renamed back to **Maprisma Chords** with instrument-neutral solo detection, piano chord diagrams, instrument activity navigation, multi-instrument Ask AI, and rock-solid YouTube paste & drag-and-drop.
+
+- **Instrument-neutral solo DSP (`melody.rs` v2):** fixed phrase-poisoning where stray low accompaniment notes dragged high Violin/Wind phrases into Guitar. Phrase segmentation now splits on both time gaps (`>= 0.45 s`) and register leaps (`> 12` semitones from phrase median), uses clamped soft range penalties, 15 % trimmed-mean phrase scoring, and neutral priors. Verified on *Lotus Feet* (John McLaughlin & Jean-Luc Ponty): Violin detection jumped from 68 → 241 notes (4 Violin solos) while solo guitar lessons stay 100 % Guitar. Existing songs automatically refresh to v2 on open.
+- **Instrument activity markers & Prev/Next phrase navigation:** colored activity tick marks under the Practice seek bar show exactly where the selected instrument plays; when the visible window is silent for a chosen instrument, a centered overlay (`"{Instrument} not playing here"`) offers clickable `◂ m:ss` / `Next {Instrument} · m:ss ▸` jump chips alongside `P` / `N` keyboard shortcuts and jump controls in the right dock.
+- **2-octave Piano keyboard chord diagrams:** switch cleanly between **Guitar** fretboard diagrams and **Piano** keyboard diagrams (with root markers and spelled note readouts) in the Practice right dock, Big chord stage, Sheet Chord diagrams card, and Sheet Chord preview panel.
+- **Multi-instrument Ask AI:** choose any instrument (`All instruments`, `Guitar`, `Piano / Keys`, `Violin`, `Saxophone`, `Trumpet`, `Flute`, `Bass`, `Drums`) in Ask AI with tailored coaching prompts and categories (`Songs`, `Chords & voicings`, `Rhythm & groove`, `Practice coach`).
+- **YouTube paste, drag-and-drop, right-click menu & clear import errors:** broadened GTK3 drag-and-drop targets for Linux/Wayland browsers (`text/uri-list`, UTF-8 text targets, `COPY | LINK | MOVE` actions, removing UTF-16 `text/x-moz-url`), added GTK3 clipboard fallback + right-click **Paste** context menu with tooltip on the drop zone, smart YouTube URL extraction/normalization (including `http://`, schemeless URLs, and share text), and explicit messages explaining why any link, file, clipboard, or drop could not be imported.
+- **Renamed back to Maprisma Chords:** restored **Maprisma Chords** across window titles, desktop entries, AppStream metainfo, tray/applet, PDF export, AppImage (`Maprisma-Chords-0.5.0-x86_64.AppImage`), `~/Documents/Maprisma Chords`, `~/Pictures/Maprisma Chords`, docs, and all 8 translations.
+
 ## 0.4.1 (2026-11-29)
 
 - **Open original video:** saved videos in the Library menu now include an **Open original video** entry that launches the original video URL in your browser via the desktop portal (translated in all 8 languages).

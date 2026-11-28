@@ -1,19 +1,23 @@
-# Maprisma Guitar Chords
+# Maprisma Chords
 
-Turn a guitar song into an easy guitar chord sheet for beginners, and practise along with it.
+Turn any song into a synced multi-instrument chord, solo and notation sheet, and practise along with it.
 
-- **Bring a song in** any way you like: drop an audio file (WAV, FLAC, MP3, OGG, M4A), paste a
-  YouTube link, press **Listen** and play the song anywhere on your desktop (e.g. in the browser),
-  paste a chord sheet (ChordPro or chords above the words, as on chord websites), or **Ask AI**
-  for a song by title and artist.
-- **An easy sheet:** a box diagram for every chord, the chords bar by bar (or above the words you
-  pasted). **Main chords only** folds away chords the detection heard only briefly, **Easy** picks
-  a capo so that only open chords are left (the song still sounds the same), **Capo** and
-  **Transpose** by hand, **Reduce chords** plays Cmaj7 as C, Gsus4 as G, slash chords without the
-  bass. ½× / 2× fixes a tempo that was heard at half or double speed.
-- **Practice:** the recording plays with a scrolling chord lane, the current chord as a big
-  diagram, the next chord with a countdown in beats, beat dots and a strumming pattern. Speed
-  50 / 75 / 100 % (the pitch stays), an A–B loop, Space = play/pause, ← / → = chord back / on.
+- **Bring a song in** any way you like: drop an audio file (WAV, FLAC, MP3, OGG, M4A) or a
+  YouTube link onto the window, right-click to **Paste** (or press **Ctrl+V**), press **Listen**
+  and play the song anywhere on your desktop (e.g. in the browser), paste a chord sheet (ChordPro
+  or chords above the words, as on chord websites), or **Ask AI** for a song by title and artist.
+- **Chords for guitar & piano:** box diagrams for guitar and 2-octave keyboard diagrams for piano
+  (switchable live on both Sheet and Practice), the chords bar by bar (or above the words you
+  pasted). **Main chords only** folds away brief passing chords, **Easy** picks a capo so that
+  only open chords are left (the song still sounds the same), **Capo** and **Transpose** by hand,
+  **Reduce chords** plays Cmaj7 as C, Gsus4 as G, slash chords without the bass. ½× / 2× fixes a
+  tempo that was heard at half or double speed.
+- **Multi-instrument Practice:** the recording plays with scrolling chord, solo, notation, bass
+  and drums lanes. Acoustic timbre detection separates solo lines by instrument (**Guitar**,
+  **Guitar 1 / 2**, **Violin**, **Saxophone**, **Trumpet**, **Flute**, **Keys**, **Bass**), with
+  instrument activity markers on the scrub bar, Prev/Next phrase jumps (`P` / `N`), and adaptive
+  clef notation. Speed 50 / 75 / 100 % (pitch kept), A–B loop, Space = play/pause, ← / → = chord
+  back / on.
 - **Export** a printable PDF (A4 or Letter) and a ChordPro file.
 - **Library:** every import is kept, with its audio and analysis, so a song opens again at once
   and offline. Search, favourites, tags, sort, rename, find the chords again, remove the audio
@@ -24,13 +28,13 @@ diagrams, note names (C D E, Do Re Mi, German H), default practice speed, paper 
 screenshots. It is a [Maprisma](https://github.com/maprisma) app for COSMIC, KDE Plasma and
 Hyprland, with a bar icon that opens and closes the window.
 
-![Maprisma Guitar Chords: the sheet](docs/manual/images/dark-sheet.png)
+![Maprisma Chords: the sheet](docs/manual/images/dark-sheet.png)
 
 The [user manual](docs/manual/manual.md) shows every page.
 
 ## No external programs
 
-Maprisma Guitar Chords never runs ffmpeg, yt-dlp or any other program to do its work. Decoding,
+Maprisma Chords never runs ffmpeg, yt-dlp or any other program to do its work. Decoding,
 resampling, chord and beat detection, the YouTube download, the desktop recording and the
 slowed-down playback are its own code and Rust libraries linked into one binary,
 `maprisma-chords-engine` (see [engine/README.md](engine/README.md) for its JSON-lines protocol).
@@ -53,8 +57,8 @@ A pasted YouTube link is downloaded as audio (AAC, at most 15 minutes / 60 MB) i
 library folder and kept, so it works offline afterwards. This is meant for **personal practice**
 with songs you are allowed to listen to; respect the rights of the people who made them.
 YouTube changes how it hands out audio from time to time, and the download may then stop working
-until Maprisma Guitar Chords is updated. **Listen** always works as a fallback: start the video in your
-browser and Maprisma Guitar Chords records what the desktop plays (PipeWire), stopping by itself when
+until Maprisma Chords is updated. **Listen** always works as a fallback: start the video in your
+browser and Maprisma Chords records what the desktop plays (PipeWire), stopping by itself when
 the song is over.
 
 ## Ask AI
@@ -73,8 +77,8 @@ Everything stays on this computer, private to your user (folders 0700, files 060
 |---|---|
 | Settings | `~/.config/maprisma-chords/settings.json` |
 | Song library (audio, analysis, sheet, practice state per song; deleted songs in `.trash`) | `~/.local/share/maprisma-chords/library/` |
-| PDF and ChordPro exports | `~/Documents/Maprisma Guitar Chords/` |
-| F12 screenshots and notes | `~/Pictures/Maprisma Guitar Chords/` |
+| PDF and ChordPro exports | `~/Documents/Maprisma Chords/` |
+| F12 screenshots and notes | `~/Pictures/Maprisma Chords/` |
 
 What leaves the computer: a YouTube link you paste is fetched from YouTube, and with Ask AI your
 request (title and artist, or the detected chords) goes to the AI helper you chose. Nothing else;
@@ -82,7 +86,7 @@ no telemetry.
 
 ## Install
 
-With [Maprisma Settings](https://github.com/maprisma/settings): **Install** on Maprisma Guitar Chords
+With [Maprisma Settings](https://github.com/maprisma/settings): **Install** on Maprisma Chords
 (it also places the bar icon).
 
 From the source, for your user only (no root):
@@ -110,7 +114,7 @@ window (a second start toggles it, or imports what it was given).
 `tools/build-release.py` builds `dist/maprisma-chords-<version>-x86_64.tar.gz` (+ `.sha256`) from
 a clean copy of the committed files: the bundle with the engine, core CLI, tray and applet,
 desktop entries, autostart entry, AppStream metainfo and icons.
-`packaging/build-appimage.py` makes `dist/Maprisma-Guitar-Chords-<version>-x86_64.AppImage` from it with
+`packaging/build-appimage.py` makes `dist/Maprisma-Chords-<version>-x86_64.AppImage` from it with
 the pinned appimagetool 1.9.1 and runtime 20251108 in `~/Applications` (checked by SHA-256). The
 AppImage is the window only; the bar icon comes with the installed version.
 

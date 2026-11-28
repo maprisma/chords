@@ -76,7 +76,7 @@ class ChordsSettingsPage extends StatelessWidget {
                   SettingsToggle(
                     key: const ValueKey('settings-screenshot-key'),
                     title: tr('F12 saves a screenshot'),
-                    description: tr('A picture of this window goes to ~/Pictures/Maprisma Guitar Chords; then you can add a note about what is wrong, saved next to it.'),
+                    description: tr('A picture of this window goes to ~/Pictures/Maprisma Chords; then you can add a note about what is wrong, saved next to it.'),
                     value: settings['screenshot_key'] != false,
                     onChanged: (v) => onSetting('screenshot_key', v),
                   ),
@@ -146,10 +146,10 @@ class ChordsSettingsPage extends StatelessWidget {
               SettingsSection(
                 title: tr('About'),
                 children: [
-                  SettingsItem(title: tr('Maprisma Guitar Chords'), description: tr('Turns a guitar song into an easy chord sheet for beginners, in the Maprisma family.')),
+                  SettingsItem(title: tr('Maprisma Chords'), description: tr('Turns a song into an easy chord sheet with multi-instrument solos and notation, in the Maprisma family.')),
                   SettingsItem(
                     title: tr('Your data'),
-                    description: tr('Songs: ~/.local/share/maprisma-chords/library (only you can read it); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Guitar Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI, your request goes to the AI helper you chose in Maprisma Settings.'),
+                    description: tr('Songs: ~/.local/share/maprisma-chords/library (only you can read it); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI, your request goes to the AI helper you chose in Settings › AI.'),
                   ),
                 ],
               ),
@@ -249,7 +249,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
         SettingsItem(
           key: const ValueKey('settings-ai-helper'),
           title: tr('AI agent & LLM'),
-          description: tr('Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and guitar coaching.'),
+          description: tr('Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and practice coaching.'),
           trailing: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 260),
             child: DropdownButtonHideUnderline(

@@ -1,6 +1,6 @@
-// Ask AI page: Maprisma-style interactive prompt composer with guitar categories,
-// prompt help cards, clickable example suggestions (clicking fills the box; only Ask sends),
-// open-song context, dictation, and bounded answers.
+// Ask AI page: Maprisma-style interactive prompt composer with multi-instrument support,
+// categories, prompt help cards, clickable example suggestions (clicking fills the box;
+// only Ask sends), open-song context, dictation, and bounded answers.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -13,12 +13,25 @@ import 'labels.dart';
 import 'model.dart';
 import 'theme.dart';
 
-/// Categories of Ask AI in Maprisma Guitar Chords (modeled after Maprisma's Ask AI).
+/// Categories of Ask AI in Maprisma Chords (modeled after Maprisma's Ask AI).
 const askAiCategories = <(String, IconData, String)>[
   ('songs', Icons.library_music_outlined, 'Songs'),
-  ('chords', Icons.grid_on_outlined, 'Chords & fingering'),
-  ('rhythm', Icons.music_note_outlined, 'Strumming & rhythm'),
+  ('chords', Icons.grid_on_outlined, 'Chords & voicings'),
+  ('rhythm', Icons.music_note_outlined, 'Rhythm & groove'),
   ('practice', Icons.school_outlined, 'Practice coach'),
+];
+
+/// Supported instruments for Ask AI coaching context.
+const askAiInstruments = <String>[
+  'all',
+  'guitar',
+  'keys',
+  'violin',
+  'saxophone',
+  'trumpet',
+  'flute',
+  'bass',
+  'drums',
 ];
 
 class AskAiPage extends StatefulWidget {
@@ -51,6 +64,13 @@ class _AskAiPageState extends State<AskAiPage> {
   final _prompt = TextEditingController();
   final _focus = FocusNode(debugLabel: 'ask-ai-prompt');
   late String _category = _validCategory(widget.initialCategory) ?? (widget.model.hasSong ? 'chords' : 'songs');
+  late String _instrument = _initialInstrument();
+
+  String _initialInstrument() {
+    final s = widget.model.soloInstrument;
+    if (s == 'guitar1' || s == 'guitar2') return 'guitar';
+    return askAiInstruments.contains(s) ? s : 'all';
+  }
 
   static String? _validCategory(String? c) => askAiCategories.any((e) => e.$1 == c) ? c : null;
 
@@ -91,17 +111,17 @@ class _AskAiPageState extends State<AskAiPage> {
   }
 
   String _about(String cat) => switch (cat) {
-    'songs' => tr('Look up guitar chords and song structure by title and artist (never lyrics).'),
-    'chords' => tr('Ask for easier guitar grips, barre alternatives, capo tricks or chord transitions.'),
-    'rhythm' => tr('Get beginner strumming patterns, picking grooves and timing tips.'),
-    _ => tr('Build a short practice routine, fix buzzing strings or master tricky bars.'),
+    'songs' => tr('Look up chords and song structure by title and artist (never lyrics).'),
+    'chords' => tr('Ask for easier chord voicings, guitar grips, piano inversions or smooth transitions.'),
+    'rhythm' => tr('Get strumming patterns, piano comping, bass lines, drum grooves and timing tips.'),
+    _ => tr('Build a short practice routine, improve tone or intonation, or master tricky bars.'),
   };
 
   String _hint(String cat) => switch (cat) {
     'songs' => tr('Title and artist, e.g. “Knockin’ on Heaven’s Door – Bob Dylan”'),
-    'chords' => tr('Ask about guitar chord shapes, fingerings or transitions…'),
-    'rhythm' => tr('Ask for a strumming pattern or rhythm feel…'),
-    _ => tr('Ask your guitar practice coach…'),
+    'chords' => tr('Ask about chord shapes, piano voicings, fingerings or transitions…'),
+    'rhythm' => tr('Ask for a strumming pattern, groove or rhythm feel…'),
+    _ => tr('Ask your practice coach…'),
   };
 
   List<(IconData, String)> _examples(String cat) => switch (cat) {
@@ -109,25 +129,25 @@ class _AskAiPageState extends State<AskAiPage> {
       (Icons.library_music_outlined, 'Knockin’ on Heaven’s Door – Bob Dylan'),
       (Icons.library_music_outlined, 'Stand By Me – Ben E. King'),
       (Icons.library_music_outlined, 'Wonderwall – Oasis'),
-      (Icons.library_music_outlined, 'Wish You Were Here – Pink Floyd'),
+      (Icons.library_music_outlined, 'Autumn Leaves – Joseph Kosma'),
     ],
     'chords' => [
       (Icons.grid_on_outlined, tr('How do I play F#m without a full barre?')),
-      (Icons.auto_fix_high, tr('Easier beginner fingerings for this song’s chords')),
+      (Icons.piano_outlined, tr('Easy piano voicings and left-hand bass for this song’s chords')),
       (Icons.swap_horiz, tr('How do I switch smoothly between G, Em, C and D?')),
-      (Icons.tune, tr('Best capo position to play this song with open chords')),
+      (Icons.tune, tr('Best key or capo position to play this song easily')),
     ],
     'rhythm' => [
-      (Icons.music_note_outlined, tr('Easy strumming pattern for this song')),
-      (Icons.graphic_eq, tr('Campfire strumming patterns in 4/4 for beginners')),
-      (Icons.waves, tr('Simple fingerpicking pattern for slow ballads')),
+      (Icons.music_note_outlined, tr('Easy rhythm and comping pattern for this song')),
+      (Icons.graphic_eq, tr('Groove ideas for guitar, piano and bass in 4/4')),
+      (Icons.waves, tr('Simple walking bass line for this chord progression')),
       (Icons.timer_outlined, tr('How to keep steady rhythm during chord changes')),
     ],
     _ => [
       (Icons.school_outlined, tr('Give me a 10-minute practice plan for this song')),
-      (Icons.build_outlined, tr('Why do my barre chords buzz and how do I fix it?')),
-      (Icons.repeat, tr('How to practise a fast chord change with an A–B loop')),
-      (Icons.fitness_center_outlined, tr('Warm-up finger exercises before playing chords')),
+      (Icons.music_note, tr('Tips for clean violin bowing, intonation and vibrato on solos')),
+      (Icons.air, tr('Articulation and breathing tips for saxophone or trumpet solos')),
+      (Icons.repeat, tr('How to practise a tricky solo or chord change with an A–B loop')),
     ],
   };
 
@@ -147,7 +167,7 @@ class _AskAiPageState extends State<AskAiPage> {
       return;
     }
     final lang = widget.settings['language'] as String?;
-    await m.askGuitarCoach(text, category: _category, language: lang);
+    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang);
   }
 
   @override
@@ -167,7 +187,7 @@ class _AskAiPageState extends State<AskAiPage> {
       children: [
         WindowHeader(
           title: tr('Ask AI'),
-          subtitle: tr('Guitar coach, song lookup, fingering and rhythm help.'),
+          subtitle: tr('Multi-instrument coach, song lookup, voicings and rhythm help.'),
           tr: tr,
           backKey: const ValueKey('ask-ai-back'),
           onBack: widget.onBack,
@@ -197,6 +217,26 @@ class _AskAiPageState extends State<AskAiPage> {
                     ),
                 ],
               ),
+              if (_category != 'songs') ...[
+                const SizedBox(height: AppSpace.xs),
+                Wrap(
+                  key: const ValueKey('ask-instruments'),
+                  spacing: AppSpace.xs,
+                  runSpacing: AppSpace.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('${tr('Instrument')}:', style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
+                    for (final inst in askAiInstruments)
+                      ChoiceChip(
+                        key: ValueKey('ask-inst-$inst'),
+                        visualDensity: VisualDensity.compact,
+                        selected: _instrument == inst,
+                        label: Text(instrumentDisplayName(inst), style: text.labelSmall),
+                        onSelected: (_) => setState(() => _instrument = inst),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: AppSpace.sm),
 
               // 2. Category prompt help & clickable examples card
