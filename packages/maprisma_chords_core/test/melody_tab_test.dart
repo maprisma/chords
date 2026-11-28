@@ -1,0 +1,764 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_chords_core/maprisma_chords_core.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+MelodyNote _n(
+  double start,
+  double end,
+  int midi, {
+  double cents = 0.0,
+  double velocity = 0.8,
+  double confidence = 0.9,
+}) => MelodyNote(
+  start: start,
+  end: end,
+  midi: midi,
+  cents: cents,
+  velocity: velocity,
+  confidence: confidence,
+);
+
+/// Helper to build a contiguous sequence of notes spaced by [step] seconds.
+List<MelodyNote> _phrase(List<int> midis, {double start = 0.0, double dur = 0.25, double gap = 0.0}) {
+  final out = <MelodyNote>[];
+  var t = start;
+  for (final m in midis) {
+    out.add(_n(t, t + dur, m));
+    t += dur + gap;
+  }
+  return out;
+}
+
+void main() {
+  group('Melody model and AnalysisResult JSON', () {
+    test('round-trips MelodyNote, MelodySection, Melody, and AnalysisResult through JSON', () {
+      final melody = Melody(
+        notes: [
+          MelodyNote(start: 1.0, end: 1.5, midi: 64, cents: -12.5, velocity: 0.75, confidence: 0.92),
+          MelodyNote(start: 1.5, end: 2.0, midi: 67, cents: 8.0, velocity: 0.85, confidence: 0.88),
+          MelodyNote(start: 6.0, end: 6.4, midi: 71, cents: 0.0, velocity: 0.65, confidence: 0.81),
+        ],
+        sections: [
+          MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.solo),
+          MelodySection(start: 4.0, end: 8.0, kind: MelodySectionKind.rhythm),
+        ],
+      );
+
+      final analysis = AnalysisResult(
+        key: DetectedKey(key: MusicalKey.parse('Em'), confidence: 0.86),
+        tempoBpm: 112.0,
+        beats: const [0.0, 0.5, 1.0, 1.5, 2.0],
+        downbeats: const [0.0, 2.0],
+        chords: [
+          TimedChord(start: 0.0, end: 2.0, label: 'Em', confidence: 0.94),
+          TimedChord(start: 2.0, end: 4.0, label: 'C', confidence: 0.91),
+        ],
+        melody: melody,
+      );
+
+      final encoded = jsonEncode(analysis.toJson());
+      final decoded = AnalysisResult.fromJson(
+        Map<String, Object?>.from(jsonDecode(encoded) as Map),
+      );
+      expect(decoded, equals(analysis));
+      expect(decoded.melody, equals(melody));
+      expect(decoded.melody!.hasSolo, isTrue);
+      expect(decoded.melody!.soloSections.length, 1);
+      expect(decoded.melody!.notesIn(decoded.melody!.soloSections.single).length, 2);
+      expect(decoded.melody!.notes.first.exactMidi, closeTo(63.875, 1e-9));
+      expect(decoded.melody!.notes.first.pitchClass, 4);
+    });
+
+    test('AnalysisResult remains backward-compatible when melody is omitted or null', () {
+      final withoutMelody = AnalysisResult.fromJson({
+        'tempo_bpm': 120.0,
+        'beats': [0.0, 0.5],
+        'downbeats': [0.0],
+        'chords': [
+          {'start': 0.0, 'end': 1.0, 'label': 'G', 'confidence': 0.9},
+        ],
+      });
+      expect(withoutMelody.melody, isNull);
+      expect(withoutMelody.toJson().containsKey('melody'), isFalse);
+
+      final withNullMelody = AnalysisResult.fromJson({
+        'tempo_bpm': 120.0,
+        'melody': null,
+      });
+      expect(withNullMelody.melody, isNull);
+    });
+
+    test('SongLibrary persists and reloads analysis.json with melody, and rejects corrupt files safely', () {
+      final tmp = Directory.systemTemp.createTempSync('chords-melody-lib-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final lib = SongLibrary(p.join(tmp.path, 'library'));
+      final analysis = AnalysisResult(
+        key: DetectedKey(key: MusicalKey.parse('Em'), confidence: 0.88),
+        tempoBpm: 96.0,
+        chords: [TimedChord(start: 0.0, end: 4.0, label: 'Em')],
+        melody: Melody(
+          notes: [_n(0.5, 1.0, 64), _n(1.0, 1.5, 67)],
+          sections: [MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.solo)],
+        ),
+      );
+
+      final entry = lib.add(
+        title: 'Lotus Study',
+        source: SongSource(kind: SourceKind.paste),
+        analysis: analysis,
+      );
+      expect(lib.readAnalysis(entry.id), equals(analysis));
+
+      // Corrupt melody in analysis.json on disk -> readAnalysis returns null (no crash).
+      File(p.join(lib.entryDir(entry.id), 'analysis.json')).writeAsStringSync(
+        jsonEncode({
+          'tempo_bpm': 96.0,
+          'melody': {
+            'notes': [
+              {'start': 0.0, 'end': 1.0, 'midi': 999},
+            ],
+            'sections': [],
+          },
+        }),
+      );
+      expect(lib.readAnalysis(entry.id), isNull);
+    });
+
+    test('strict JSON parsing rejects malformed melody fields and out-of-bounds counts with FormatException', () {
+      Map<String, Object?> wrap(Object? melody) => {
+        'tempo_bpm': 120.0,
+        'melody': melody,
+      };
+
+      // Wrong container types
+      expect(() => AnalysisResult.fromJson(wrap('not-a-map')), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap([])), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': 'bad', 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [], 'sections': 'bad'})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'sections': []})), throwsFormatException);
+
+      // Invalid note entries
+      expect(() => AnalysisResult.fromJson(wrap({'notes': ['x'], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': -0.1, 'end': 1.0, 'midi': 60}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 2.0, 'end': 1.0, 'midi': 60}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 60.5}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': -1}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 128}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': '60'}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 60, 'cents': 150.0}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 60, 'cents': double.nan}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 60, 'velocity': 1.5}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 60, 'velocity': -0.1}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': 0.0, 'end': 1.0, 'midi': 60, 'confidence': 2.0}], 'sections': []})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [{'start': double.infinity, 'end': 1.0, 'midi': 60}], 'sections': []})), throwsFormatException);
+
+      // Invalid section entries
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [], 'sections': [42]})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [], 'sections': [{'start': 0.0, 'end': 1.0, 'kind': 'chorus'}]})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [], 'sections': [{'start': 0.0, 'end': 1.0, 'kind': 'SOLO'}]})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [], 'sections': [{'start': 3.0, 'end': 1.0, 'kind': 'solo'}]})), throwsFormatException);
+      expect(() => AnalysisResult.fromJson(wrap({'notes': [], 'sections': [{'start': -1.0, 'end': 1.0, 'kind': 'rhythm'}]})), throwsFormatException);
+
+      // Bounded counts: > 20000 notes and > 4096 sections rejected
+      final tooManyNotes = List<Map<String, Object?>>.generate(
+        maxMelodyNotes + 1,
+        (i) => {'start': i * 0.01, 'end': (i + 1) * 0.01, 'midi': 64},
+      );
+      expect(
+        () => AnalysisResult.fromJson(wrap({'notes': tooManyNotes, 'sections': []})),
+        throwsFormatException,
+      );
+
+      final tooManySections = List<Map<String, Object?>>.generate(
+        maxMelodySections + 1,
+        (i) => {'start': i.toDouble(), 'end': i + 1.0, 'kind': 'rhythm'},
+      );
+      expect(
+        () => AnalysisResult.fromJson(wrap({'notes': [], 'sections': tooManySections})),
+        throwsFormatException,
+      );
+    });
+
+    test('EngineClient.analyse parses valid melody and converts malformed melody to EngineError(protocol)', () async {
+      final tmp = Directory.systemTemp.createTempSync('chords-melody-engine-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final scriptPath = p.join(tmp.path, 'mock_engine.dart');
+      File(scriptPath).writeAsStringSync(r'''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  var mode = 'good';
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    if (line.trim().isEmpty) continue;
+    final req = jsonDecode(line) as Map<String, dynamic>;
+    final id = req['id'];
+    switch (req['cmd']) {
+      case 'load':
+        mode = (req['path'] as String?) ?? 'good';
+        stdout.writeln(jsonEncode({
+          'id': id,
+          'ok': true,
+          'duration': 10.0,
+          'sample_rate': 22050,
+          'audio_path': '/tmp/a.wav',
+        }));
+      case 'analyse':
+        if (mode == 'bad_kind') {
+          stdout.writeln(jsonEncode({
+            'id': id,
+            'ok': true,
+            'tempo_bpm': 120.0,
+            'melody': {
+              'notes': [],
+              'sections': [{'start': 0.0, 'end': 4.0, 'kind': 'unknown'}],
+            },
+          }));
+        } else if (mode == 'bad_midi') {
+          stdout.writeln(jsonEncode({
+            'id': id,
+            'ok': true,
+            'tempo_bpm': 120.0,
+            'melody': {
+              'notes': [{'start': 0.0, 'end': 0.5, 'midi': 200}],
+              'sections': [],
+            },
+          }));
+        } else if (mode == 'bad_type') {
+          stdout.writeln(jsonEncode({
+            'id': id,
+            'ok': true,
+            'tempo_bpm': 120.0,
+            'melody': 'not-an-object',
+          }));
+        } else {
+          stdout.writeln(jsonEncode({
+            'id': id,
+            'ok': true,
+            'key': {'root': 'E', 'mode': 'minor', 'confidence': 0.9},
+            'tempo_bpm': 100.0,
+            'beats': [0.0, 0.6, 1.2, 1.8],
+            'downbeats': [0.0],
+            'chords': [{'start': 0.0, 'end': 4.0, 'label': 'Em', 'confidence': 0.95}],
+            'melody': {
+              'notes': [
+                {'start': 0.0, 'end': 0.6, 'midi': 64, 'cents': -5.0, 'velocity': 0.8, 'confidence': 0.91},
+                {'start': 0.6, 'end': 1.2, 'midi': 67, 'cents': 4.0, 'velocity': 0.85, 'confidence': 0.89},
+              ],
+              'sections': [
+                {'start': 0.0, 'end': 4.0, 'kind': 'solo'},
+              ],
+            },
+          }));
+        }
+      case 'quit':
+        stdout.writeln(jsonEncode({'id': id, 'ok': true}));
+        exit(0);
+      default:
+        stdout.writeln(jsonEncode({'id': id, 'ok': true}));
+    }
+  }
+}
+''');
+
+      final client = EngineClient(
+        executable: Platform.resolvedExecutable,
+        arguments: [scriptPath],
+        defaultTimeout: const Duration(seconds: 10),
+      );
+      addTearDown(client.dispose);
+
+      // Valid melody reply
+      await client.loadFile('good', destDir: tmp.path);
+      final ok = await client.analyse();
+      expect(ok.melody, isNotNull);
+      expect(ok.melody!.notes.length, 2);
+      expect(ok.melody!.notes.first.midi, 64);
+      expect(ok.melody!.sections.single.kind, MelodySectionKind.solo);
+
+      // Malformed melody replies -> EngineError('protocol') without hanging
+      for (final mode in const ['bad_kind', 'bad_midi', 'bad_type']) {
+        await client.loadFile(mode, destDir: tmp.path);
+        await expectLater(
+          client.analyse(),
+          throwsA(isA<EngineError>().having((e) => e.code, 'code', 'protocol')),
+          reason: 'mode $mode should throw EngineError(protocol)',
+        );
+      }
+
+      // Client remains healthy after protocol errors
+      await client.loadFile('good', destDir: tmp.path);
+      final recovered = await client.analyse();
+      expect(recovered.melody!.notes.length, 2);
+    });
+  });
+
+  group('TabMapper.map', () {
+    test('handles empty input', () {
+      expect(TabMapper.map(const []), isEmpty);
+      expect(TabMapper.map(const [], capo: 3, beginner: false), isEmpty);
+    });
+
+    test('every mapped playable note is within string/fret bounds and sounds exact midi across all capos and tunings', () {
+      final tunings = [
+        standardGuitarTuning,
+        const [38, 45, 50, 55, 59, 64], // Drop D
+        const [38, 45, 50, 55, 57, 62], // DADGAD
+      ];
+
+      for (final tuning in tunings) {
+        for (var capo = 0; capo <= 12; capo += 3) {
+          final lowMidi = tuning.reduce((a, b) => a < b ? a : b) + capo;
+          final highMidi = tuning.reduce((a, b) => a > b ? a : b) + capo + 15;
+          final notes = _phrase([for (var m = lowMidi; m <= highMidi; m++) m], dur: 0.2);
+
+          for (final beginner in const [true, false]) {
+            final mapped = TabMapper.map(
+              notes,
+              tuning: tuning,
+              capo: capo,
+              maxFret: 15,
+              beginner: beginner,
+            );
+            expect(mapped.length, notes.length);
+            for (var i = 0; i < mapped.length; i++) {
+              final tn = mapped[i];
+              expect(tn.isPlayable, isTrue, reason: 'midi ${notes[i].midi} capo $capo should be playable');
+              expect(tn.outOfRange, isFalse);
+              expect(tn.string, inInclusiveRange(0, 5));
+              expect(tn.fret, inInclusiveRange(0, 15));
+              expect(
+                tuning[tn.string] + capo + tn.fret,
+                equals(notes[i].midi),
+                reason: 'sounding pitch mismatch for $tn at capo $capo',
+              );
+              expect(tn.soundingMidi(tuning: tuning, capo: capo), equals(notes[i].midi));
+              expect(tn.midi, equals(notes[i].midi));
+              expect(tn.start, equals(notes[i].start));
+              expect(tn.end, equals(notes[i].end));
+            }
+          }
+        }
+      }
+    });
+
+    test('prefers open strings and low positions in beginner mode', () {
+      // E minor pentatonic across open position: E2, G2, A2, B2, D3, E3, G3, A3, B3, D4, E4
+      final openRiff = _phrase([40, 43, 45, 47, 50, 52, 55, 57, 59, 62, 64], dur: 0.3);
+      final mapped = TabMapper.map(openRiff, beginner: true);
+
+      expect(mapped.every((n) => n.isPlayable), isTrue);
+      // Every open string pitch (40, 45, 50, 55, 59, 64) should map to fret 0.
+      final openMidis = {40, 45, 50, 55, 59, 64};
+      for (final n in mapped) {
+        if (openMidis.contains(n.midi)) {
+          expect(n.fret, equals(0), reason: 'beginner mode should use open string for midi ${n.midi}');
+        } else {
+          expect(n.fret, inInclusiveRange(1, 3), reason: 'beginner mode should stay in low position');
+        }
+      }
+
+      // With capo 2, the open strings become F#2(42), B2(47), E3(52), A3(57), C#4(61), F#4(66).
+      final capoOpen = _phrase([42, 47, 52, 57, 61, 66], dur: 0.3);
+      final mappedCapo = TabMapper.map(capoOpen, capo: 2, beginner: true);
+      for (var s = 0; s < 6; s++) {
+        expect(mappedCapo[s].string, equals(s));
+        expect(mappedCapo[s].fret, equals(0));
+        expect(mappedCapo[s].soundingMidi(capo: 2), equals(capoOpen[s].midi));
+      }
+    });
+
+    test('enforces <= 4 fret span within a phrase when physically playable in one hand window', () {
+      // C5(72), D5(74), E5(76), G5(79):
+      // Putting all on string 5 would be frets 8, 10, 12, 15 (span 7).
+      // Optimal DP stays in frets 12..15 across strings 4 & 5 (span 3 <= 4).
+      final highPhrase = _phrase([72, 74, 76, 79, 76, 74, 72], dur: 0.2);
+      for (final beginner in const [true, false]) {
+        final mapped = TabMapper.map(highPhrase, maxFret: 15, beginner: beginner);
+        final fretted = [for (final n in mapped) if (n.fret > 0) n.fret];
+        final minF = fretted.reduce((a, b) => a < b ? a : b);
+        final maxF = fretted.reduce((a, b) => a > b ? a : b);
+        expect(maxF - minF, lessThanOrEqualTo(4), reason: 'span exceeded 4: $mapped');
+      }
+
+      // Mid-neck phrase A4(69), B4(71), C5(72), D5(74), E5(76):
+      // Fits in 10..13 across strings 4 & 5 (span 3 <= 4).
+      final midPhrase = _phrase([69, 71, 72, 74, 76, 74, 72, 71, 69], dur: 0.2);
+      final mappedMid = TabMapper.map(midPhrase, maxFret: 15, beginner: false);
+      final frettedMid = [for (final n in mappedMid) if (n.fret > 0) n.fret];
+      final spanMid = frettedMid.reduce((a, b) => a > b ? a : b) - frettedMid.reduce((a, b) => a < b ? a : b);
+      expect(spanMid, lessThanOrEqualTo(4), reason: 'mid phrase span exceeded 4: $mappedMid');
+    });
+
+    test('separates phrases across rests so each phrase picks its optimal hand position', () {
+      // Phrase 1 in open position (0.0..1.0), then 1.0 s rest, then Phrase 2 high (2.0..3.0).
+      final p1 = _phrase([40, 43, 45, 47], start: 0.0, dur: 0.25);
+      final p2 = _phrase([72, 74, 76, 79], start: 2.0, dur: 0.25);
+      final mapped = TabMapper.map([...p1, ...p2], beginner: true, phraseGapSeconds: 0.5);
+
+      final first = mapped.sublist(0, 4);
+      final second = mapped.sublist(4);
+      expect(first.every((n) => n.fret <= 4), isTrue);
+      final sFrets = [for (final n in second) n.fret];
+      expect(sFrets.reduce((a, b) => a > b ? a : b) - sFrets.reduce((a, b) => a < b ? a : b), lessThanOrEqualTo(4));
+    });
+
+    test('penalises string jumps and avoids switching strings on repeated pitches', () {
+      // Repeated identical pitch stays on the exact same (string, fret).
+      final repeats = _phrase([60, 60, 60, 60], dur: 0.2);
+      final mappedRepeats = TabMapper.map(repeats, beginner: false);
+      expect(mappedRepeats.map((n) => (n.string, n.fret)).toSet().length, equals(1));
+
+      // Stepwise melody in 5th position stays on adjacent strings (max string step <= 1).
+      final scale = _phrase([57, 59, 60, 62, 64, 65, 67, 69], dur: 0.2);
+      final mappedScale = TabMapper.map(scale, beginner: false);
+      for (var i = 1; i < mappedScale.length; i++) {
+        expect(
+          (mappedScale[i].string - mappedScale[i - 1].string).abs(),
+          lessThanOrEqualTo(1),
+          reason: 'unexpected multi-string jump between ${mappedScale[i - 1]} and ${mappedScale[i]}',
+        );
+      }
+    });
+
+    test('flags out-of-range notes without crashing, preserves surrounding playable mapping, and supports dropOutOfRange', () {
+      final notes = [
+        _n(0.0, 0.25, 35), // B1: too low for standard tuning (low E2 = 40)
+        _n(0.25, 0.50, 64), // E4: playable
+        _n(0.50, 0.75, 90), // F#6: too high for maxFret 15 (max = 79)
+        _n(0.75, 1.00, 67), // G4: playable
+      ];
+
+      final flagged = TabMapper.map(notes, maxFret: 15);
+      expect(flagged.length, 4);
+      expect(flagged[0].outOfRange, isTrue);
+      expect(flagged[0].isPlayable, isFalse);
+      expect(flagged[0].string, -1);
+      expect(flagged[0].fret, -1);
+      expect(flagged[0].midi, 35);
+      expect(flagged[0].soundingMidi(), isNull);
+
+      expect(flagged[1].isPlayable, isTrue);
+      expect(flagged[1].soundingMidi(), 64);
+
+      expect(flagged[2].outOfRange, isTrue);
+      expect(flagged[2].midi, 90);
+
+      expect(flagged[3].isPlayable, isTrue);
+      expect(flagged[3].soundingMidi(), 67);
+
+      // Capo pushes low E2 (40) out of range when capo == 2 (lowest playable is 42).
+      final lowWithCapo = TabMapper.map([_n(0.0, 0.3, 40), _n(0.3, 0.6, 42)], capo: 2);
+      expect(lowWithCapo[0].outOfRange, isTrue);
+      expect(lowWithCapo[1].isPlayable, isTrue);
+      expect(lowWithCapo[1].string, 0);
+      expect(lowWithCapo[1].fret, 0);
+
+      // All notes out of range -> never crashes.
+      final allOor = TabMapper.map([_n(0.0, 0.2, 20), _n(0.2, 0.4, 110)]);
+      expect(allOor.every((n) => n.outOfRange), isTrue);
+
+      // dropOutOfRange omits unplayable entries.
+      final dropped = TabMapper.map(notes, maxFret: 15, dropOutOfRange: true);
+      expect(dropped.length, 2);
+      expect(dropped.every((n) => n.isPlayable), isTrue);
+    });
+
+    test('handles unavoidable wide legato leaps without crashing and sorts unsorted inputs without mutating them', () {
+      final unsorted = [
+        _n(0.5, 0.75, 79), // G5 (high E fret 15)
+        _n(0.0, 0.25, 40), // E2 (low E open)
+        _n(0.25, 0.5, 76), // E5 (high E fret 12)
+      ];
+      final snapshot = List<MelodyNote>.of(unsorted);
+      final mapped = TabMapper.map(unsorted, maxFret: 15);
+      expect(unsorted, equals(snapshot));
+      expect(mapped.map((n) => n.start), [0.0, 0.25, 0.5]);
+      for (final n in mapped) {
+        expect(n.isPlayable, isTrue);
+        expect(n.soundingMidi(), equals(n.midi));
+      }
+    });
+
+    test('validates arguments and round-trips TabNote JSON', () {
+      expect(() => TabMapper.map(const [], tuning: const [40, 45, 50]), throwsArgumentError);
+      expect(() => TabMapper.map(const [], capo: -1), throwsRangeError);
+      expect(() => TabMapper.map(const [], capo: 13), throwsRangeError);
+      expect(() => TabMapper.map(const [], maxFret: 25), throwsRangeError);
+      expect(() => TabMapper.map(const [], phraseGapSeconds: -0.1), throwsArgumentError);
+
+      final playable = TabNote(start: 1.0, end: 1.5, string: 4, fret: 3, midi: 62, confidence: 0.85);
+      final oor = TabNote.outOfRange(start: 2.0, end: 2.2, midi: 95, confidence: 0.5);
+      expect(TabNote.fromJson(playable.toJson()), equals(playable));
+      expect(TabNote.fromJson(oor.toJson()), equals(oor));
+      expect(() => TabNote.fromJson({'start': 0.0, 'end': 1.0, 'string': 9, 'fret': 0, 'midi': 64}), throwsFormatException);
+      expect(() => TabNote.fromJson({'start': 0.0, 'end': 1.0, 'string': -5, 'fret': 3, 'midi': 64}), throwsFormatException);
+      expect(
+        () => TabNote.fromJson({'start': 0.0, 'end': 1.0, 'string': 2, 'fret': 3, 'midi': 64, 'out_of_range': true}),
+        throwsFormatException,
+      );
+    });
+
+    test('maps large 5000-note melody efficiently with all invariants intact', () {
+      final notes = [
+        for (var i = 0; i < 5000; i++)
+          _n(i * 0.15, i * 0.15 + 0.12, 48 + (i * 7) % 24),
+      ];
+      final mapped = TabMapper.map(notes, maxFret: 15, beginner: true);
+      expect(mapped.length, 5000);
+      for (var i = 0; i < mapped.length; i++) {
+        expect(mapped[i].isPlayable, isTrue);
+        expect(mapped[i].soundingMidi(), equals(notes[i].midi));
+      }
+    });
+  });
+
+  group('Beginner simplification', () {
+    test('drops notes shorter than an eighth at the given tempo (including IEEE-754 boundary)', () {
+      // At 120 BPM: quarter = 0.5 s, eighth = 0.25 s.
+      final notes = [
+        _n(0.0, 0.10, 64), // 16th-ish -> dropped
+        _n(0.10, 0.35, 67), // exact 0.25 s (0.35 - 0.10 = 0.24999999999999997!) -> kept
+        _n(0.40, 0.64, 69), // 0.24 s < 0.25 s -> dropped
+        _n(0.70, 1.20, 71), // quarter 0.50 s -> kept
+      ];
+
+      final simplified = TabMapper.simplify(notes, tempoBpm: 120.0);
+      expect(simplified.map((n) => n.midi), [67, 71]);
+
+      // At 60 BPM (eighth = 0.50 s), only the 0.50 s note survives.
+      final slow = TabMapper.simplify(notes, tempoBpm: 60.0);
+      expect(slow.map((n) => n.midi), [71]);
+
+      // At 180 BPM (eighth = 0.1667 s), 0.24 s also survives.
+      final fast = TabMapper.simplify(notes, tempoBpm: 180.0);
+      expect(fast.map((n) => n.midi), [67, 69, 71]);
+    });
+
+    test('merges consecutive repeated pitches within gap but preserves repeats across rests', () {
+      // At 120 BPM: eighth = 0.25 s, default maxRepeatGap = 0.125 s.
+      final notes = [
+        _n(0.0, 0.45, 64, cents: -10, velocity: 0.7, confidence: 0.8),
+        _n(0.50, 0.95, 64, cents: 10, velocity: 0.9, confidence: 1.0), // 0.05 s gap -> merges
+        _n(1.00, 1.40, 67), // different pitch -> kept separate
+        _n(2.50, 3.00, 67), // same pitch, 1.1 s rest -> NOT merged
+      ];
+
+      final simplified = TabMapper.simplify(notes, tempoBpm: 120.0);
+      expect(simplified.length, 3);
+      expect(simplified[0].start, 0.0);
+      expect(simplified[0].end, 0.95);
+      expect(simplified[0].midi, 64);
+      expect(simplified[0].velocity, 0.9);
+      expect(simplified[0].cents, closeTo(0.0, 1e-6));
+      expect(simplified[0].confidence, closeTo(0.9, 1e-6));
+      expect(simplified[1].midi, 67);
+      expect(simplified[1].start, 1.00);
+      expect(simplified[2].midi, 67);
+      expect(simplified[2].start, 2.50);
+    });
+
+    test('keeps sounding pitch under capo and tracks sheet transposition', () {
+      // Melody in F major: F4(65), G4(67), A4(69), C5(72)
+      final notes = _phrase([65, 67, 69, 72], dur: 0.4);
+
+      // Capo 0 vs Capo 3 vs Capo 5 (keeping sounding key, transpose = 0):
+      for (final capo in const [0, 3, 5]) {
+        final tab = TabMapper.mapSimplified(notes, tempoBpm: 120.0, capo: capo);
+        expect(tab.length, 4);
+        for (var i = 0; i < tab.length; i++) {
+          expect(tab[i].isPlayable, isTrue);
+          expect(
+            tab[i].soundingMidi(capo: capo),
+            equals(notes[i].midi),
+            reason: 'sounding pitch must stay equal to midi under capo $capo',
+          );
+        }
+      }
+
+      // With Capo 3, G4(67) becomes open high E string (64 + 3 + 0 = 67)!
+      final tabCapo3 = TabMapper.mapSimplified(notes, tempoBpm: 120.0, capo: 3, beginner: true);
+      expect(tabCapo3[1].string, 5);
+      expect(tabCapo3[1].fret, 0);
+
+      // Sheet transposed up +2 semitones with capo 2 -> sounding pitch is midi + 2,
+      // and frets match capo-0 frets of the original pitches.
+      final tabBase = TabMapper.mapSimplified(notes, tempoBpm: 120.0, capo: 0, transpose: 0);
+      final tabTransposedCapo = TabMapper.mapSimplified(notes, tempoBpm: 120.0, capo: 2, transpose: 2);
+      for (var i = 0; i < tabBase.length; i++) {
+        expect(tabTransposedCapo[i].soundingMidi(capo: 2), equals(notes[i].midi + 2));
+        expect(tabTransposedCapo[i].string, equals(tabBase[i].string));
+        expect(tabTransposedCapo[i].fret, equals(tabBase[i].fret));
+      }
+    });
+  });
+
+  group('ChordPro solo tab export and parse-back tolerance', () {
+    test('exports one {start_of_tab}/{end_of_tab} block per solo section with aligned 6-string tab', () {
+      final melody = Melody(
+        notes: [
+          // Rhythm section (should NOT become a solo tab block)
+          _n(0.0, 0.5, 52),
+          // Solo 1
+          _n(4.0, 4.5, 64), // e|0
+          _n(4.5, 5.0, 67), // e|3
+          _n(5.0, 5.5, 76), // e|12 (multi-digit)
+          // Rhythm section
+          _n(8.0, 8.5, 55),
+          // Solo 2
+          _n(12.0, 12.5, 59), // B|0
+          _n(12.5, 13.0, 62), // B|3
+        ],
+        sections: [
+          MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.rhythm),
+          MelodySection(start: 4.0, end: 8.0, kind: MelodySectionKind.solo),
+          MelodySection(start: 8.0, end: 12.0, kind: MelodySectionKind.rhythm),
+          MelodySection(start: 12.0, end: 16.0, kind: MelodySectionKind.solo),
+        ],
+      );
+
+      final song = Song(
+        title: 'Lotus Feet',
+        key: MusicalKey.parse('Em'),
+        tempo: 110,
+        sections: [
+          SongSection(
+            name: 'Chords',
+            kind: SectionKind.grid,
+            lines: [
+              SongLine(chords: [
+                ChordPlacement(offset: 0, chord: Chord.parse('Em')),
+                ChordPlacement(offset: 6, chord: Chord.parse('C')),
+              ]),
+            ],
+          ),
+        ],
+      );
+
+      final exported = ChordPro.write(
+        song,
+        melody: melody,
+        barStarts: const [0.0, 4.0, 5.0, 12.0],
+      );
+
+      expect(exported, contains('{start_of_tab: Solo 1}'));
+      expect(exported, contains('{start_of_tab: Solo 2}'));
+      expect(exported, contains('{end_of_tab}'));
+      expect(detectFormat(exported), SheetFormat.chordPro);
+
+      // Parse back losslessly
+      final parsed = ChordPro.parse(exported);
+      expect(parsed.title, 'Lotus Feet');
+      expect(parsed.sections.length, 3);
+      expect(parsed.sections[0].kind, SectionKind.grid);
+      expect(parsed.sections[1].kind, SectionKind.tab);
+      expect(parsed.sections[1].name, 'Solo 1');
+      expect(parsed.sections[2].kind, SectionKind.tab);
+      expect(parsed.sections[2].name, 'Solo 2');
+
+      // Every 6-string stave has strings e, B, G, D, A, E and equal line lengths
+      for (final tabSec in [parsed.sections[1], parsed.sections[2]]) {
+        expect(tabSec.lines.length, 6);
+        final prefixes = [for (final l in tabSec.lines) l.lyrics.substring(0, 2)];
+        expect(prefixes, ['e|', 'B|', 'G|', 'D|', 'A|', 'E|']);
+        final widths = {for (final l in tabSec.lines) l.lyrics.length};
+        expect(widths.length, 1, reason: 'all 6 tab strings must have equal length');
+        expect(tabSec.lines.every((l) => l.chords.isEmpty), isTrue);
+      }
+
+      // Solo 1 includes bar line separating t=4.0..5.0 and t=5.0..5.5
+      expect(parsed.sections[1].lines.first.lyrics.split('|').length, greaterThanOrEqualTo(4));
+
+      // Re-writing the parsed song produces the exact same ChordPro text
+      expect(ChordPro.write(parsed), equals(exported));
+    });
+
+    test('omits tab blocks when melody has no solo sections or only out-of-range notes', () {
+      final rhythmOnly = Melody(
+        notes: [_n(0.0, 0.5, 64)],
+        sections: [MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.rhythm)],
+      );
+      final song = Song(title: 'Acoustic');
+      expect(ChordPro.writeSoloTabs(rhythmOnly), isEmpty);
+      expect(ChordPro.write(song, melody: rhythmOnly), equals(ChordPro.write(song)));
+
+      final oorSolo = Melody(
+        notes: [_n(0.0, 0.5, 20), _n(0.5, 1.0, 110)],
+        sections: [MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.solo)],
+      );
+      expect(ChordPro.writeSoloTabs(oorSolo), isEmpty);
+    });
+
+    test('wraps long solos into multiple 6-string staves and round-trips through ChordPro.parse', () {
+      final longSolo = _phrase([for (var i = 0; i < 40; i++) 64 + (i % 12)], dur: 0.25);
+      final tab = TabMapper.map(longSolo, beginner: true);
+      final block = ChordPro.formatTab(tab, label: 'Long Solo', maxLineWidth: 36);
+
+      final parsed = ChordPro.parse(block);
+      final sec = parsed.sections.single;
+      expect(sec.kind, SectionKind.tab);
+      expect(sec.name, 'Long Solo');
+      // Multiple staves separated by empty lines -> > 6 lines
+      expect(sec.lines.length, greaterThan(6));
+      for (final line in sec.lines) {
+        expect(line.lyrics.length, lessThanOrEqualTo(36));
+      }
+      expect(ChordPro.write(parsed), equals(block));
+    });
+
+    test('supports custom tuning labels and sanitizes hostile tab labels', () {
+      final dropD = const [38, 45, 50, 55, 59, 64];
+      final tab = TabMapper.map([_n(0.0, 0.5, 38)], tuning: dropD);
+      final block = ChordPro.formatTab(tab, label: 'Solo}\n{capo: 9', tuning: dropD);
+
+      expect(block, isNot(contains('{capo:')));
+      final parsed = ChordPro.parse(block);
+      expect(parsed.capo, 0);
+      final lines = parsed.sections.single.lines.map((l) => l.lyrics).toList();
+      expect(lines.first.startsWith('e|'), isTrue);
+      expect(lines.last.startsWith('D|-0-'), isTrue);
+    });
+
+    test('ChordPro.parse tolerates shorthand {sot}/{eot}, CP6 label, tab symbols/brackets, empty & unclosed blocks', () {
+      const messy =
+          '{title: Tolerance}\r\n'
+          '{sot}\r\n'
+          'e|-0h2p0--[12]--[A]--(7)b9~--|\r\n'
+          'B|---------------------------|\r\n'
+          '{eot}\r\n'
+          '\r\n'
+          '{start_of_tab label="Empty Solo"}\r\n'
+          '{end_of_tab}\r\n'
+          '\r\n'
+          '{start_of_tab: Unclosed}\r\n'
+          'e|-3-5-7-|\r\n';
+
+      expect(detectFormat(messy), SheetFormat.chordPro);
+      final song = ChordPro.parse(messy);
+      expect(song.title, 'Tolerance');
+      expect(song.sections.length, 3);
+
+      // Bracketed tokens like [A] or [12] inside tab must stay literal lyrics, NOT chords.
+      final first = song.sections[0];
+      expect(first.kind, SectionKind.tab);
+      expect(first.lines[0].lyrics, 'e|-0h2p0--[12]--[A]--(7)b9~--|');
+      expect(first.lines[0].chords, isEmpty);
+
+      // Empty tab block preserved cleanly.
+      expect(song.sections[1].kind, SectionKind.tab);
+      expect(song.sections[1].name, 'Empty Solo');
+      expect(song.sections[1].lines, isEmpty);
+
+      // Unclosed tab block at EOF flushed cleanly.
+      expect(song.sections[2].kind, SectionKind.tab);
+      expect(song.sections[2].name, 'Unclosed');
+      expect(song.sections[2].lines.single.lyrics, 'e|-3-5-7-|');
+    });
+  });
+}

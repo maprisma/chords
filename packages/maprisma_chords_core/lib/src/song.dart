@@ -2,6 +2,7 @@
 /// and audio analysis results, with lossless JSON round-trip.
 library;
 
+import 'melody.dart';
 import 'theory.dart';
 
 /// Structural section kind in a [Song].
@@ -418,6 +419,7 @@ final class AnalysisResult {
     List<double> downbeats = const [],
     List<TimedChord> chords = const [],
     List<double> tempoAlternatives = const [],
+    this.melody,
   }) : beats = List<double>.unmodifiable(beats),
        downbeats = List<double>.unmodifiable(downbeats),
        chords = List<TimedChord>.unmodifiable(chords),
@@ -433,6 +435,29 @@ final class AnalysisResult {
   /// 40–240 BPM): slow songs are often detected at double tempo.
   final List<double> tempoAlternatives;
 
+  /// Optional detected lead melody / solo notes and sections (`melody` field).
+  final Melody? melody;
+
+  AnalysisResult copyWith({
+    DetectedKey? key,
+    bool clearKey = false,
+    double? tempoBpm,
+    List<double>? beats,
+    List<double>? downbeats,
+    List<TimedChord>? chords,
+    List<double>? tempoAlternatives,
+    Melody? melody,
+    bool clearMelody = false,
+  }) => AnalysisResult(
+    key: clearKey ? null : (key ?? this.key),
+    tempoBpm: tempoBpm ?? this.tempoBpm,
+    beats: beats ?? this.beats,
+    downbeats: downbeats ?? this.downbeats,
+    chords: chords ?? this.chords,
+    tempoAlternatives: tempoAlternatives ?? this.tempoAlternatives,
+    melody: clearMelody ? null : (melody ?? this.melody),
+  );
+
   Map<String, Object?> toJson() => {
     if (key != null) 'key': key!.toJson(),
     'tempo_bpm': tempoBpm,
@@ -440,6 +465,7 @@ final class AnalysisResult {
     'downbeats': downbeats,
     'chords': [for (final c in chords) c.toJson()],
     if (tempoAlternatives.isNotEmpty) 'tempo_alternatives': tempoAlternatives,
+    if (melody != null) 'melody': melody!.toJson(),
   };
 
   factory AnalysisResult.fromJson(Map<String, Object?> json) {
@@ -479,6 +505,16 @@ final class AnalysisResult {
         chords.add(TimedChord.fromJson(Map<String, Object?>.from(item)));
       }
     }
+
+    final rawMelody = json['melody'];
+    Melody? melody;
+    if (rawMelody != null) {
+      if (rawMelody is! Map) {
+        throw FormatException('Invalid melody in AnalysisResult: $rawMelody');
+      }
+      melody = Melody.fromJson(Map<String, Object?>.from(rawMelody));
+    }
+
     return AnalysisResult(
       key: key,
       tempoBpm: tempoBpm,
@@ -491,6 +527,7 @@ final class AnalysisResult {
           for (final v in alts.take(8))
             if (v is num && v.isFinite && v >= 40 && v <= 240) v.toDouble(),
       ],
+      melody: melody,
     );
   }
 
@@ -498,7 +535,7 @@ final class AnalysisResult {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! AnalysisResult) return false;
-    if (key != other.key || tempoBpm != other.tempoBpm) return false;
+    if (key != other.key || tempoBpm != other.tempoBpm || melody != other.melody) return false;
     if (tempoAlternatives.length != other.tempoAlternatives.length) return false;
     for (var i = 0; i < tempoAlternatives.length; i++) {
       if (tempoAlternatives[i] != other.tempoAlternatives[i]) return false;
@@ -528,6 +565,7 @@ final class AnalysisResult {
     Object.hashAll(downbeats),
     Object.hashAll(chords),
     Object.hashAll(tempoAlternatives),
+    melody,
   );
 }
 

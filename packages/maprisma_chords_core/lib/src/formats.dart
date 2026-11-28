@@ -4,7 +4,9 @@
 /// - [detectFormat]
 library;
 
+import 'melody.dart';
 import 'song.dart';
+import 'tab.dart';
 import 'theory.dart';
 
 /// Recognized chord sheet text formats.
@@ -223,8 +225,8 @@ abstract final class ChordPro {
 
     void flushSection() {
       if (currentLines.isEmpty && !inExplicitSection) return;
-      // Trim trailing blank lines from implicit sections.
-      while (!inExplicitSection && currentLines.isNotEmpty && currentLines.last.isEmpty) {
+      // Trim trailing blank lines (e.g. final EOF newline in an unclosed section).
+      while (currentLines.isNotEmpty && currentLines.last.isEmpty) {
         currentLines.removeLast();
       }
       if (currentLines.isEmpty && !inExplicitSection) return;
@@ -355,7 +357,11 @@ abstract final class ChordPro {
         continue;
       }
 
-      currentLines.add(_parseChordProLine(raw, naming: naming));
+      if (currentKind == SectionKind.tab) {
+        currentLines.add(SongLine(lyrics: raw));
+      } else {
+        currentLines.add(_parseChordProLine(raw, naming: naming));
+      }
     }
 
     flushSection();
@@ -407,8 +413,161 @@ abstract final class ChordPro {
     return SongLine(lyrics: cleanLyrics, chords: placements);
   }
 
+  /// Formats [notes] as a 6-string ASCII guitar tab [SongSection] (`SectionKind.tab`).
+  ///
+  /// Out-of-range notes are skipped. When no playable notes remain, returns a
+  /// tab section with empty `lines`.
+  static SongSection tabSection(
+    List<TabNote> notes, {
+    String name = 'Solo',
+    List<int> tuning = standardGuitarTuning,
+    List<double> barStarts = const [],
+    int maxLineWidth = 72,
+  }) {
+    final tabLines = _formatTabLines(
+      notes,
+      tuning: tuning,
+      barStarts: barStarts,
+      maxLineWidth: maxLineWidth,
+    );
+    return SongSection(
+      name: name,
+      kind: SectionKind.tab,
+      lines: [for (final l in tabLines) SongLine(lyrics: l)],
+    );
+  }
+
+  /// Renders [notes] as a ChordPro `{start_of_tab}…{end_of_tab}` block, or `''`
+  /// when [notes] contains no playable notes.
+  static String formatTab(
+    List<TabNote> notes, {
+    String label = 'Solo',
+    List<int> tuning = standardGuitarTuning,
+    List<double> barStarts = const [],
+    int maxLineWidth = 72,
+  }) {
+    final section = tabSection(
+      notes,
+      name: label,
+      tuning: tuning,
+      barStarts: barStarts,
+      maxLineWidth: maxLineWidth,
+    );
+    if (section.lines.isEmpty) return '';
+    return write(Song(sections: [section]));
+  }
+
+  /// Builds one [SectionKind.tab] [SongSection] per non-empty solo section in [melody].
+  ///
+  /// When [simplifyTempoBpm] is provided, runs [TabMapper.simplify] before
+  /// [TabMapper.map]. Solo sections with no playable notes are omitted.
+  static List<SongSection> soloTabSections(
+    Melody melody, {
+    List<int> tuning = standardGuitarTuning,
+    int capo = 0,
+    int maxFret = 15,
+    bool beginner = true,
+    int transpose = 0,
+    double? simplifyTempoBpm,
+    List<double> barStarts = const [],
+    int maxLineWidth = 72,
+  }) {
+    final mappedSections = <List<TabNote>>[];
+    for (final section in melody.soloSections) {
+      var sectionNotes = melody.notesIn(section);
+      if (sectionNotes.isEmpty) continue;
+      if (simplifyTempoBpm != null) {
+        sectionNotes = TabMapper.simplify(sectionNotes, tempoBpm: simplifyTempoBpm);
+      }
+      if (sectionNotes.isEmpty) continue;
+      final tabNotes = TabMapper.map(
+        sectionNotes,
+        tuning: tuning,
+        capo: capo,
+        maxFret: maxFret,
+        beginner: beginner,
+        transpose: transpose,
+        dropOutOfRange: true,
+      );
+      if (tabNotes.isNotEmpty) {
+        mappedSections.add(tabNotes);
+      }
+    }
+    if (mappedSections.isEmpty) return const [];
+    final single = mappedSections.length == 1;
+    return [
+      for (var i = 0; i < mappedSections.length; i++)
+        tabSection(
+          mappedSections[i],
+          name: single ? 'Solo' : 'Solo ${i + 1}',
+          tuning: tuning,
+          barStarts: barStarts,
+          maxLineWidth: maxLineWidth,
+        ),
+    ];
+  }
+
+  /// Renders all solo sections of [melody] as ChordPro `{start_of_tab}…{end_of_tab}`
+  /// blocks separated by blank lines (returns `''` when no solo has playable notes).
+  static String writeSoloTabs(
+    Melody melody, {
+    List<int> tuning = standardGuitarTuning,
+    int capo = 0,
+    int maxFret = 15,
+    bool beginner = true,
+    int transpose = 0,
+    double? simplifyTempoBpm,
+    List<double> barStarts = const [],
+    int maxLineWidth = 72,
+  }) {
+    final sections = soloTabSections(
+      melody,
+      tuning: tuning,
+      capo: capo,
+      maxFret: maxFret,
+      beginner: beginner,
+      transpose: transpose,
+      simplifyTempoBpm: simplifyTempoBpm,
+      barStarts: barStarts,
+      maxLineWidth: maxLineWidth,
+    );
+    if (sections.isEmpty) return '';
+    return write(Song(sections: sections));
+  }
+
   /// Serializes [song] to ChordPro format.
-  static String write(Song song) {
+  ///
+  /// When [melody] is provided, appends one `{start_of_tab}…{end_of_tab}` block
+  /// per solo section using [capo] (defaults to `song.capo`).
+  static String write(
+    Song song, {
+    Melody? melody,
+    List<int> tuning = standardGuitarTuning,
+    int? capo,
+    int maxFret = 15,
+    bool beginner = true,
+    int transpose = 0,
+    double? simplifyTempoBpm,
+    List<double> barStarts = const [],
+    int maxLineWidth = 72,
+  }) {
+    final extraTabSections = melody == null
+        ? const <SongSection>[]
+        : soloTabSections(
+            melody,
+            tuning: tuning,
+            capo: capo ?? song.capo,
+            maxFret: maxFret,
+            beginner: beginner,
+            transpose: transpose,
+            simplifyTempoBpm: simplifyTempoBpm,
+            barStarts: barStarts,
+            maxLineWidth: maxLineWidth,
+          );
+    final allSections = extraTabSections.isEmpty
+        ? song.sections
+        : [...song.sections, ...extraTabSections];
+
     final buf = StringBuffer();
     var wroteHeader = false;
     void header(String key, String value) {
@@ -427,8 +586,8 @@ abstract final class ChordPro {
       header('tempo', t == t.roundToDouble() ? '${t.round()}' : t.toStringAsFixed(1));
     }
 
-    for (var sIdx = 0; sIdx < song.sections.length; sIdx++) {
-      final section = song.sections[sIdx];
+    for (var sIdx = 0; sIdx < allSections.length; sIdx++) {
+      final section = allSections[sIdx];
       if (wroteHeader || sIdx > 0) buf.writeln();
 
       final cleanName = _sanitizeDirectiveValue(section.name);
@@ -459,6 +618,137 @@ abstract final class ChordPro {
     }
 
     return buf.toString();
+  }
+
+  static List<String> _formatTabLines(
+    List<TabNote> notes, {
+    required List<int> tuning,
+    required List<double> barStarts,
+    required int maxLineWidth,
+  }) {
+    final labels = TabMapper.stringLabels(tuning: tuning);
+    if (maxLineWidth < 16) {
+      throw ArgumentError.value(maxLineWidth, 'maxLineWidth', 'must be >= 16');
+    }
+
+    final playable = [for (final n in notes) if (n.isPlayable) n];
+    if (playable.isEmpty) return const [];
+    playable.sort((a, b) {
+      final c = a.start.compareTo(b.start);
+      return c != 0 ? c : a.end.compareTo(b.end);
+    });
+
+    final sortedBars = [for (final b in barStarts) if (b.isFinite && b >= 0) b]..sort();
+    int barIndexFor(double t) {
+      if (sortedBars.isEmpty) return 0;
+      var idx = 0;
+      for (var i = 0; i < sortedBars.length; i++) {
+        if (sortedBars[i] <= t + 1e-6) {
+          idx = i + 1;
+        } else {
+          break;
+        }
+      }
+      return idx;
+    }
+
+    // Build chronological tokens: either a bar line (`string == -1`) or a note column.
+    final tokens = <({int string, String text})>[];
+    int? prevBar;
+    for (final note in playable) {
+      if (sortedBars.isNotEmpty) {
+        final bar = barIndexFor(note.start);
+        if (prevBar != null && bar > prevBar) {
+          tokens.add((string: -1, text: '|-'));
+        }
+        prevBar = bar;
+      }
+      tokens.add((string: note.string, text: '${note.fret}-'));
+    }
+
+    final labelWidth = labels.map((l) => l.length).reduce((a, b) => a > b ? a : b);
+    final prefixes = List<String>.generate(
+      6,
+      (s) => '${labels[s].padRight(labelWidth)}|-',
+      growable: false,
+    );
+    final prefixLen = prefixes[0].length;
+    const suffixLen = 1; // trailing '|'
+
+    // Partition tokens into staves fitting within `maxLineWidth`.
+    final staves = <List<({int string, String text})>>[];
+    var current = <({int string, String text})>[];
+    var width = prefixLen + suffixLen;
+
+    void flushStave(List<({int string, String text})> stave) {
+      var start = 0;
+      var end = stave.length;
+      while (start < end && stave[start].string < 0) {
+        start++;
+      }
+      while (end > start && stave[end - 1].string < 0) {
+        end--;
+      }
+      if (start < end) {
+        staves.add(stave.sublist(start, end));
+      }
+    }
+
+    for (final tok in tokens) {
+      final tokLen = tok.text.length;
+      if (current.isEmpty && tok.string < 0) continue;
+
+      if (width + tokLen > maxLineWidth && current.any((t) => t.string >= 0)) {
+        // Prefer breaking at the last bar line in the current stave.
+        var lastBar = -1;
+        for (var i = current.length - 1; i >= 0; i--) {
+          if (current[i].string < 0) {
+            lastBar = i;
+            break;
+          }
+        }
+        if (lastBar > 0) {
+          flushStave(current.sublist(0, lastBar));
+          current = current.sublist(lastBar + 1);
+          width = prefixLen + suffixLen;
+          for (final t in current) {
+            width += t.text.length;
+          }
+          if (tok.string < 0 && current.isEmpty) continue;
+        } else {
+          flushStave(current);
+          current = [];
+          width = prefixLen + suffixLen;
+          if (tok.string < 0) continue;
+        }
+      }
+
+      current.add(tok);
+      width += tokLen;
+    }
+    flushStave(current);
+
+    final out = <String>[];
+    for (var staveIdx = 0; staveIdx < staves.length; staveIdx++) {
+      if (staveIdx > 0) out.add('');
+      final stave = staves[staveIdx];
+      // High string (5 = e) on top down to low string (0 = E) on bottom.
+      for (var s = 5; s >= 0; s--) {
+        final buf = StringBuffer(prefixes[s]);
+        for (final tok in stave) {
+          if (tok.string < 0) {
+            buf.write('|-');
+          } else if (tok.string == s) {
+            buf.write(tok.text);
+          } else {
+            buf.write('-' * tok.text.length);
+          }
+        }
+        buf.write('|');
+        out.add(buf.toString());
+      }
+    }
+    return out;
   }
 
   static (String, String, String, bool)? _sectionTags(SectionKind kind) => switch (kind) {
