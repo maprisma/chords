@@ -6,8 +6,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'band.dart';
 import 'line_splitter.dart';
+import 'melody.dart';
 import 'song.dart';
+import 'theory.dart';
 
 /// Error returned by the audio engine or transport layer.
 final class EngineError implements Exception {
@@ -119,7 +122,9 @@ final class EngineLoadResult {
 enum EngineProgressStage {
   download,
   decode,
-  analyse;
+  analyse,
+  melody,
+  band;
 
   static EngineProgressStage parse(String value) {
     for (final s in values) {
@@ -255,6 +260,17 @@ abstract interface class EngineBackend {
 
   /// Runs chord, beat, and key detection on the currently loaded track.
   Future<AnalysisResult> analyse();
+
+  /// Runs melody / solo detection on the currently loaded track, optionally using known
+  /// [beats] and [key] from an earlier analysis so solo sections match the song's bars and key.
+  Future<Melody> melody({List<double>? beats, MusicalKey? key});
+
+  /// Runs band & per-instrument detection (bass, drums, active instruments) on the loaded track.
+  Future<BandAnalysis> band({
+    List<double>? beats,
+    List<TimedChord>? chords,
+    List<MelodySection>? sections,
+  });
 
   Future<void> play();
   Future<void> pause();
@@ -633,6 +649,73 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
+  Future<Melody> melody({List<double>? beats, MusicalKey? key}) async {
+    final params = <String, Object?>{};
+    if (beats != null && beats.isNotEmpty && beats.length <= 5000 && beats.every((b) => b.isFinite && b >= 0)) {
+      params['beats'] = [for (final b in beats) (b * 1000).round() / 1000];
+    }
+    if (key != null) {
+      params['key'] = {'root': key.root.name, 'mode': key.mode.name};
+    }
+    final reply = await _request('melody', params, analyseTimeout);
+    try {
+      return Melody.fromJson(reply);
+    } on EngineError {
+      rethrow;
+    } on Object catch (e) {
+      throw EngineError('protocol', 'Invalid melody reply: $e');
+    }
+  }
+
+  @override
+  Future<BandAnalysis> band({
+    List<double>? beats,
+    List<TimedChord>? chords,
+    List<MelodySection>? sections,
+  }) async {
+    final params = <String, Object?>{};
+    if (beats != null && beats.isNotEmpty && beats.length <= 5000 && beats.every((b) => b.isFinite && b >= 0)) {
+      params['beats'] = [for (final b in beats) (b * 1000).round() / 1000];
+    }
+    if (sections != null && sections.isNotEmpty && sections.length <= 2000) {
+      params['sections'] = [
+        for (final s in sections)
+          {
+            'start': (s.start * 1000).round() / 1000,
+            'end': (s.end * 1000).round() / 1000,
+            'kind': s.kind.name,
+          },
+      ];
+    }
+    if (chords != null && chords.isNotEmpty && chords.length <= 1200) {
+      params['chords'] = [
+        for (final c in chords)
+          {
+            'start': (c.start * 1000).round() / 1000,
+            'end': (c.end * 1000).round() / 1000,
+            'label': c.label,
+            'confidence': (c.confidence * 1000).round() / 1000,
+          },
+      ];
+    }
+    // Keep the JSON request well under the engine's 64 KiB stdin line limit.
+    if (params.containsKey('chords') && jsonEncode(params).length > 48000) {
+      params.remove('chords');
+    }
+    if (params.containsKey('sections') && jsonEncode(params).length > 48000) {
+      params.remove('sections');
+    }
+    final reply = await _request('band', params, analyseTimeout);
+    try {
+      return BandAnalysis.fromJson(reply);
+    } on EngineError {
+      rethrow;
+    } on Object catch (e) {
+      throw EngineError('protocol', 'Invalid band reply: $e');
+    }
+  }
+
+  @override
   Future<void> play() async {
     await _request('play');
   }
@@ -787,6 +870,12 @@ final class FakeEngine implements EngineBackend {
   EngineLoadResult loadResult;
   AnalysisResult analysisResult;
 
+  /// Optional override returned by [melody]; defaults to `analysisResult.melody ?? Melody.empty`.
+  Melody? melodyResult;
+
+  /// Optional override returned by [band]; defaults to `analysisResult.band ?? BandAnalysis.empty`.
+  BandAnalysis? bandResult;
+
   /// If non-null, the next command throws this error (and clears it).
   EngineError? nextError;
 
@@ -872,6 +961,29 @@ final class FakeEngine implements EngineBackend {
     emitProgress(EngineProgressStage.analyse, 0.5);
     emitProgress(EngineProgressStage.analyse, 1.0);
     return analysisResult;
+  }
+
+  @override
+  Future<Melody> melody({List<double>? beats, MusicalKey? key}) async {
+    _check('melody', {
+      'beats': ?beats,
+      if (key != null) 'key': {'root': key.root.name, 'mode': key.mode.name},
+    });
+    emitProgress(EngineProgressStage.melody, 0.5);
+    emitProgress(EngineProgressStage.melody, 1.0);
+    return melodyResult ?? analysisResult.melody ?? Melody.empty;
+  }
+
+  @override
+  Future<BandAnalysis> band({
+    List<double>? beats,
+    List<TimedChord>? chords,
+    List<MelodySection>? sections,
+  }) async {
+    _check('band', {'beats': ?beats, 'chords': ?chords, 'sections': ?sections});
+    emitProgress(EngineProgressStage.band, 0.5);
+    emitProgress(EngineProgressStage.band, 1.0);
+    return bandResult ?? analysisResult.band ?? BandAnalysis.empty;
   }
 
   @override

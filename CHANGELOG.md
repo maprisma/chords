@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0 (2026-11-28)
+
+Timeline, solo transcription, real notation, band separation, cleaner Library and animated Help.
+
+- **Solo transcription & 6-string tab:** pure-Rust lead-line pitch detection with speech labelling
+  and dynamic-programming guitar tab mapping; solo tabs also appear on Sheet, PDF and ChordPro.
+- **Real treble notation (`8vb`):** synced 5-line musical staff with vector treble clef, key
+  signature, noteheads, stems, flags, ledger lines, harmonic-minor leading tones, bar-scoped
+  accidentals and `8va`/`8vb` octave brackets.
+- **Band per-instrument separation:** pure-Rust dual-stream HPSS detects bass (4-string bass tab)
+  and drums (`Hat`, `Snare`, `Kick`) alongside chords and solo when a band plays.
+- **Collapsible instrument cards & split layout:** every timeline card (Chords, Solo, Notation,
+  Bass, Drums) collapses individually and persists in settings; toggle between stacked rows and a
+  2-column side-by-side split view.
+- **Automatic backfill:** songs analysed in 0.1 automatically detect solo notes and band
+  instruments on open without losing existing chords, AI fixes or sheet edits.
+- **Library & animated Help:** cleaner unified Quick-Add bar (YouTube links, Ask AI, Paste,
+  Listen, Paste chords) with one-click Practice on song rows, plus an interactive Help page
+  (`F1`) with animated feature previews and keyboard shortcuts in all 8 languages.
+
 ## 0.1.0 (2026-11-28)
 
 First release.

@@ -66,7 +66,8 @@ Events (no id): `{"event":"…", …fields}`.
 | `hello` | – | `version` (string), `formats` (`["wav","flac","mp3","ogg","oga","m4a","mp4","aac"]`), `youtube` (`true`) |
 | `load` | `path` (local file) **or** `url` (YouTube link) + `dest_dir` (absolute path, required with `url`) | `duration` (s), `sample_rate` (original Hz), `channels` (1 or 2), `audio_path` (absolute), `title` (only when known), `reused` (YouTube only: `true` when `dest_dir/audio.m4a` already existed and nothing was downloaded) |
 | `analyse` (also `analyze`) | – (current track) | see *Analysis result*; cached per track, a second call answers at once (but `busy` while a load runs) |
-| `melody` | – (current track) | `notes`, `sections` (see *Melody*): re-runs only the melody step (uses the cached beats when `analyse` ran) and updates the cached analysis; progress stage `melody`; `busy` / `no_track` like `analyse` |
+| `melody` | optional `beats` (s[]), `key` (`{root, mode}`) | `notes`, `sections` (see *Melody*): re-runs only the melody step (uses the given `beats`/`key` or the cached ones when `analyse` ran) and updates the cached analysis; progress stage `melody`; `busy` / `no_track` like `analyse` |
+| `band` | optional `beats` (s[]) | `is_band`, `instruments`, `bass`, `drums` (see *Band*): re-runs only the band/instrument separation step (uses the given `beats` or the cached ones) and updates the cached analysis; progress stage `band`; `busy` / `no_track` like `analyse` |
 | `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs |
 | `pause` | – | `position` (s) |
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
@@ -93,7 +94,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 
 | event | fields | when |
 |---|---|---|
-| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody`), `fraction` (0…1) | during `load` / `analyse` / `melody`: on every 1 % step, and at least every 250 ms while a stage reports |
+| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody` \| `band`), `fraction` (0…1) | during `load` / `analyse` / `melody` / `band`: on every 1 % step, and at least every 250 ms while a stage reports |
 | `position` | `t` (s, 3 decimals), `playing` (bool) | every ~30 ms while playing, and after `play`, `pause`, `seek` and at the end |
 | `ended` | – | playback reached the end (no loop); a `position` with `playing:false` comes first |
 | `playback_error` | `error`: `{code:"no_audio_device", message}` | the audio stream failed while playing (device gone); playback stopped |
@@ -112,7 +113,10 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
  "chords":[{"start":0.0,"end":2.01,"label":"G","confidence":0.97},…],
  "tuning_cents":-1.0,
  "melody":{"notes":[{"start":20.31,"end":20.55,"midi":64,"cents":-3.0,"velocity":0.82,"confidence":0.74},…],
-           "sections":[{"start":0.0,"end":20.1,"kind":"rhythm"},{"start":20.1,"end":27.4,"kind":"solo"},…]}}
+           "sections":[{"start":0.0,"end":20.1,"kind":"rhythm"},{"start":20.1,"end":27.4,"kind":"solo"},…]},
+ "band":{"is_band":true,"instruments":["chords","solo","bass","drums"],
+         "bass":[{"start":0.51,"end":1.01,"midi":40,"velocity":0.8,"confidence":0.75},…],
+         "drums":[{"time":0.51,"kind":"kick","velocity":0.88},…]}}
 ```
 
 - `key` is `null` for silence. `root` is spelled the usual way for the key (`F#`, `Bb`,
@@ -127,6 +131,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 - `downbeats` is every 4th beat (4/4 assumed); the phase is where chord changes happen most.
 - `tuning_cents` is the estimated offset of the recording from A4 = 440 Hz (−50…+50).
 - `melody`: see *Melody* below.
+- `band`: see *Band & instruments* below.
 - All times are seconds with 3 decimals.
 
 ### Errors
@@ -141,8 +146,8 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `cancelled` | the job was cancelled |
 | `bad_request` | invalid JSON, missing/wrong parameter, `http://` or non-YouTube URL, line too long |
 | `unknown_cmd` | unknown `cmd` |
-| `no_track` | `analyse`, `melody`, `play`, `pause`, `seek`, `loop` before a successful `load` |
-| `busy` | `load`/`analyse`/`melody` while another load/analyse/melody is running (send `cancel` first); `capture_start` while recording; `play` while recording |
+| `no_track` | `analyse`, `melody`, `band`, `play`, `pause`, `seek`, `loop` before a successful `load` |
+| `busy` | `load`/`analyse`/`melody`/`band` while another job is running (send `cancel` first); `capture_start` while recording; `play` while recording |
 | `not_capturing` | `capture_stop` / `capture_cancel` without a running capture |
 | `nothing_captured` | `capture_stop` but the desktop played no sound (all silent) |
 | `io` | file not found / not readable / cannot write `dest_dir` |
@@ -298,6 +303,23 @@ kept), 91 % in A major; the loosely sung soul vocal mostly does not pass the ste
 proof, so only 15 s are labelled solo. Synthetic talking (male, tenor, female, clause-paused;
 any key): never a solo. Analyse time: 0.31 s for the lesson (chords alone 0.27 s).
 
+## Band & instruments (`src/analysis/band.rs`)
+
+Separates backing-track bass and drums from guitar chords and solos using pure-Rust dual-stream
+STFT + Wiener HPSS (no external programs or neural nets), running in parallel with chords and
+melody inside `analyse` (or standalone via `cmd: "band"`):
+
+- **Drums** (STFT 1024 / hop 512, 128 compressed bins, Wiener HPSS `L_t=15, L_f=11`):
+  detects `kick` (40–140 Hz), `snare` (160–420 Hz + 2–6 kHz crack), and `hat` (5.5–10.5 kHz)
+  with percussive-dominance, flatness, and acoustic guards. A track-level gate (`has_drums`)
+  requires strong transient ratio, kit diversity, and beat-grid lock so solo acoustic guitar
+  strums do not produce false drums.
+- **Bass** (8× zero-phase half-band decimation to 2756.25 Hz, STFT 1024 / hop 128,
+  kick-suppressing Wiener HPSS `L_t=5, L_f=15`): harmonic salience over E1–G3 (MIDI 28–55) with
+  a phantom sub-octave guard, 29-state Viterbi smoothing, re-attack splitting, and a solo-guitar
+  guard (`has_bass`).
+- `is_band` is `true` when `has_drums` or `has_bass`, or when at least two instruments are active.
+
 ## Playback (`src/player.rs`, `src/wsola.rs`)
 
 The player thread opens the default ALSA output on the first `play` of a track, at the
@@ -322,6 +344,7 @@ src/fsutil.rs         safe file writing (no symlinks, O_EXCL temp + rename, clea
 src/player.rs         cpal output, play/pause/seek/speed/loop, position events
 src/wsola.rs          WSOLA time stretch
 src/analysis/         spectrum.rs (STFT, peaks, tuning, chroma), beats.rs, chords.rs (templates,
-                      Viterbi, key), melody.rs (lead line, sections), mod.rs (pipeline),
-                      synth.rs (test signals: chords, clicks, Karplus–Strong, speech-like)
+                      Viterbi, key), melody.rs (lead line, sections), band.rs (HPSS band/bass/drums),
+                      mod.rs (pipeline), synth.rs (test signals: chords, clicks, Karplus–Strong,
+                      speech-like)
 ```

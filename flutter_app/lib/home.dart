@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'app_look.dart';
 import 'appearance.dart';
 import 'core_bridge.dart';
+import 'help_page.dart';
 import 'library_page.dart';
 import 'model.dart';
 import 'practice_page.dart';
@@ -17,7 +18,7 @@ import 'sheet_page.dart';
 import 'theme.dart';
 
 /// The window's pages, in the sidebar's order.
-enum Section { library, sheet, practice, settings }
+enum Section { library, sheet, practice, help, settings }
 
 /// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
 /// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
@@ -280,9 +281,11 @@ class ChordsHomeState extends State<ChordsHome> {
       },
       onPaste: pasteFromClipboard,
       onSetting: widget.onSetting,
+      onHelp: () => open(Section.help),
     ),
     Section.sheet => SheetPage(key: const ValueKey('sheet-page'), model: model, settings: widget.settings, onBack: back, onPractice: () => open(Section.practice)),
     Section.practice => PracticePage(key: const ValueKey('practice-page'), model: model, settings: widget.settings, onBack: back),
+    Section.help => HelpPage(onBack: back, onGoLibrary: () => open(Section.library)),
     Section.settings => ChordsSettingsPage(key: const ValueKey('settings-page'), settings: widget.settings, onSetting: widget.onSetting, onBack: back),
   };
 
@@ -294,6 +297,7 @@ class ChordsHomeState extends State<ChordsHome> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.comma, control: true): () => open(Section.settings),
         const SingleActivator(LogicalKeyboardKey.keyL, control: true): () => open(Section.library),
+        const SingleActivator(LogicalKeyboardKey.f1): () => open(Section.help),
       },
       child: Focus(
         autofocus: true,
@@ -418,6 +422,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.library => on ? Icons.library_music : Icons.library_music_outlined,
     Section.sheet => on ? Icons.article : Icons.article_outlined,
     Section.practice => on ? Icons.play_circle : Icons.play_circle_outline,
+    Section.help => on ? Icons.help : Icons.help_outline,
     Section.settings => on ? Icons.settings : Icons.settings_outlined,
   };
 
@@ -425,6 +430,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.library => tr('Library'),
     Section.sheet => tr('Sheet'),
     Section.practice => tr('Practice'),
+    Section.help => tr('Help'),
     Section.settings => tr('Settings'),
   };
 
@@ -480,6 +486,7 @@ class ChordsSidebar extends StatelessWidget {
               () => onAppearance(toggledAppearance(Theme.of(context).brightness)),
               onLongPress: () => onAppearance('desktop'),
             ),
+            nav(Section.help),
             nav(Section.settings),
           ],
         ),

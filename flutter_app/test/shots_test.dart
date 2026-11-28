@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
 
 import 'helpers.dart';
@@ -83,6 +84,69 @@ void main() {
     await saveShot(tester, 'dark-9-listening');
     await tester.tap(find.byKey(const ValueKey('recording-cancel')));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shots: help page and band practice (stacked + side-by-side split)', (tester) async {
+    late String bandId;
+    final bandAnalysis = TestEngine.demoAnalysis().copyWith(
+      melody: Melody(
+        notes: [
+          MelodyNote(start: 0.5, end: 1.0, midi: 64, velocity: 0.85, confidence: 0.9),
+          MelodyNote(start: 1.0, end: 1.5, midi: 67, velocity: 0.85, confidence: 0.9),
+          MelodyNote(start: 1.5, end: 2.0, midi: 71, velocity: 0.85, confidence: 0.9),
+          MelodyNote(start: 2.0, end: 2.75, midi: 74, velocity: 0.9, confidence: 0.95),
+          MelodyNote(start: 2.75, end: 3.25, midi: 76, velocity: 0.9, confidence: 0.95),
+          MelodyNote(start: 3.25, end: 4.0, midi: 71, velocity: 0.85, confidence: 0.9),
+        ],
+        sections: [
+          MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.solo),
+        ],
+      ),
+      band: BandAnalysis(
+        isBand: true,
+        instruments: const ['chords', 'solo', 'bass', 'drums'],
+        bass: [
+          BassNote(start: 0.0, end: 1.0, midi: 43, velocity: 0.85, confidence: 0.9),
+          BassNote(start: 1.0, end: 2.0, midi: 38, velocity: 0.82, confidence: 0.88),
+          BassNote(start: 2.0, end: 3.0, midi: 40, velocity: 0.88, confidence: 0.92),
+          BassNote(start: 3.0, end: 4.0, midi: 36, velocity: 0.84, confidence: 0.89),
+        ],
+        drums: [
+          DrumHit(time: 0.0, kind: DrumKind.kick, velocity: 0.95),
+          DrumHit(time: 0.0, kind: DrumKind.hat, velocity: 0.55),
+          DrumHit(time: 0.5, kind: DrumKind.snare, velocity: 0.90),
+          DrumHit(time: 0.5, kind: DrumKind.hat, velocity: 0.55),
+          DrumHit(time: 1.0, kind: DrumKind.kick, velocity: 0.92),
+          DrumHit(time: 1.0, kind: DrumKind.hat, velocity: 0.55),
+          DrumHit(time: 1.5, kind: DrumKind.snare, velocity: 0.88),
+          DrumHit(time: 2.0, kind: DrumKind.kick, velocity: 0.94),
+          DrumHit(time: 2.5, kind: DrumKind.snare, velocity: 0.90),
+          DrumHit(time: 3.0, kind: DrumKind.kick, velocity: 0.91),
+          DrumHit(time: 3.5, kind: DrumKind.snare, velocity: 0.88),
+        ],
+      ),
+    );
+    final w = await openWindow(
+      tester,
+      size: const Size(1280, 820),
+      before: (w) => bandId = addAudioSong(w, title: 'Lotus Feet (Band)', analysis: bandAnalysis),
+    );
+    w.state(tester).home.currentState!.open(Section.help);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await saveShot(tester, 'dark-10-help');
+
+    await w.state(tester).model.open(bandId);
+    w.state(tester).home.currentState!.open(Section.practice);
+    await tester.pumpAndSettle();
+    await w.state(tester).model.practice!.seek(1.6);
+    await tester.pumpAndSettle();
+    await saveShot(tester, 'dark-11-band-stacked');
+
+    w.state(tester).model.setTimelineSplit(true);
+    await tester.pumpAndSettle();
+    await saveShot(tester, 'dark-12-band-split');
     expect(tester.takeException(), isNull);
   });
 }

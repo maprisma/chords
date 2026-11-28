@@ -8,16 +8,19 @@ import 'package:maprisma_chords/core_bridge.dart';
 import 'package:path/path.dart' as p;
 
 class TestEngine implements EngineBackend {
-  TestEngine({AnalysisResult? analysis, this.duration = 32, this.title = 'Fake song', this.tick = const Duration(milliseconds: 30), this.failLoad, this.loadSteps = 3, this.stepTime = const Duration(milliseconds: 20)})
+  TestEngine({AnalysisResult? analysis, this.melodyResult, this.bandResult, this.duration = 32, this.title = 'Fake song', this.tick = const Duration(milliseconds: 30), this.failLoad, this.failMelody, this.loadSteps = 3, this.stepTime = const Duration(milliseconds: 20)})
       : analysis = analysis ?? demoAnalysis();
 
   final AnalysisResult analysis;
+  final Melody? melodyResult;
+  final BandAnalysis? bandResult;
   final double duration;
   final String title;
   final Duration tick;
 
-  /// An error code load fails with (e.g. 'youtube_unavailable').
+  /// An error code load or melody fails with (e.g. 'youtube_unavailable').
   final String? failLoad;
+  final String? failMelody;
   final int loadSteps;
   final Duration stepTime;
 
@@ -76,6 +79,8 @@ class TestEngine implements EngineBackend {
       downbeats: [for (var i = 0; i < bars; i++) i * 2.0],
       chords: [for (var i = 0; i < bars; i++) TimedChord(start: i * 2.0, end: i * 2.0 + 2, chord: Chord.parse(names[i % 4]))],
       tempoAlternatives: const [60, 240],
+      melody: Melody.empty,
+      band: BandAnalysis.empty,
     );
   }
 
@@ -128,6 +133,25 @@ class TestEngine implements EngineBackend {
     calls.add('analyse');
     await _stages([EngineProgressStage.analyse]);
     return analysis;
+  }
+
+  @override
+  Future<Melody> melody({List<double>? beats, MusicalKey? key}) async {
+    calls.add('melody');
+    await _stages([EngineProgressStage.melody]);
+    if (failMelody != null) throw EngineError(failMelody!, '');
+    return melodyResult ?? analysis.melody ?? Melody.empty;
+  }
+
+  @override
+  Future<BandAnalysis> band({
+    List<double>? beats,
+    List<TimedChord>? chords,
+    List<MelodySection>? sections,
+  }) async {
+    calls.add('band');
+    await _stages([EngineProgressStage.band]);
+    return bandResult ?? analysis.band ?? BandAnalysis.empty;
   }
 
   @override

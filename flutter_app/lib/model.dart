@@ -145,11 +145,18 @@ SheetResult computeSheet(Song base, SheetOptions o) {
 
 class ChordsModel extends ChangeNotifier {
   ChordsModel(this.services) {
-    sort = switch (services.settings.read()['library_sort']) {
+    final s = services.settings.read();
+    sort = switch (s['library_sort']) {
       'title' => LibrarySort.titleAsc,
       'lastPlayed' => LibrarySort.lastPlayedDesc,
       _ => LibrarySort.addedDesc,
     };
+    showChordsLane = s['timeline_chords'] != false;
+    showSoloLane = s['timeline_solo'] != false;
+    showNotationLane = s['timeline_notation'] != false;
+    showBassLane = s['timeline_bass'] != false;
+    showDrumsLane = s['timeline_drums'] != false;
+    timelineSplit = s['timeline_split'] == true;
     try {
       library.emptyTrash();
     } on Object {
@@ -356,6 +363,8 @@ class ChordsModel extends ChangeNotifier {
     final j = ImportJob(p.basename(path));
     if (!_startJob(j)) return;
     try {
+      await _stopMelody();
+      if (j.cancelled) return;
       final keep = keepAudio ?? services.settings.read()['keep_audio'] != false;
       var entry = library.add(
         title: p.basenameWithoutExtension(path),
@@ -401,6 +410,8 @@ class ChordsModel extends ChangeNotifier {
     final j = ImportJob(url, stage: 'download');
     if (!_startJob(j)) return;
     try {
+      await _stopMelody();
+      if (j.cancelled) return;
       var entry = library.add(
         title: tr('YouTube song'),
         source: SongSource(kind: SourceKind.youtube, url: url.trim()),
@@ -495,6 +506,8 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
     final id = j.entryId!;
     try {
+      await _stopMelody();
+      if (j.cancelled) return;
       final loaded = await engine.captureStop();
       if (j.cancelled) return;
       _loaded = id;
@@ -538,6 +551,9 @@ class ChordsModel extends ChangeNotifier {
     final j = ImportJob(entry.title);
     if (!_startJob(j)) return;
     try {
+      await _stopMelody();
+      if (j.cancelled) return;
+      _melodyTried.remove(id);
       final old = library.readSong(id);
       await library.reanalyse(id, engine, updateSheet: old == null || !songHasLyrics(old));
       if (j.cancelled) return;
@@ -649,6 +665,8 @@ class ChordsModel extends ChangeNotifier {
   void delete(String id) {
     final e = library.get(id);
     if (e == null) return;
+    if (_melodyFor == id) unawaited(_stopMelody());
+    _melodyTried.remove(id);
     if (currentId == id) closeSong();
     library.delete(id);
     refresh();
@@ -667,6 +685,7 @@ class ChordsModel extends ChangeNotifier {
   }
 
   void removeAudio(String id) {
+    if (_melodyFor == id) unawaited(_stopMelody());
     if (_loaded == id) _loaded = null;
     try {
       library.removeAudio(id);
@@ -708,6 +727,11 @@ class ChordsModel extends ChangeNotifier {
     corrections = null;
     editing = false;
     notifyListeners();
+    // Songs analysed before melody/band detection existed get their solo & band filled in
+    // automatically without touching the chords or sheet.
+    if (!busy && analysis != null && (analysis!.melody == null || analysis!.band == null) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
+      unawaited(findMelody(silent: true));
+    }
   }
 
   void _load(String id) {
@@ -821,10 +845,151 @@ class ChordsModel extends ChangeNotifier {
   static const timelineZooms = [4.0, 8.0, 16.0];
   double timelineSeconds = 8;
 
+  /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).
+  late bool showChordsLane, showSoloLane, showNotationLane, showBassLane, showDrumsLane, timelineSplit;
+
+  void toggleLane(String lane) {
+    final bool next;
+    switch (lane) {
+      case 'chords':
+        next = showChordsLane = !showChordsLane;
+      case 'solo':
+        next = showSoloLane = !showSoloLane;
+      case 'notation':
+        next = showNotationLane = !showNotationLane;
+      case 'bass':
+        next = showBassLane = !showBassLane;
+      case 'drums':
+        next = showDrumsLane = !showDrumsLane;
+      default:
+        return;
+    }
+    try {
+      services.settings.set('timeline_$lane', next);
+    } on Object {
+      // kept for this session
+    }
+    notifyListeners();
+  }
+
+  void setTimelineSplit(bool split) {
+    if (split == timelineSplit) return;
+    timelineSplit = split;
+    try {
+      services.settings.set('timeline_split', split);
+    } on Object {
+      // kept for this session
+    }
+    notifyListeners();
+  }
+
   void setTimelineSeconds(double s) {
     if (!timelineZooms.contains(s) || s == timelineSeconds) return;
     timelineSeconds = s;
     notifyListeners();
+  }
+
+  // --- melody backfill (pre-0.2 songs whose analysis.json has no melody yet) --------------------
+  String? _melodyFor;
+  Future<void>? _melodyTask;
+  bool _melodyCancelled = false;
+  final _melodyTried = <String>{};
+
+  /// True while melody/solo detection is running in the background for the open song.
+  bool get findingMelody => _melodyFor != null && _melodyFor == currentId;
+
+  /// True when the open song has kept audio and an analysis missing melody yet (for the
+  /// manual "Find the solo" button; automatic backfill on open also fills missing band data).
+  bool get canFindMelody =>
+      currentId != null &&
+      library.audioFilePath(currentId!) != null &&
+      analysis != null &&
+      analysis!.melody == null;
+
+  /// Runs melody-only detection on the open song and merges it into `analysis.json`, leaving
+  /// chords, AI corrections, and the sheet untouched.
+  Future<void> findMelody({bool silent = false}) async {
+    final id = currentId;
+    final a = analysis;
+    if (id == null || a == null || busy || _disposed) return;
+    if (library.audioFilePath(id) == null) return;
+    if (_melodyFor == id) return;
+    if (_melodyTask != null) {
+      await _stopMelody();
+      if (_disposed || currentId != id || busy) return;
+    }
+    _melodyFor = id;
+    _melodyCancelled = false;
+    notifyListeners();
+    final task = _runMelody(id, a, silent: silent);
+    _melodyTask = task;
+    await task;
+  }
+
+  Future<void> _runMelody(String id, AnalysisResult initial, {required bool silent}) async {
+    try {
+      await _ensureLoaded(id);
+      if (_disposed || _melodyCancelled || currentId != id || busy) return;
+      final Melody? m = initial.melody == null ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
+      if (_disposed || _melodyCancelled) return;
+      BandAnalysis? b;
+      if (initial.band == null) {
+        try {
+          b = await engine.band(
+            beats: initial.beats,
+            chords: initial.chords,
+            sections: (m ?? initial.melody)?.sections,
+          );
+        } on Object {
+          // Optional enhancement: keep melody even if an older engine lacks `band`.
+        }
+      }
+      if (_disposed || _melodyCancelled) return;
+      if (library.get(id) == null) return;
+      // Re-read from disk so any AI chord corrections applied meanwhile are kept.
+      final latest = library.readAnalysis(id);
+      if (latest == null) return;
+      final updated = latest.copyWith(melody: m ?? latest.melody, band: b ?? latest.band);
+      library.writeAnalysis(id, updated);
+      if (!_disposed && currentId == id) {
+        analysis = updated;
+        practice?.retime(this);
+        notifyListeners();
+      }
+    } on Object catch (e) {
+      if (!silent && !_disposed && !_melodyCancelled && currentId == id) {
+        notice(errorText(e));
+      }
+    } finally {
+      if (_melodyCancelled) {
+        // Cancelled by song switch, Play, or import — allow automatic retry later in this session.
+        _melodyTried.remove(id);
+      }
+      if (_melodyFor == id) {
+        _melodyFor = null;
+        _melodyTask = null;
+        if (!_disposed) notifyListeners();
+      }
+    }
+  }
+
+  /// Stops any background melody job so an import, capture, or another song's load never gets `busy`.
+  Future<void> _stopMelody() async {
+    final task = _melodyTask;
+    if (task == null) return;
+    _melodyCancelled = true;
+    if (_engine != null) {
+      try {
+        await _engine!.cancel();
+      } on Object {
+        // already finished
+      }
+    }
+    try {
+      await task;
+    } on Object {
+      // handled inside _runMelody
+    }
   }
 
   /// The tempo Easy simplifies the solo for (null: Easy off or no tempo).
@@ -949,12 +1114,39 @@ class ChordsModel extends ChangeNotifier {
     return c;
   }
 
-  Future<void> _ensureLoaded() async {
-    final id = currentId;
+  String? _loadingId;
+  Future<void>? _loadingTask;
+
+  Future<void> _ensureLoaded([String? forId]) async {
+    final id = forId ?? currentId;
     final audio = id == null ? null : library.audioFilePath(id);
     if (id == null || audio == null || _loaded == id) return;
-    await engine.loadFile(audio, destDir: library.entryDir(id));
-    _loaded = id;
+    // Wait for a concurrent load of the same song (e.g. Play pressed while melody backfill loads).
+    if (_loadingTask != null && _loadingId == id) return _loadingTask!;
+    // A background melody job for a different song would occupy the engine's single job slot.
+    if (_melodyTask != null && _melodyFor != id) await _stopMelody();
+    if (_loadingTask != null) {
+      try {
+        await _loadingTask;
+      } on Object {
+        // previous load failed; proceed to load this song
+      }
+      if (_loaded == id) return;
+    }
+    _loadingId = id;
+    final load = () async {
+      await engine.loadFile(audio, destDir: library.entryDir(id));
+      _loaded = id;
+    }();
+    _loadingTask = load;
+    try {
+      await load;
+    } finally {
+      if (identical(_loadingTask, load)) {
+        _loadingTask = null;
+        _loadingId = null;
+      }
+    }
   }
 
   void _savePracticeTiming({double? speed, double? loopA, double? loopB, bool clearLoop = false}) =>
@@ -1054,6 +1246,14 @@ class PracticeController extends ChangeNotifier {
   double duration = 0;
   bool hasAudio = false;
 
+  /// Sounding key of the open song (for the notation lane's key signature).
+  MusicalKey? soundingKey;
+
+  /// Band instrument parts detected on audio songs (empty on solo/sheet songs).
+  bool isBand = false;
+  List<BassTabNote> bassTab = const [];
+  List<DrumHit> drums = const [];
+
   /// Beats per bar (4/4).
   static const beatsPerBar = 4;
 
@@ -1069,6 +1269,7 @@ class PracticeController extends ChangeNotifier {
     final recorded = m.analysis == null ? const <TimedChord>[] : (m.base!.timeline ?? const <TimedChord>[]);
     hasAudio = m.library.audioFilePath(id) != null && recorded.isNotEmpty;
     strum = m.strum;
+    soundingKey = s.soundingKey;
     if (hasAudio) {
       timeline = [for (final t in recorded) TimedChord(start: t.start, end: t.end, chord: t.chord == null ? null : s.map(t.chord!))];
       beats = m.beats;
@@ -1124,6 +1325,16 @@ class PracticeController extends ChangeNotifier {
           if (x.kind == MelodySectionKind.speech) x,
       ];
     }
+    final band = hasAudio ? m.analysis?.band : null;
+    if (band == null) {
+      isBand = false;
+      bassTab = const [];
+      drums = const [];
+    } else {
+      isBand = band.isBand;
+      bassTab = mapBassTab(band.bass, transpose: m.options.transpose.clamp(-24, 24));
+      drums = band.drums;
+    }
     if (hasAudio) {
       spans = [for (var i = 0; i < solos.length; i++) TimelineSpan(solos[i].start, solos[i].end, '', solo: true, number: i + 1, solos: solos.length)];
     } else {
@@ -1159,6 +1370,47 @@ class PracticeController extends ChangeNotifier {
       if (t < tab[i].end && !(i < inTalk.length && inTalk[i])) return i;
     }
     return -1;
+  }
+
+  /// The bass tab note sounding at [t] (index into [bassTab]), -1 when none.
+  int bassNoteAt(double t) {
+    var lo = 0, hi = bassTab.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (bassTab[mid].start <= t + 1e-6) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return found >= 0 && t < bassTab[found].end ? found : -1;
+  }
+
+  /// Nearest drum hit within [window] seconds of [t] (index into [drums]), -1 when none.
+  int drumHitAt(double t, {double window = 0.085}) {
+    if (drums.isEmpty) return -1;
+    var lo = 0, hi = drums.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (drums[mid].time < t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    var best = -1;
+    var bestDist = window + 1e-6;
+    for (final idx in [lo - 1, lo]) {
+      if (idx >= 0 && idx < drums.length) {
+        final d = (drums[idx].time - t).abs();
+        if (d < bestDist) {
+          bestDist = d;
+          best = idx;
+        }
+      }
+    }
+    return best;
   }
 
   /// The chord at [t] (index into the timeline), -1 before the first.

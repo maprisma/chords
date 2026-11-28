@@ -19,6 +19,11 @@ void main() {
 
       await engine.loadUrl('https://youtu.be/dQw4w9WgXcQ', destDir: '/tmp/x');
       await engine.analyse();
+      final mel = await engine.melody(
+        beats: const [0.0, 0.5, 1.0],
+        key: MusicalKey.parse('Em'),
+      );
+      expect(mel, Melody.empty);
       await engine.play();
       await engine.seek(15.5);
       await engine.setSpeed(0.75);
@@ -27,7 +32,14 @@ void main() {
       await engine.setLoop(null, null);
 
       await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(progress.map((e) => e.stage), containsAll([EngineProgressStage.download, EngineProgressStage.analyse]));
+      expect(
+        progress.map((e) => e.stage),
+        containsAll([
+          EngineProgressStage.download,
+          EngineProgressStage.analyse,
+          EngineProgressStage.melody,
+        ]),
+      );
       expect(positions.last, const PositionEvent(t: 15.5, playing: false));
       expect(engine.speed, 0.75);
       expect(engine.loopRange, isNull);
@@ -181,6 +193,28 @@ Future<void> main() async {
             {'start': 2.0, 'end': 4.0, 'label': 'Em', 'confidence': 0.89},
           ],
         }));
+      case 'melody':
+        if (badAnalyseMode) {
+          badAnalyseMode = false;
+          stdout.writeln(jsonEncode({
+            'id': id,
+            'ok': true,
+            'notes': 'not-a-list',
+            'sections': [],
+          }));
+          break;
+        }
+        stdout.writeln(jsonEncode({'event': 'progress', 'stage': 'melody', 'fraction': 1.0}));
+        stdout.writeln(jsonEncode({
+          'id': id,
+          'ok': true,
+          'notes': [
+            {'start': 1.0, 'end': 1.5, 'midi': 64, 'cents': 0.0, 'velocity': 0.8, 'confidence': 0.9},
+          ],
+          'sections': [
+            {'start': 0.0, 'end': 4.0, 'kind': 'solo'},
+          ],
+        }));
       case 'play':
         stdout.writeln(jsonEncode({'id': id, 'ok': true}));
         stdout.writeln(jsonEncode({'event': 'position', 't': 1.25, 'playing': true}));
@@ -229,6 +263,13 @@ Future<void> main() async {
       expect(analysis.key?.key, MusicalKey.parse('G'));
       expect(analysis.chords.map((c) => c.label), ['G', 'Em']);
 
+      final melody = await client.melody(
+        beats: const [0.0, 0.545, 1.09],
+        key: MusicalKey.parse('G'),
+      );
+      expect(melody.notes.single.midi, 64);
+      expect(melody.soloSections.single.end, 4.0);
+
       await client.play();
       await client.setSpeed(0.75);
       await client.setLoop(1.0, 3.0);
@@ -239,6 +280,7 @@ Future<void> main() async {
       expect(progress, [
         const ProgressEvent(stage: EngineProgressStage.decode, fraction: 0.5),
         const ProgressEvent(stage: EngineProgressStage.decode, fraction: 1.0),
+        const ProgressEvent(stage: EngineProgressStage.melody, fraction: 1.0),
       ]);
       expect(positions, contains(const PositionEvent(t: 1.25, playing: true)));
 

@@ -12,16 +12,27 @@ import 'model.dart';
 import 'pdf_export.dart';
 import 'theme.dart';
 
-/// The start page: the drop zone (files, links, Ctrl+V), Ask AI for a song, the running import
-/// with Cancel, and every saved song with search, sort, filters and a menu; disk usage below.
+/// The start page: one calm, unified quick-add bar (YouTube link, Ask AI, audio file drop,
+/// Listen, or pasted chord sheet) followed immediately by the user's song library with search,
+/// sort, filters and one-click Practice.
 class LibraryPage extends StatefulWidget {
-  const LibraryPage({super.key, required this.model, required this.settings, required this.askField, required this.onOpen, required this.onPaste, required this.onSetting});
+  const LibraryPage({
+    super.key,
+    required this.model,
+    required this.settings,
+    required this.askField,
+    required this.onOpen,
+    required this.onPaste,
+    required this.onSetting,
+    required this.onHelp,
+  });
   final ChordsModel model;
   final void Function(String key, Object? value) onSetting;
   final Map<String, dynamic> settings;
   final TextEditingController askField;
   final Future<void> Function(String id, Section page) onOpen;
   final Future<void> Function() onPaste;
+  final VoidCallback onHelp;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -39,9 +50,15 @@ class _LibraryPageState extends State<LibraryPage> {
     super.dispose();
   }
 
-  void _ask() {
+  void _askOrImport() {
     final words = widget.askField.text.trim();
     if (words.isEmpty || model.busy) return;
+    // Smart input: if the user pasted a YouTube link straight into the search/AI bar, import it!
+    if (extractYouTubeVideoId(words) != null) {
+      widget.askField.clear();
+      unawaited(model.importUrl(words));
+      return;
+    }
     unawaited(model.askAiForSong(words));
   }
 
@@ -60,12 +77,30 @@ class _LibraryPageState extends State<LibraryPage> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Text(tr('Library'), style: text.titleLarge),
-              const SizedBox(height: AppSpace.xs),
-              Text(tr('Every song you import is kept here, ready to practise again.'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tr('Library'), style: text.titleLarge),
+                    const SizedBox(height: 2),
+                    Text(
+                      tr('Every song you import is kept here, ready to practise again.'),
+                      style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpace.sm),
+              OutlinedButton.icon(
+                key: const ValueKey('library-help'),
+                onPressed: widget.onHelp,
+                icon: const Icon(Icons.help_outline, size: 18),
+                label: Text(tr('Help')),
+              ),
             ],
           ),
         ),
@@ -75,9 +110,7 @@ class _LibraryPageState extends State<LibraryPage> {
             key: const ValueKey('library-list'),
             padding: const EdgeInsets.all(AppSpace.lg),
             children: [
-              _dropZone(context),
-              const SizedBox(height: AppSpace.lg),
-              _askCard(context),
+              _quickAddCard(context),
               const SizedBox(height: AppSpace.lg),
               _songs(context),
             ],
@@ -95,7 +128,8 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  Widget _dropZone(BuildContext context) {
+  /// Unified, calm Quick-Add surface (also acts as the drop zone and live import/Listen panel).
+  Widget _quickAddCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final job = model.job;
@@ -104,42 +138,128 @@ class _LibraryPageState extends State<LibraryPage> {
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(corners(context)),
-        border: Border.all(color: scheme.outlineVariant, width: 1.5),
+        border: Border.all(color: job != null ? scheme.primary.withValues(alpha: .55) : scheme.outlineVariant, width: 1.5),
       ),
-      padding: const EdgeInsets.all(AppSpace.xl),
+      padding: const EdgeInsets.all(AppSpace.lg),
       child: job != null
           ? (job.listening ? _recording(context, job) : _progress(context, job))
           : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(Icons.queue_music, size: 40, color: scheme.primary),
-                const SizedBox(height: AppSpace.md),
-                Text(tr('Drop an audio file or paste a YouTube link'), style: text.titleMedium, textAlign: TextAlign.center),
-                const SizedBox(height: AppSpace.xs),
-                Text(tr('WAV, FLAC, MP3, OGG or M4A. Ctrl+V pastes a link or a chord sheet.'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), textAlign: TextAlign.center),
-                const SizedBox(height: AppSpace.lg),
-                Wrap(
-                  spacing: AppSpace.sm,
-                  runSpacing: AppSpace.sm,
-                  alignment: WrapAlignment.center,
+                Row(
                   children: [
-                    OutlinedButton.icon(key: const ValueKey('paste-chords'), onPressed: _pasteChords, icon: const Icon(Icons.edit_note), label: Text(tr('Paste chords…'))),
-                    Tooltip(
-                      message: tr('Records what your desktop plays: start the song anywhere, e.g. in your browser.'),
-                      child: OutlinedButton.icon(key: const ValueKey('listen'), onPressed: () => model.startListening(), icon: const Icon(Icons.hearing), label: Text(tr('Listen'))),
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: .14),
+                        borderRadius: BorderRadius.circular(cornerSizes(context).control),
+                      ),
+                      child: Icon(Icons.queue_music, size: 20, color: scheme.primary),
                     ),
-                    FilledButton.icon(key: const ValueKey('paste-link'), onPressed: widget.onPaste, icon: const Icon(Icons.content_paste), label: Text(tr('Paste'))),
+                    const SizedBox(width: AppSpace.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(tr('Drop an audio file or paste a YouTube link'), style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                          Text(
+                            tr('Drop an audio file anywhere, paste a YouTube link, listen to desktop sound, or ask AI.'),
+                            style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: AppSpace.md),
+                LayoutBuilder(
+                  builder: (context, box) {
+                    final field = TextField(
+                      key: const ValueKey('ask-field'),
+                      controller: widget.askField,
+                      focusNode: askFocus,
+                      enabled: !model.busy,
+                      onSubmitted: (_) => _askOrImport(),
+                      decoration: InputDecoration(
+                        hintText: tr('Title and artist, e.g. “Knockin’ on Heaven’s Door – Bob Dylan”'),
+                        prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                        suffixIcon: MicButton(appId: 'com.maprisma.Chords', tr: tr, controller: widget.askField, focusNode: askFocus, enabled: !model.busy),
+                      ),
+                    );
+                    final go = FilledButton.icon(
+                      key: const ValueKey('ask-go'),
+                      onPressed: model.busy ? null : _askOrImport,
+                      icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                      label: Text(tr('Ask AI')),
+                    );
+                    if (box.maxWidth < 300 * MediaQuery.textScalerOf(context).scale(1)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          field,
+                          const SizedBox(height: AppSpace.sm),
+                          Align(alignment: Alignment.centerRight, child: go),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: field),
+                        const SizedBox(width: AppSpace.sm),
+                        go,
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: AppSpace.md),
+                Wrap(
+                  spacing: AppSpace.sm,
+                  runSpacing: AppSpace.sm,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('paste-link'),
+                      onPressed: widget.onPaste,
+                      icon: const Icon(Icons.content_paste, size: 18),
+                      label: Text(tr('Paste')),
+                    ),
+                    Tooltip(
+                      message: tr('Records what your desktop plays: start the song anywhere, e.g. in your browser.'),
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('listen'),
+                        onPressed: () => model.startListening(),
+                        icon: const Icon(Icons.hearing, size: 18),
+                        label: Text(tr('Listen')),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey('paste-chords'),
+                      onPressed: _pasteChords,
+                      icon: const Icon(Icons.edit_note, size: 18),
+                      label: Text(tr('Paste chords…')),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpace.xs),
                 Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Checkbox(
                       key: const ValueKey('keep-audio'),
+                      visualDensity: VisualDensity.compact,
                       value: widget.settings['keep_audio'] != false,
                       onChanged: (v) => widget.onSetting('keep_audio', v ?? true),
                     ),
-                    Flexible(child: Text(tr('Keep a copy of dropped audio in the library'), style: text.bodySmall)),
+                    Expanded(
+                      child: Text(
+                        tr('Keep a copy of dropped audio in the library'),
+                        style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 ),
               ],
@@ -248,43 +368,6 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  Widget _askCard(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    return SectionCard(
-      title: tr('Ask AI for a song'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('ask-field'),
-                  controller: widget.askField,
-                  focusNode: askFocus,
-                  enabled: !model.busy,
-                  onSubmitted: (_) => _ask(),
-                  decoration: InputDecoration(
-                    hintText: tr('Title and artist, e.g. “Knockin’ on Heaven’s Door – Bob Dylan”'),
-                    prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                    suffixIcon: MicButton(appId: 'com.maprisma.Chords', tr: tr, controller: widget.askField, focusNode: askFocus, enabled: !model.busy),
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppSpace.sm),
-              FilledButton(key: const ValueKey('ask-go'), onPressed: model.busy ? null : _ask, child: Text(tr('Ask AI'))),
-            ],
-          ),
-          const SizedBox(height: AppSpace.sm),
-          Text(
-            tr('The AI helper chosen in Maprisma Settings › AI gives the chords and the song’s structure, no lyrics. Paste the words yourself if you want them.'),
-            style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _songs(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
@@ -293,33 +376,56 @@ class _LibraryPageState extends State<LibraryPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(child: Text(tr('Your songs'), style: text.titleSmall)),
-            SizedBox(
-              width: 260,
-              child: TextField(
-                key: const ValueKey('library-search'),
-                controller: search,
-                onChanged: model.setQuery,
-                decoration: InputDecoration(
-                  hintText: tr('Search title, artist, tags'),
-                  prefixIcon: const Icon(Icons.search, size: 18),
-                  suffixIcon: search.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: tr('Clear'),
-                          icon: const Icon(Icons.close, size: 16),
-                          onPressed: () {
-                            search.clear();
-                            model.setQuery('');
-                          },
-                        ),
+        LayoutBuilder(
+          builder: (context, box) {
+            final narrow = box.maxWidth < 460 * MediaQuery.textScalerOf(context).scale(1);
+            final titleRow = Row(
+              mainAxisSize: narrow ? MainAxisSize.max : MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    tr('Your songs'),
+                    style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
+                if (entries.isNotEmpty) ...[
+                  const SizedBox(width: AppSpace.sm),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${entries.length}',
+                      style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
+                  ),
+                ],
+              ],
+            );
+            final searchField = TextField(
+              key: const ValueKey('library-search'),
+              controller: search,
+              onChanged: model.setQuery,
+              decoration: InputDecoration(
+                hintText: tr('Search title, artist, tags'),
+                prefixIcon: const Icon(Icons.search, size: 18),
+                suffixIcon: search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: tr('Clear'),
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: () {
+                          search.clear();
+                          model.setQuery('');
+                        },
+                      ),
               ),
-            ),
-            const SizedBox(width: AppSpace.sm),
-            PopupMenuButton<LibrarySort>(
+            );
+            final sortBtn = PopupMenuButton<LibrarySort>(
               key: const ValueKey('library-sort'),
               tooltip: tr('Sort'),
               initialValue: model.sort,
@@ -330,17 +436,37 @@ class _LibraryPageState extends State<LibraryPage> {
                 PopupMenuItem(value: LibrarySort.lastPlayedDesc, child: Text(tr('Last practised'))),
               ],
               icon: const Icon(Icons.sort),
-            ),
-          ],
+            );
+            if (narrow) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  titleRow,
+                  const SizedBox(height: AppSpace.sm),
+                  Row(children: [Expanded(child: searchField), const SizedBox(width: AppSpace.xs), sortBtn]),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: titleRow),
+                const SizedBox(width: AppSpace.sm),
+                SizedBox(width: min(240.0, box.maxWidth * .45), child: searchField),
+                const SizedBox(width: AppSpace.xs),
+                sortBtn,
+              ],
+            );
+          },
         ),
         const SizedBox(height: AppSpace.sm),
         Wrap(
-          spacing: AppSpace.sm,
+          spacing: AppSpace.xs,
           runSpacing: AppSpace.xs,
           children: [
             FilterChip(
               key: const ValueKey('filter-favourites'),
-              avatar: const Icon(Icons.star_outline, size: 16),
+              visualDensity: VisualDensity.compact,
+              avatar: const Icon(Icons.star_outline, size: 15),
               label: Text(tr('Favourites')),
               selected: model.favourites,
               onSelected: (v) => model.setFilter(favourites: v),
@@ -348,7 +474,8 @@ class _LibraryPageState extends State<LibraryPage> {
             for (final k in SourceKind.values)
               FilterChip(
                 key: ValueKey('filter-${k.name}'),
-                avatar: Icon(sourceIcon(k), size: 16),
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(sourceIcon(k), size: 15),
                 label: Text(sourceLabel(k)),
                 selected: model.source == k,
                 onSelected: (v) => v ? model.setFilter(source: k) : model.setFilter(clearSource: true),
@@ -356,7 +483,8 @@ class _LibraryPageState extends State<LibraryPage> {
             for (final t in model.allTags.toList()..sort())
               FilterChip(
                 key: ValueKey('filter-tag-$t'),
-                avatar: const Icon(Icons.sell_outlined, size: 16),
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.sell_outlined, size: 15),
                 label: Text(t),
                 selected: model.tag == t,
                 onSelected: (v) => v ? model.setFilter(tag: t) : model.setFilter(clearTag: true),
@@ -365,12 +493,19 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
         const SizedBox(height: AppSpace.md),
         if (entries.isEmpty)
-          Padding(
+          Container(
             key: const ValueKey('library-empty'),
-            padding: const EdgeInsets.symmetric(vertical: AppSpace.xl),
+            padding: const EdgeInsets.symmetric(vertical: AppSpace.xl, horizontal: AppSpace.lg),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(corners(context)),
+              border: Border.all(color: scheme.outlineVariant.withValues(alpha: .6)),
+            ),
             child: Column(
               children: [
-                Text(filtering ? tr('No song matches.') : tr('No songs yet.'), style: text.bodyMedium),
+                Icon(Icons.music_note_outlined, size: 32, color: scheme.onSurfaceVariant.withValues(alpha: .6)),
+                const SizedBox(height: AppSpace.sm),
+                Text(filtering ? tr('No song matches.') : tr('No songs yet.'), style: text.titleSmall),
                 const SizedBox(height: AppSpace.xs),
                 Text(
                   filtering ? tr('Clear the search or the filters to see all songs.') : tr('Drop an audio file above, paste a YouTube link or a chord sheet, or ask the AI.'),
@@ -387,6 +522,7 @@ class _LibraryPageState extends State<LibraryPage> {
               entry: e,
               noteNames: namingOf(widget.settings['note_names'] as String?),
               onOpen: () => widget.onOpen(e.id, Section.sheet),
+              onPractice: () => widget.onOpen(e.id, Section.practice),
               onAction: (a) => _action(e, a),
               onFavourite: () => model.toggleFavourite(e.id),
             ),
@@ -425,12 +561,20 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
-/// One saved song: source icon, title, artist · duration · key · capo, tags, ★, menu.
+/// One saved song: tinted source badge, title, clean meta pills, one-click Practice, ★, menu.
 class SongRow extends StatelessWidget {
-  const SongRow({super.key, required this.entry, required this.noteNames, required this.onOpen, required this.onAction, required this.onFavourite});
+  const SongRow({
+    super.key,
+    required this.entry,
+    required this.noteNames,
+    required this.onOpen,
+    required this.onPractice,
+    required this.onAction,
+    required this.onFavourite,
+  });
   final LibraryEntry entry;
   final NoteNaming noteNames;
-  final VoidCallback onOpen, onFavourite;
+  final VoidCallback onOpen, onPractice, onFavourite;
   final ValueChanged<String> onAction;
 
   @override
@@ -452,65 +596,101 @@ class SongRow extends StatelessWidget {
       child: InkWell(
         onTap: onOpen,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
-          child: Row(
-            children: [
-              Tooltip(message: sourceLabel(e.source.kind), child: Icon(sourceIcon(e.source.kind), size: 28, color: scheme.primary)),
-              const SizedBox(width: AppSpace.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(e.title.isEmpty ? tr('Untitled') : e.title, style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    if (facts.isNotEmpty)
-                      Text(facts.join(' · '), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    if (e.tags.isNotEmpty) ...[
-                      const SizedBox(height: AppSpace.xs),
-                      Wrap(
-                        spacing: AppSpace.xs,
-                        runSpacing: AppSpace.xs,
-                        children: [
-                          for (final t in e.tags)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                              decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(cornerSizes(context).small)),
-                              child: Text(t, style: text.labelSmall),
-                            ),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.md),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final compact = box.maxWidth < 360 * MediaQuery.textScalerOf(context).scale(1);
+              return Row(
+                children: [
+                  if (!compact) ...[
+                    Tooltip(
+                      message: sourceLabel(e.source.kind),
+                      child: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: .12),
+                          borderRadius: BorderRadius.circular(cornerSizes(context).control),
+                        ),
+                        child: Icon(sourceIcon(e.source.kind), size: 22, color: scheme.primary),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpace.md),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(e.title.isEmpty ? tr('Untitled') : e.title, style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        if (facts.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(facts.join(' · '), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
                         ],
+                        if (e.tags.isNotEmpty) ...[
+                          const SizedBox(height: AppSpace.xs),
+                          Wrap(
+                            spacing: AppSpace.xs,
+                            runSpacing: AppSpace.xs,
+                            children: [
+                              for (final t in e.tags)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(cornerSizes(context).small)),
+                                  child: Text(t, style: text.labelSmall),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpace.sm),
+                  if (compact)
+                    IconButton.filledTonal(
+                      key: ValueKey('practice-${e.id}'),
+                      tooltip: tr('Practice'),
+                      onPressed: onPractice,
+                      icon: const Icon(Icons.play_arrow, size: 18),
+                    )
+                  else
+                    FilledButton.tonalIcon(
+                      key: ValueKey('practice-${e.id}'),
+                      onPressed: onPractice,
+                      style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                      icon: const Icon(Icons.play_arrow, size: 18),
+                      label: Text(tr('Practice')),
+                    ),
+                  IconButton(
+                    key: ValueKey('fav-${e.id}'),
+                    tooltip: e.favourite ? tr('Remove from favourites') : tr('Add to favourites'),
+                    icon: Icon(e.favourite ? Icons.star : Icons.star_outline, color: e.favourite ? markColors(context).fresh : null),
+                    onPressed: onFavourite,
+                  ),
+                  PopupMenuButton<String>(
+                    key: ValueKey('menu-${e.id}'),
+                    tooltip: tr('More'),
+                    onSelected: onAction,
+                    itemBuilder: (_) => [
+                      _item('open', Icons.article_outlined, tr('Open sheet')),
+                      _item('practice', Icons.play_circle_outline, tr('Practice')),
+                      const PopupMenuDivider(),
+                      _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
+                      _item('tags', Icons.sell_outlined, tr('Tags…')),
+                      _item('favourite', e.favourite ? Icons.star : Icons.star_outline, e.favourite ? tr('Remove from favourites') : tr('Add to favourites')),
+                      if (e.hasAudio) _item('reanalyse', Icons.refresh, tr('Find the chords again')),
+                      if (e.hasAudio) _item('remove-audio', Icons.music_off_outlined, tr('Remove audio, keep sheet')),
+                      _item('export', Icons.picture_as_pdf_outlined, tr('Export PDF and ChordPro')),
+                      const PopupMenuDivider(),
+                      PopupMenuItem(
+                        key: const ValueKey('menu-delete'),
+                        value: 'delete',
+                        child: Row(children: [Icon(Icons.delete_outline, size: 18, color: scheme.error), const SizedBox(width: AppSpace.sm), Flexible(child: Text(tr('Delete'), style: TextStyle(color: scheme.error)))]),
                       ),
                     ],
-                  ],
-                ),
-              ),
-              IconButton(
-                key: ValueKey('fav-${e.id}'),
-                tooltip: e.favourite ? tr('Remove from favourites') : tr('Add to favourites'),
-                icon: Icon(e.favourite ? Icons.star : Icons.star_outline, color: e.favourite ? markColors(context).fresh : null),
-                onPressed: onFavourite,
-              ),
-              PopupMenuButton<String>(
-                key: ValueKey('menu-${e.id}'),
-                tooltip: tr('More'),
-                onSelected: onAction,
-                itemBuilder: (_) => [
-                  _item('open', Icons.article_outlined, tr('Open sheet')),
-                  _item('practice', Icons.play_circle_outline, tr('Practice')),
-                  const PopupMenuDivider(),
-                  _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
-                  _item('tags', Icons.sell_outlined, tr('Tags…')),
-                  _item('favourite', e.favourite ? Icons.star : Icons.star_outline, e.favourite ? tr('Remove from favourites') : tr('Add to favourites')),
-                  if (e.hasAudio) _item('reanalyse', Icons.refresh, tr('Find the chords again')),
-                  if (e.hasAudio) _item('remove-audio', Icons.music_off_outlined, tr('Remove audio, keep sheet')),
-                  _item('export', Icons.picture_as_pdf_outlined, tr('Export PDF and ChordPro')),
-                  const PopupMenuDivider(),
-                  PopupMenuItem(
-                    key: const ValueKey('menu-delete'),
-                    value: 'delete',
-                    child: Row(children: [Icon(Icons.delete_outline, size: 18, color: scheme.error), const SizedBox(width: AppSpace.sm), Flexible(child: Text(tr('Delete'), style: TextStyle(color: scheme.error)))]),
                   ),
                 ],
-              ),
-            ],
+              );
+            },
           ),
         ),
       ),

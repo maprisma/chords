@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-chords-engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Audio engine of Maprisma Chords: decode, YouTube audio, chord/beat/key detection, playback with slow-down (JSON lines on stdin/stdout)"
 license = "MIT"

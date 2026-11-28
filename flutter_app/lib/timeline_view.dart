@@ -18,10 +18,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'app_look.dart';
+import 'band_lanes.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'notation_lane.dart';
 import 'theme.dart';
 
 /// Where the play line sits, as a share of the width.
@@ -87,13 +89,13 @@ class TimelineClock extends ChangeNotifier {
     if (_reduced && _litChanged() && t == before) notifyListeners();
   }
 
-  /// The chord, note and pulsing chord lit at the player's position (reduced motion).
-  (int, int, bool) _lit = (-2, -2, false);
+  /// The chord, solo note, pulse, bass note and drum hit lit at the player's position (reduced motion).
+  (int, int, bool, int, int) _lit = (-2, -2, false, -2, -2);
 
   bool _litChanged() {
     final x = now, i = p.indexAt(x), n = i + 1;
     final soon = n < p.timeline.length && p.timeline[n].start - x > 0 && p.timeline[n].start - x <= p.beatLength;
-    final lit = (i, p.noteAt(x), soon);
+    final lit = (i, p.noteAt(x), soon, p.bassNoteAt(x), p.drumHitAt(x));
     if (lit == _lit) return false;
     _lit = lit;
     return true;
@@ -232,7 +234,26 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final names = [for (final x in p.timeline) x.chord == null ? '' : chordName(x.chord!, widget.noteNames)];
     final muted = text.labelLarge?.copyWith(color: scheme.onSurfaceVariant);
     final fontFamily = text.bodyMedium?.fontFamily;
-    // the hint and the zoom: they wrap under each other in a narrow window
+    // Layout split (stacked horizontally vs split side-by-side vertically) + zoom selector.
+    final layoutToggle = SegmentedButton<bool>(
+      key: const ValueKey('timeline-layout'),
+      showSelectedIcon: false,
+      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+      segments: [
+        ButtonSegment(
+          value: false,
+          icon: const Icon(Icons.view_agenda_outlined, size: 17),
+          tooltip: tr('Stack cards'),
+        ),
+        ButtonSegment(
+          value: true,
+          icon: const Icon(Icons.view_column_outlined, size: 17),
+          tooltip: tr('Split cards side by side'),
+        ),
+      ],
+      selected: {m.timelineSplit},
+      onSelectionChanged: (v) => m.setTimelineSplit(v.first),
+    );
     final zoom = Tooltip(
       message: tr('Seconds shown'),
       child: SegmentedButton<double>(
@@ -251,14 +272,40 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
       child: LayoutBuilder(
         builder: (context, box) {
-          // one row of a known height: the hint (only where there is room) and the zoom, which
-          // shrinks rather than overflowing a narrow window
           final controlsH = controlsHeight(scaler);
-          final wide = box.maxWidth >= 560 * scaler.scale(1);
+          final wide = box.maxWidth >= 620 * scaler.scale(1);
+          final rightControls = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              layoutToggle,
+              const SizedBox(width: AppSpace.sm),
+              zoom,
+            ],
+          );
           final controls = SizedBox(
             height: controlsH,
             child: Row(
               children: [
+                if (p.isBand && wide) ...[
+                  Container(
+                    key: const ValueKey('band-badge'),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: .14),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: scheme.primary.withValues(alpha: .45)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.groups_outlined, size: 14, color: scheme.primary),
+                        const SizedBox(width: 4),
+                        Text(tr('Band'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpace.sm),
+                ],
                 if (wide) ...[
                   Expanded(
                     child: Text(
@@ -274,7 +321,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                   flex: wide ? 0 : 1,
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: FittedBox(fit: BoxFit.scaleDown, child: zoom),
+                    child: FittedBox(fit: BoxFit.scaleDown, child: rightControls),
                   ),
                 ),
               ],
@@ -299,8 +346,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
   /// The zoom row's height at the text size.
   static double controlsHeight(TextScaler scaler) => max(40.0, scaler.scale(14) * 2.6);
 
-  /// The heights of the two lanes in [height]: (chords, solo, fits). Each gets at least its
-  /// minimum; when both minimums don't fit, the lanes scroll.
+  /// The heights of the two original lanes in [height]: (chords, solo, fits). Kept for tests.
   static (double, double, bool) laneHeights(double height, TextScaler scaler) {
     final labelH = scaler.scale(14) * 1.6;
     final room = height - labelH * 2 - AppSpace.sm;
@@ -313,16 +359,207 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     return (chordsH, room - chordsH, true);
   }
 
+  /// Height of one collapsible instrument card header at [scaler].
+  static double headerHeight(TextScaler scaler) => max(30.0, scaler.scale(14) * 1.9);
+
+  /// Allocates vertical lane heights for a single column of instrument cards in [availHeight].
+  /// Returns `(heights, fits)` where collapsed cards have height `0.0`.
+  static (List<double>, bool) _columnHeights(
+    double availHeight,
+    TextScaler scaler,
+    List<({bool open, double minH, double weight, double? maxH})> cards,
+  ) {
+    if (cards.isEmpty) return (const [], true);
+    final headerH = headerHeight(scaler);
+    // Each card has header + 2px border (+ 1px divider when open), separated by AppSpace.sm.
+    var fixed = (cards.length - 1) * AppSpace.sm;
+    for (final c in cards) {
+      fixed += headerH + 2 + (c.open ? 1 : 0);
+    }
+    final room = availHeight - fixed;
+    final openIndices = [for (var i = 0; i < cards.length; i++) if (cards[i].open) i];
+    if (openIndices.isEmpty) return (List.filled(cards.length, 0.0), room >= 0);
+
+    var minSum = 0.0;
+    for (final i in openIndices) {
+      minSum += cards[i].minH;
+    }
+    final out = List.filled(cards.length, 0.0);
+    if (room < minSum) {
+      for (final i in openIndices) {
+        out[i] = cards[i].minH;
+      }
+      return (out, false);
+    }
+
+    final extra = room - minSum;
+    var wSum = 0.0;
+    for (final i in openIndices) {
+      wSum += cards[i].weight;
+    }
+    for (final i in openIndices) {
+      out[i] = cards[i].minH + extra * (cards[i].weight / wSum);
+    }
+    // Cap chords card height when other cards in the same column are expanded so tab/notation/bass get room.
+    if (openIndices.length > 1) {
+      var spare = 0.0;
+      final uncapped = <int>[];
+      for (final i in openIndices) {
+        final cap = cards[i].maxH;
+        if (cap != null && out[i] > max(cap, cards[i].minH)) {
+          final target = max(cap, cards[i].minH);
+          spare += out[i] - target;
+          out[i] = target;
+        } else {
+          uncapped.add(i);
+        }
+      }
+      if (spare > 0 && uncapped.isNotEmpty) {
+        final add = spare / uncapped.length;
+        for (final i in uncapped) {
+          out[i] += add;
+        }
+      }
+    }
+    return (out, true);
+  }
+
+  Widget _melodyEmptyOverlay(BuildContext context, {bool primaryKey = false}) {
+    final m = widget.model;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    if (m.findingMelody) {
+      return Center(
+        key: primaryKey ? const ValueKey('finding-solo') : null,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: AppSpace.sm),
+            Flexible(
+              child: Text(
+                tr('Finding the solo…'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (m.canFindMelody) {
+      return Center(
+        child: OutlinedButton.icon(
+          key: primaryKey ? const ValueKey('find-solo') : null,
+          onPressed: m.busy ? null : () => unawaited(m.findMelody()),
+          icon: const Icon(Icons.search, size: 18),
+          label: Text(tr('Find the solo')),
+        ),
+      );
+    }
+    return Center(
+      child: Text(
+        key: primaryKey ? const ValueKey('no-solo') : null,
+        tr('No solo detected'),
+        style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+      ),
+    );
+  }
+
+  Widget _instrumentCard(
+    BuildContext context, {
+    required String id,
+    required IconData icon,
+    required String title,
+    required bool open,
+    required double laneHeight,
+    required double cardWidth,
+    required VoidCallback onToggle,
+    required Widget Function(double laneWidth) buildBody,
+    String? badge,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final scaler = MediaQuery.textScalerOf(context);
+    final h = headerHeight(scaler);
+    final r = cornerSizes(context).control;
+    final showBadge = badge != null && badge.isNotEmpty && cardWidth >= 240 * scaler.scale(1);
+    return Material(
+      key: ValueKey('card-$id'),
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(r),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: h,
+            child: Semantics(
+              button: true,
+              expanded: open,
+              label: title,
+              child: InkWell(
+                key: ValueKey('toggle-lane-$id'),
+                onTap: onToggle,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+                  child: Row(
+                    children: [
+                      Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: scheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpace.xs),
+                      Icon(icon, size: 15, color: open ? scheme.primary : scheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpace.xs),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelLarge?.copyWith(color: open ? scheme.onSurface : scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (showBadge) ...[
+                        const SizedBox(width: AppSpace.xs),
+                        Text(
+                          badge,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (open) ...[
+            Divider(height: 1, color: scheme.outlineVariant),
+            SizedBox(height: laneHeight, child: buildBody(max(1.0, cardWidth))),
+          ],
+        ],
+      ),
+    );
+  }
+
   (Widget, bool) _lanes(BuildContext context, double width, double height, double seconds, List<String> names, TextStyle? muted, double radius, String? fontFamily) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final scaler = MediaQuery.textScalerOf(context);
-    final labelH = scaler.scale(14) * 1.6;
-    final (chordsH, soloH, fits) = laneHeights(height, scaler);
-    final lanes = GestureDetector(
-      key: const ValueKey('timeline-lanes'),
+    final m = widget.model;
+    final showChords = m.showChordsLane;
+    final showSolo = m.showSoloLane;
+    final showNotation = m.showNotationLane;
+    final showBass = m.showBassLane;
+    final showDrums = m.showDrumsLane;
+    final keyBadge = p.soundingKey == null ? null : trf('Key {0}', [keyName(p.soundingKey, widget.noteNames)]);
+
+    Widget scrubbable(double laneWidth, Widget child) => GestureDetector(
       behavior: HitTestBehavior.opaque,
-      // the drag counts from where the finger went down (the slop is not lost)
       dragStartBehavior: DragStartBehavior.down,
       onHorizontalDragStart: (_) {
         _dragFrom = p.position.value;
@@ -330,90 +567,254 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       },
       onHorizontalDragUpdate: (d) {
         final from = _dragFrom;
-        if (from == null || width <= 0) return;
+        if (from == null || laneWidth <= 0) return;
         _dragDx += d.delta.dx;
-        // dragging the music to the left goes on in time
-        _seek(from - _dragDx / (width / seconds));
+        _seek(from - _dragDx / (laneWidth / seconds));
       },
       onHorizontalDragEnd: (_) => _dragFrom = null,
       onTapUp: (d) {
-        if (width <= 0) return;
-        _seek(TimelineGeometry(width, seconds, clock.t).timeAt(d.localPosition.dx));
+        if (laneWidth <= 0) return;
+        _seek(TimelineGeometry(laneWidth, seconds, clock.t).timeAt(d.localPosition.dx));
       },
-      child: MouseRegion(
-        cursor: SystemMouseCursors.grab,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: labelH,
-              child: Align(
-                alignment: Alignment.bottomLeft,
-                child: Text(tr('Chords'), style: muted),
-              ),
+      child: MouseRegion(cursor: SystemMouseCursors.grab, child: child),
+    );
+
+    final chordsMin = scaler.scale(14) * 1.4 + scaler.scale(12) * 1.6 + 44;
+    final soloMin = SoloLanePainter.minHeight(scaler);
+    final notationMin = NotationLanePainter.minHeight(scaler);
+    final bassMin = BassLanePainter.minHeight(scaler);
+    final drumsMin = DrumsLanePainter.minHeight(scaler);
+
+    final specs = <({
+      String id,
+      IconData icon,
+      String title,
+      String? badge,
+      bool open,
+      double minH,
+      double weight,
+      double? maxH,
+      VoidCallback onToggle,
+      Widget Function(double laneWidth) buildBody,
+    })>[
+      (
+        id: 'chords',
+        icon: Icons.music_note_outlined,
+        title: tr('Chords'),
+        badge: null,
+        open: showChords,
+        minH: chordsMin,
+        weight: 1.0,
+        maxH: 190.0,
+        onToggle: () => m.toggleLane('chords'),
+        buildBody: (w) => scrubbable(
+          w,
+          CustomPaint(
+            key: const ValueKey('timeline-chords'),
+            size: Size.infinite,
+            painter: ChordsLanePainter(
+              clock: clock,
+              seconds: seconds,
+              names: names,
+              scheme: scheme,
+              radius: 0,
+              scaler: scaler,
+              nameStyle: text.titleSmall!.copyWith(fontWeight: FontWeight.w700),
+              labelStyle: text.labelSmall!.copyWith(fontWeight: FontWeight.w600),
+              leftHanded: widget.leftHanded,
+              fontFamily: fontFamily,
             ),
-            SizedBox(
-              height: chordsH,
-              child: CustomPaint(
-                key: const ValueKey('timeline-chords'),
+          ),
+        ),
+      ),
+      (
+        id: 'solo',
+        icon: Icons.graphic_eq,
+        title: tr('Solo'),
+        badge: null,
+        open: showSolo,
+        minH: soloMin,
+        weight: 1.15,
+        maxH: null,
+        onToggle: () => m.toggleLane('solo'),
+        buildBody: (w) => Stack(
+          fit: StackFit.expand,
+          children: [
+            scrubbable(
+              w,
+              CustomPaint(
+                key: const ValueKey('timeline-solo'),
                 size: Size.infinite,
-                painter: ChordsLanePainter(
+                painter: SoloLanePainter(
                   clock: clock,
                   seconds: seconds,
-                  names: names,
                   scheme: scheme,
-                  radius: radius,
+                  radius: 0,
                   scaler: scaler,
-                  nameStyle: text.titleSmall!.copyWith(fontWeight: FontWeight.w700),
-                  labelStyle: text.labelSmall!.copyWith(fontWeight: FontWeight.w600),
-                  leftHanded: widget.leftHanded,
-                  fontFamily: fontFamily,
+                  fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
+                  labelStyle: text.labelSmall!,
+                  talking: tr('Talking'),
                 ),
               ),
             ),
-            const SizedBox(height: AppSpace.sm),
-            SizedBox(
-              height: labelH,
-              child: Align(
-                alignment: Alignment.bottomLeft,
-                child: Text(tr('Solo'), style: muted),
-              ),
-            ),
-            SizedBox(
-              height: soloH,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  CustomPaint(
-                    key: const ValueKey('timeline-solo'),
-                    size: Size.infinite,
-                    painter: SoloLanePainter(
-                      clock: clock,
-                      seconds: seconds,
-                      scheme: scheme,
-                      radius: radius,
-                      scaler: scaler,
-                      fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
-                      labelStyle: text.labelSmall!,
-                      talking: tr('Talking'),
-                    ),
-                  ),
-                  if (p.tab.isEmpty)
-                    Center(
-                      child: Text(
-                        key: const ValueKey('no-solo'),
-                        tr('No solo detected'),
-                        style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            if (p.tab.isEmpty) _melodyEmptyOverlay(context, primaryKey: true),
           ],
         ),
       ),
+      (
+        id: 'notation',
+        icon: Icons.queue_music,
+        title: tr('Notation'),
+        badge: keyBadge,
+        open: showNotation,
+        minH: notationMin,
+        weight: 1.15,
+        maxH: null,
+        onToggle: () => m.toggleLane('notation'),
+        buildBody: (w) => Stack(
+          fit: StackFit.expand,
+          children: [
+            scrubbable(
+              w,
+              CustomPaint(
+                key: const ValueKey('timeline-notation'),
+                size: Size.infinite,
+                painter: NotationLanePainter(
+                  clock: clock,
+                  seconds: seconds,
+                  scheme: scheme,
+                  radius: 0,
+                  scaler: scaler,
+                  labelStyle: text.labelSmall!,
+                  talking: tr('Talking'),
+                ),
+              ),
+            ),
+            if (!showSolo && p.tab.isEmpty) _melodyEmptyOverlay(context, primaryKey: true),
+          ],
+        ),
+      ),
+      if (p.bassTab.isNotEmpty)
+        (
+          id: 'bass',
+          icon: Icons.waves,
+          title: tr('Bass'),
+          badge: null,
+          open: showBass,
+          minH: bassMin,
+          weight: 0.95,
+          maxH: 150.0,
+          onToggle: () => m.toggleLane('bass'),
+          buildBody: (w) => scrubbable(
+            w,
+            CustomPaint(
+              key: const ValueKey('timeline-bass'),
+              size: Size.infinite,
+              painter: BassLanePainter(
+                clock: clock,
+                seconds: seconds,
+                scheme: scheme,
+                radius: 0,
+                scaler: scaler,
+                fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
+                labelStyle: text.labelSmall!,
+              ),
+            ),
+          ),
+        ),
+      if (p.drums.isNotEmpty)
+        (
+          id: 'drums',
+          icon: Icons.album_outlined,
+          title: tr('Drums'),
+          badge: null,
+          open: showDrums,
+          minH: drumsMin,
+          weight: 0.75,
+          maxH: 115.0,
+          onToggle: () => m.toggleLane('drums'),
+          buildBody: (w) => scrubbable(
+            w,
+            CustomPaint(
+              key: const ValueKey('timeline-drums'),
+              size: Size.infinite,
+              painter: DrumsLanePainter(
+                clock: clock,
+                seconds: seconds,
+                scheme: scheme,
+                radius: 0,
+                scaler: scaler,
+                labelStyle: text.labelSmall!,
+                hatLabel: tr('Hat'),
+                snareLabel: tr('Snare'),
+                kickLabel: tr('Kick'),
+              ),
+            ),
+          ),
+        ),
+    ];
+
+    final split = m.timelineSplit && width >= 640 * scaler.scale(1) && specs.length >= 2;
+
+    Widget buildColumn(List<int> indices, double colWidth, List<double> heights) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var j = 0; j < indices.length; j++) ...[
+          if (j > 0) const SizedBox(height: AppSpace.sm),
+          _instrumentCard(
+            context,
+            id: specs[indices[j]].id,
+            icon: specs[indices[j]].icon,
+            title: specs[indices[j]].title,
+            badge: specs[indices[j]].badge,
+            open: specs[indices[j]].open,
+            laneHeight: heights[j],
+            cardWidth: colWidth,
+            onToggle: specs[indices[j]].onToggle,
+            buildBody: specs[indices[j]].buildBody,
+          ),
+        ],
+      ],
     );
-    return (lanes, fits);
+
+    if (split) {
+      final cut = (specs.length / 2).ceil();
+      final leftIdx = [for (var i = 0; i < cut; i++) i];
+      final rightIdx = [for (var i = cut; i < specs.length; i++) i];
+      final colWidth = (width - AppSpace.sm) / 2;
+      final (leftH, leftFits) = _columnHeights(
+        height,
+        scaler,
+        [for (final i in leftIdx) (open: specs[i].open, minH: specs[i].minH, weight: specs[i].weight, maxH: specs[i].maxH)],
+      );
+      final (rightH, rightFits) = _columnHeights(
+        height,
+        scaler,
+        [for (final i in rightIdx) (open: specs[i].open, minH: specs[i].minH, weight: specs[i].weight, maxH: specs[i].maxH)],
+      );
+      final row = Row(
+        key: const ValueKey('timeline-lanes'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: buildColumn(leftIdx, colWidth, leftH)),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(child: buildColumn(rightIdx, colWidth, rightH)),
+        ],
+      );
+      return (row, leftFits && rightFits);
+    }
+
+    final allIdx = [for (var i = 0; i < specs.length; i++) i];
+    final (heights, fits) = _columnHeights(
+      height,
+      scaler,
+      [for (final s in specs) (open: s.open, minH: s.minH, weight: s.weight, maxH: s.maxH)],
+    );
+    return (
+      KeyedSubtree(key: const ValueKey('timeline-lanes'), child: buildColumn(allIdx, width, heights)),
+      fits,
+    );
   }
 }
 
@@ -442,8 +843,8 @@ class _Texts {
   );
 }
 
-/// Bar lines, beat ticks and the A–B loop: the same in both lanes.
-void _paintGrid(Canvas canvas, Size size, TimelineGeometry g, PracticeController p, ColorScheme scheme, {double top = 0}) {
+/// Bar lines, beat ticks and the A–B loop: the same in every lane.
+void paintTimelineGrid(Canvas canvas, Size size, TimelineGeometry g, PracticeController p, ColorScheme scheme, {double top = 0}) {
   final a = p.loopA, b = p.loopB;
   if (a != null) {
     final x1 = g.xOf(a), x2 = b == null ? x1 + 3 : g.xOf(b);
@@ -475,7 +876,7 @@ void _paintGrid(Canvas canvas, Size size, TimelineGeometry g, PracticeController
   }
 }
 
-void _paintPlayLine(Canvas canvas, Size size, TimelineGeometry g, ColorScheme scheme, {bool head = false}) {
+void paintPlayLine(Canvas canvas, Size size, TimelineGeometry g, ColorScheme scheme, {bool head = false}) {
   final x = g.playX;
   canvas.drawLine(
     Offset(x, 0),
@@ -586,7 +987,7 @@ class ChordsLanePainter extends CustomPainter {
       final lx = max(band.left + 4, min(4.0, band.right - tp.width - 4));
       tp.paint(canvas, Offset(lx, band.center.dy - tp.height / 2));
     }
-    _paintGrid(canvas, size, g, p, scheme, top: ruler);
+    paintTimelineGrid(canvas, size, g, p, scheme, top: ruler);
     final cur = current;
     final pul = pulse;
     final blockTop = ruler + 4, blockBottom = size.height - 6;
@@ -629,7 +1030,7 @@ class ChordsLanePainter extends CustomPainter {
       }
     }
     canvas.restore();
-    _paintPlayLine(canvas, size, g, scheme, head: true);
+    paintPlayLine(canvas, size, g, scheme, head: true);
   }
 
   // made again only when the page rebuilds (play/pause, zoom, options): every frame repaints
@@ -718,7 +1119,7 @@ class SoloLanePainter extends CustomPainter {
       // readable right of the string names while its section runs
       tp.paint(canvas, Offset(max(x1 + 4, min(gutter + 4, x2 - tp.width - 4)), 2));
     }
-    _paintGrid(canvas, size, g, p, scheme);
+    paintTimelineGrid(canvas, size, g, p, scheme);
     // the strings
     final line = Paint()
       ..color = scheme.onSurfaceVariant.withValues(alpha: .45)
@@ -733,7 +1134,7 @@ class SoloLanePainter extends CustomPainter {
     final lit = current;
     final tab = p.tab;
     // from the first note that can still reach into view (notes are sorted by start)
-    var i = _firstFrom(tab, g.from - 30);
+    var i = firstNoteFrom(tab, g.from - 30);
     for (; i < tab.length && tab[i].start <= g.to; i++) {
       final n = tab[i];
       if (!n.isPlayable) continue;
@@ -772,25 +1173,26 @@ class SoloLanePainter extends CustomPainter {
       names[s].paint(canvas, Offset(5, stringY(s, size) - names[s].height / 2));
     }
     canvas.restore();
-    _paintPlayLine(canvas, size, g, scheme);
+    paintPlayLine(canvas, size, g, scheme);
   }
 
   /// A chip's fill while someone talks.
   static Color talkChip(ColorScheme scheme) => scheme.surfaceContainerHighest.withValues(alpha: .4);
 
-  static int _firstFrom(List<TabNote> tab, double t) {
-    var lo = 0, hi = tab.length;
-    while (lo < hi) {
-      final mid = (lo + hi) >> 1;
-      if (tab[mid].start < t) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    return lo;
-  }
-
   @override
   bool shouldRepaint(SoloLanePainter old) => true;
+}
+
+/// First index in sorted [tab] with `start >= t`.
+int firstNoteFrom(List<TabNote> tab, double t) {
+  var lo = 0, hi = tab.length;
+  while (lo < hi) {
+    final mid = (lo + hi) >> 1;
+    if (tab[mid].start < t) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
 }

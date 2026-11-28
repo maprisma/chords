@@ -1,5 +1,6 @@
 //! Chord, beat and key analysis of a mono 22050 Hz signal.
 
+pub mod band;
 pub mod beats;
 pub mod chords;
 pub mod melody;
@@ -40,6 +41,8 @@ pub struct Analysis {
     pub tuning_cents: f64,
     /// Lead line (single notes) and solo / rhythm / speech sections.
     pub melody: melody::Melody,
+    /// Band & per-instrument analysis (drums, bass, active instruments).
+    pub band: band::BandAnalysis,
 }
 
 fn r3(x: f64) -> f64 {
@@ -66,6 +69,37 @@ pub fn analyse_melody(
     Ok(m)
 }
 
+/// Only the band/instrument separation step (uses given or cached beats/chords/melody).
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_band(
+    x: &[f32],
+    rate: u32,
+    beats: Option<Vec<f64>>,
+    chords: Option<Vec<ChordOut>>,
+    melody: Option<melody::Melody>,
+    tuning_cents: Option<f64>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<band::BandAnalysis> {
+    let duration = x.len() as f64 / rate as f64;
+    progress(0.0);
+    let raw = band::extract(x, rate, cancel)?;
+    progress(0.7);
+    let beats = match beats {
+        Some(b) => b,
+        None => beats::beats(x, rate, cancel)?.beats,
+    };
+    let chords = chords.unwrap_or_default();
+    let mel = melody.unwrap_or(melody::Melody { notes: Vec::new(), sections: Vec::new() });
+    let tuning = match tuning_cents {
+        Some(tc) => (tc / 100.0) as f32,
+        None => spectrum::chroma(x, rate, cancel)?.tuning,
+    };
+    let out = raw.finalize(&beats, &chords, &mel, tuning, duration);
+    progress(1.0);
+    Ok(out)
+}
+
 /// Run the whole analysis. `progress(fraction)` reports 0..1.
 pub fn analyse(
     x: &[f32],
@@ -75,9 +109,10 @@ pub fn analyse(
 ) -> EResult<Analysis> {
     let duration = x.len() as f64 / rate as f64;
     progress(0.0);
-    // The melody transcription runs on its own thread, next to chroma and beats.
-    let (chroma, br, trans) = std::thread::scope(|sc| {
+    // Melody and band extraction run on their own threads, next to chroma and beats.
+    let (chroma, br, trans, band_raw) = std::thread::scope(|sc| {
         let mel = sc.spawn(|| melody::transcribe(x, rate, cancel));
+        let bnd = sc.spawn(|| band::extract(x, rate, cancel));
         let chords = (|| -> EResult<_> {
             let c = spectrum::chroma(x, rate, cancel)?;
             progress(0.3);
@@ -86,7 +121,8 @@ pub fn analyse(
             Ok((c, b))
         })();
         let t = mel.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the melody"));
-        chords.and_then(|(c, b)| t.map(|t| (c, b, t)))
+        let br_band = bnd.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the band analysis"));
+        chords.and_then(|(c, b)| t.and_then(|t| br_band.map(|bn| (c, b, t, bn))))
     })?;
     progress(0.9);
     if cancel.load(Ordering::Relaxed) {
@@ -183,7 +219,7 @@ pub fn analyse(
     let downbeats: Vec<f64> =
         br.beats.iter().enumerate().filter(|(i, _)| i % 4 == phase).map(|(_, b)| r3(*b)).collect();
 
-    let chords_out = spans
+    let chords_out: Vec<ChordOut> = spans
         .iter()
         .map(|s| ChordOut {
             start: r3(s.start),
@@ -192,6 +228,7 @@ pub fn analyse(
             confidence: r3(s.confidence as f64),
         })
         .collect();
+    let band_out = band_raw.finalize(&br.beats, &chords_out, &mel, chroma.tuning, duration);
     progress(1.0);
     Ok(Analysis {
         key: key.map(|k| KeyOut {
@@ -210,6 +247,7 @@ pub fn analyse(
         chords: chords_out,
         tuning_cents: (chroma.tuning as f64 * 100.0).round(),
         melody: mel,
+        band: band_out,
     })
 }
 

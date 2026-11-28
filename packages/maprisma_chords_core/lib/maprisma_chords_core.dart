@@ -17,6 +17,7 @@ export 'src/formats.dart';
 export 'src/i18n.dart';
 export 'src/library.dart';
 export 'src/line_splitter.dart';
+export 'src/band.dart';
 export 'src/melody.dart';
 export 'src/paths.dart';
 export 'src/shapes.dart';

@@ -20,6 +20,12 @@ const settingDefaults = <String, Object?>{
   'paper': 'a4',
   'keep_audio': true,
   'library_sort': 'added',
+  'timeline_chords': true,
+  'timeline_solo': true,
+  'timeline_notation': true,
+  'timeline_bass': true,
+  'timeline_drums': true,
+  'timeline_split': false,
 };
 
 final class SettingsStore {
@@ -50,7 +56,16 @@ final class SettingsStore {
     'paper' => v is String && const {'a4', 'letter'}.contains(v),
     'library_sort' => v is String && const {'added', 'title', 'lastPlayed'}.contains(v),
     'default_speed' => v is int && const {50, 75, 100}.contains(v),
-    'screenshot_key' || 'sidebar_collapsed' || 'left_handed' || 'keep_audio' => v is bool,
+    'screenshot_key' ||
+        'sidebar_collapsed' ||
+        'left_handed' ||
+        'keep_audio' ||
+        'timeline_chords' ||
+        'timeline_solo' ||
+        'timeline_notation' ||
+        'timeline_bass' ||
+        'timeline_drums' ||
+        'timeline_split' => v is bool,
     'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
     'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
     _ => true,

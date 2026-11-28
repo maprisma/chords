@@ -2,6 +2,7 @@
 /// and audio analysis results, with lossless JSON round-trip.
 library;
 
+import 'band.dart';
 import 'melody.dart';
 import 'theory.dart';
 
@@ -420,6 +421,7 @@ final class AnalysisResult {
     List<TimedChord> chords = const [],
     List<double> tempoAlternatives = const [],
     this.melody,
+    this.band,
   }) : beats = List<double>.unmodifiable(beats),
        downbeats = List<double>.unmodifiable(downbeats),
        chords = List<TimedChord>.unmodifiable(chords),
@@ -438,6 +440,9 @@ final class AnalysisResult {
   /// Optional detected lead melody / solo notes and sections (`melody` field).
   final Melody? melody;
 
+  /// Optional detected band / per-instrument analysis (`band` field).
+  final BandAnalysis? band;
+
   AnalysisResult copyWith({
     DetectedKey? key,
     bool clearKey = false,
@@ -448,6 +453,8 @@ final class AnalysisResult {
     List<double>? tempoAlternatives,
     Melody? melody,
     bool clearMelody = false,
+    BandAnalysis? band,
+    bool clearBand = false,
   }) => AnalysisResult(
     key: clearKey ? null : (key ?? this.key),
     tempoBpm: tempoBpm ?? this.tempoBpm,
@@ -456,6 +463,7 @@ final class AnalysisResult {
     chords: chords ?? this.chords,
     tempoAlternatives: tempoAlternatives ?? this.tempoAlternatives,
     melody: clearMelody ? null : (melody ?? this.melody),
+    band: clearBand ? null : (band ?? this.band),
   );
 
   Map<String, Object?> toJson() => {
@@ -466,6 +474,7 @@ final class AnalysisResult {
     'chords': [for (final c in chords) c.toJson()],
     if (tempoAlternatives.isNotEmpty) 'tempo_alternatives': tempoAlternatives,
     if (melody != null) 'melody': melody!.toJson(),
+    if (band != null) 'band': band!.toJson(),
   };
 
   factory AnalysisResult.fromJson(Map<String, Object?> json) {
@@ -514,6 +523,16 @@ final class AnalysisResult {
       }
       melody = Melody.fromJson(Map<String, Object?>.from(rawMelody));
     }
+    final rawBand = json['band'];
+    BandAnalysis? band;
+    if (rawBand is Map) {
+      // Band is an optional extra: a malformed or oversized band block must not fail chord loading.
+      try {
+        band = BandAnalysis.fromJson(Map<String, Object?>.from(rawBand));
+      } on FormatException {
+        band = null;
+      }
+    }
 
     return AnalysisResult(
       key: key,
@@ -528,6 +547,7 @@ final class AnalysisResult {
             if (v is num && v.isFinite && v >= 40 && v <= 240) v.toDouble(),
       ],
       melody: melody,
+      band: band,
     );
   }
 
@@ -535,7 +555,7 @@ final class AnalysisResult {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! AnalysisResult) return false;
-    if (key != other.key || tempoBpm != other.tempoBpm || melody != other.melody) return false;
+    if (key != other.key || tempoBpm != other.tempoBpm || melody != other.melody || band != other.band) return false;
     if (tempoAlternatives.length != other.tempoAlternatives.length) return false;
     for (var i = 0; i < tempoAlternatives.length; i++) {
       if (tempoAlternatives[i] != other.tempoAlternatives[i]) return false;
@@ -566,6 +586,7 @@ final class AnalysisResult {
     Object.hashAll(chords),
     Object.hashAll(tempoAlternatives),
     melody,
+    band,
   );
 }
 

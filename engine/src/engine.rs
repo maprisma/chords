@@ -117,6 +117,11 @@ impl Engine {
                     self.out.reply(&req.id, Err(e));
                 }
             }
+            "band" => {
+                if let Err(e) = self.start_band(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
             "analyse" | "analyze" => {
                 if let Err(e) = self.start_analyse(&req) {
                     self.out.reply(&req.id, Err(e));
@@ -389,33 +394,74 @@ impl Engine {
         Ok(())
     }
 
+    /// Parse an optional `beats` array from a `melody` request (finite, non-negative, bounded).
+    fn melody_beats_param(req: &Request) -> EResult<Option<Vec<f64>>> {
+        const MAX_BEATS: usize = 5000;
+        match req.params.get("beats") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(arr)) => {
+                if arr.len() > MAX_BEATS {
+                    return err(ErrorCode::BadRequest, format!("`beats` has too many entries (max {MAX_BEATS})"));
+                }
+                let mut out = Vec::with_capacity(arr.len());
+                for v in arr {
+                    match v.as_f64() {
+                        Some(x) if x.is_finite() && x >= 0.0 => out.push(x),
+                        _ => return err(ErrorCode::BadRequest, "`beats` entries must be non-negative numbers"),
+                    }
+                }
+                out.sort_by(f64::total_cmp);
+                out.dedup();
+                Ok(Some(out))
+            }
+            Some(_) => err(ErrorCode::BadRequest, "`beats` must be an array of numbers"),
+        }
+    }
+
+    /// Parse a key object (`{"root":"E","mode":"minor"}`) into a [`ScaleKey`].
+    fn parse_scale_key(v: &Value) -> Option<analysis::melody::ScaleKey> {
+        let name = v.get("root")?.as_str()?;
+        let mode = v.get("mode")?.as_str()?;
+        let minor = match mode {
+            "major" => false,
+            "minor" => true,
+            _ => return None,
+        };
+        let root = analysis::chords::SHARP_NAMES
+            .iter()
+            .position(|n| *n == name)
+            .or_else(|| analysis::chords::FLAT_NAMES.iter().position(|n| *n == name))?;
+        Some(analysis::melody::ScaleKey { root, minor })
+    }
+
+    /// Parse an optional `key` object from a `melody` request.
+    fn melody_key_param(req: &Request) -> EResult<Option<analysis::melody::ScaleKey>> {
+        match req.params.get("key") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => match Self::parse_scale_key(v) {
+                Some(k) => Ok(Some(k)),
+                None => err(ErrorCode::BadRequest, "`key` must be {\"root\":...,\"mode\":\"major\"|\"minor\"}"),
+            },
+        }
+    }
+
     /// Re-run only the melody step on the current track (as a job).
     fn start_melody(&self, req: &Request) -> EResult<()> {
+        let req_beats = Self::melody_beats_param(req)?;
+        let req_key = Self::melody_key_param(req)?;
         if self.job.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
             return err(ErrorCode::Busy, "another load or analyse is running");
         }
         let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let Some(track) = track else { return err(ErrorCode::NoTrack, "no track loaded") };
-        let beats: Option<Vec<f64>> = track
-            .analysis
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|a| serde_json::from_value(a["beats"].clone()).ok());
-        // The song's key from the cached analysis (for the solo gate).
-        let key: Option<analysis::melody::ScaleKey> = track
-            .analysis
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|a| {
-                let name = a["key"]["root"].as_str()?;
-                let root = analysis::chords::SHARP_NAMES
-                    .iter()
-                    .position(|n| *n == name)
-                    .or_else(|| analysis::chords::FLAT_NAMES.iter().position(|n| *n == name))?;
-                Some(analysis::melody::ScaleKey { root, minor: a["key"]["mode"] == "minor" })
-            });
+        let (cached_beats, cached_key) = {
+            let guard = track.analysis.lock().unwrap_or_else(|p| p.into_inner());
+            let b = guard.as_ref().and_then(|a| serde_json::from_value(a["beats"].clone()).ok());
+            let k = guard.as_ref().and_then(|a| Self::parse_scale_key(&a["key"]));
+            (b, k)
+        };
+        let beats = req_beats.or(cached_beats);
+        let key = req_key.or(cached_key);
         let job = self.begin_job()?;
         let out = self.out.clone();
         let t2 = track.clone();
@@ -433,6 +479,131 @@ impl Engine {
                 // Keep the cached analysis in step.
                 if let Some(a) = t2.analysis.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
                     a["melody"] = v.clone();
+                }
+                v
+            },
+        )
+    }
+
+    /// Parse a list of chord spans (`{start, end, label, optional confidence}`) from a JSON value.
+    fn parse_chords_value(v: &Value) -> EResult<Vec<analysis::ChordOut>> {
+        const MAX_CHORDS: usize = 5000;
+        let Some(arr) = v.as_array() else {
+            return err(ErrorCode::BadRequest, "`chords` must be an array");
+        };
+        if arr.len() > MAX_CHORDS {
+            return err(ErrorCode::BadRequest, format!("`chords` has too many entries (max {MAX_CHORDS})"));
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let start = item.get("start").and_then(Value::as_f64);
+            let end = item.get("end").and_then(Value::as_f64);
+            let label = item.get("label").and_then(Value::as_str);
+            let conf = item.get("confidence").and_then(Value::as_f64).unwrap_or(1.0);
+            match (start, end, label) {
+                (Some(s), Some(e), Some(l)) if s.is_finite() && s >= 0.0 && e.is_finite() && e >= s && conf.is_finite() => {
+                    out.push(analysis::ChordOut { start: s, end: e, label: l.to_string(), confidence: conf.clamp(0.0, 1.0) });
+                }
+                _ => return err(ErrorCode::BadRequest, "invalid entry in `chords`"),
+            }
+        }
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        Ok(out)
+    }
+
+    fn band_chords_param(req: &Request) -> EResult<Option<Vec<analysis::ChordOut>>> {
+        match req.params.get("chords") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => Self::parse_chords_value(v).map(Some),
+        }
+    }
+
+    /// Parse a list of melody sections (`{start, end, kind}`) from a JSON value.
+    fn parse_sections_value(v: &Value) -> EResult<Vec<analysis::melody::Section>> {
+        const MAX_SECTIONS: usize = 5000;
+        let Some(arr) = v.as_array() else {
+            return err(ErrorCode::BadRequest, "`sections` must be an array");
+        };
+        if arr.len() > MAX_SECTIONS {
+            return err(ErrorCode::BadRequest, format!("`sections` has too many entries (max {MAX_SECTIONS})"));
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let start = item.get("start").and_then(Value::as_f64);
+            let end = item.get("end").and_then(Value::as_f64);
+            let kind = match item.get("kind").and_then(Value::as_str) {
+                Some("solo") => Some("solo"),
+                Some("speech") => Some("speech"),
+                Some("rhythm") => Some("rhythm"),
+                _ => None,
+            };
+            match (start, end, kind) {
+                (Some(s), Some(e), Some(k)) if s.is_finite() && s >= 0.0 && e.is_finite() && e >= s => {
+                    out.push(analysis::melody::Section { start: s, end: e, kind: k });
+                }
+                _ => return err(ErrorCode::BadRequest, "invalid entry in `sections`"),
+            }
+        }
+        Ok(out)
+    }
+
+    fn band_sections_param(req: &Request) -> EResult<Option<Vec<analysis::melody::Section>>> {
+        match req.params.get("sections") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => Self::parse_sections_value(v).map(Some),
+        }
+    }
+
+    fn band_tuning_param(req: &Request) -> EResult<Option<f64>> {
+        match req.params.get("tuning_cents") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => match v.as_f64() {
+                Some(tc) if tc.is_finite() && (-50.0..=50.0).contains(&tc) => Ok(Some(tc)),
+                _ => err(ErrorCode::BadRequest, "`tuning_cents` must be in -50..50"),
+            },
+        }
+    }
+
+    /// Re-run only the band/instrument separation step on the current track (as a job).
+    fn start_band(&self, req: &Request) -> EResult<()> {
+        let req_beats = Self::melody_beats_param(req)?;
+        let req_chords = Self::band_chords_param(req)?;
+        let req_sections = Self::band_sections_param(req)?;
+        let req_tuning = Self::band_tuning_param(req)?;
+        if self.job.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            return err(ErrorCode::Busy, "another load or analyse is running");
+        }
+        let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(track) = track else { return err(ErrorCode::NoTrack, "no track loaded") };
+        let (cached_beats, cached_chords, cached_sections, cached_tuning) = {
+            let guard = track.analysis.lock().unwrap_or_else(|p| p.into_inner());
+            let b = guard.as_ref().and_then(|a| serde_json::from_value(a["beats"].clone()).ok());
+            let c = guard.as_ref().and_then(|a| Self::parse_chords_value(&a["chords"]).ok());
+            let s = guard.as_ref().and_then(|a| Self::parse_sections_value(&a["melody"]["sections"]).ok());
+            let tc = guard.as_ref().and_then(|a| a["tuning_cents"].as_f64());
+            (b, c, s, tc)
+        };
+        let beats = req_beats.or(cached_beats);
+        let chords = req_chords.or(cached_chords);
+        let sections = req_sections.or(cached_sections);
+        let tuning = req_tuning.or(cached_tuning);
+        let mel = sections.map(|sections| analysis::melody::Melody { notes: Vec::new(), sections });
+        let job = self.begin_job()?;
+        let out = self.out.clone();
+        let t2 = track.clone();
+        self.spawn_job(
+            "band",
+            job,
+            req.id.clone(),
+            move |job| {
+                let mut progress = progress_sender(out, "band");
+                analysis::analyse_band(&track.mono, ANALYSIS_RATE, beats, chords, mel, tuning, &job.cancel, &mut progress).and_then(|b| {
+                    serde_json::to_value(b).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+                })
+            },
+            move |v: Value| {
+                if let Some(a) = t2.analysis.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                    a["band"] = v.clone();
                 }
                 v
             },
@@ -1143,6 +1314,31 @@ mod tests {
         let d = format!("{}/link/.", dir.display());
         h.send(&json!({"id":2,"cmd":"load","url":"https://youtu.be/dQw4w9WgXcQ","dest_dir":d}).to_string());
         assert_eq!(h.reply(2)["error"]["code"], json!("io"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn melody_accepts_optional_beats_and_key_and_rejects_bad_params() {
+        let h = Harness::new();
+        let dir = temp_dir("eng-mel-params");
+        let p = song_wav(&dir);
+        h.send(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        // Bad params → bad_request.
+        h.send(r#"{"id":2,"cmd":"melody","beats":"nope"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":3,"cmd":"melody","beats":[-1.0]}"#);
+        assert_eq!(h.reply(3)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":4,"cmd":"melody","key":{"root":"H","mode":"minor"}}"#);
+        assert_eq!(h.reply(4)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":5,"cmd":"melody","key":{"root":"E","mode":"dorian"}}"#);
+        assert_eq!(h.reply(5)["error"]["code"], json!("bad_request"));
+        // Valid beats + key without prior analyse.
+        h.send(r#"{"id":6,"cmd":"melody","beats":[0.0,0.5,1.0,1.5,2.0],"key":{"root":"G","mode":"major"}}"#);
+        let m = h.reply(6);
+        assert_eq!(m["ok"], json!(true), "{m}");
+        assert!(m["notes"].is_array() && m["sections"].is_array(), "{m}");
+        assert!(h.events("progress").iter().any(|e| e["stage"] == json!("melody")));
         std::fs::remove_dir_all(dir).ok();
     }
 }
