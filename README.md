@@ -1,0 +1,134 @@
+# Maprisma Chords
+
+Turn a guitar song into an easy chord sheet for beginners, and practise along with it.
+
+- **Bring a song in** any way you like: drop an audio file (WAV, FLAC, MP3, OGG, M4A), paste a
+  YouTube link, press **Listen** and play the song anywhere on your desktop (e.g. in the browser),
+  paste a chord sheet (ChordPro or chords above the words, as on chord websites), or **Ask AI**
+  for a song by title and artist.
+- **An easy sheet:** a box diagram for every chord, the chords bar by bar (or above the words you
+  pasted). **Main chords only** folds away chords the detection heard only briefly, **Easy** picks
+  a capo so that only open chords are left (the song still sounds the same), **Capo** and
+  **Transpose** by hand, **Reduce chords** plays Cmaj7 as C, Gsus4 as G, slash chords without the
+  bass. ½× / 2× fixes a tempo that was heard at half or double speed.
+- **Practice:** the recording plays with a scrolling chord lane, the current chord as a big
+  diagram, the next chord with a countdown in beats, beat dots and a strumming pattern. Speed
+  50 / 75 / 100 % (the pitch stays), an A–B loop, Space = play/pause, ← / → = chord back / on.
+- **Export** a printable PDF (A4 or Letter) and a ChordPro file.
+- **Library:** every import is kept, with its audio and analysis, so a song opens again at once
+  and offline. Search, favourites, tags, sort, rename, find the chords again, remove the audio
+  but keep the sheet, delete with Undo.
+
+Settings: language (8), appearance (desktop / light / dark), corners, app skin, left-handed
+diagrams, note names (C D E, Do Re Mi, German H), default practice speed, paper size, F12
+screenshots. It is a [Maprisma](https://github.com/maprisma) app for COSMIC, KDE Plasma and
+Hyprland, with a bar icon that opens and closes the window.
+
+![Maprisma Chords: the sheet](docs/manual/images/dark-sheet.png)
+
+The [user manual](docs/manual/manual.md) shows every page.
+
+## No external programs
+
+Maprisma Chords never runs ffmpeg, yt-dlp or any other program to do its work. Decoding,
+resampling, chord and beat detection, the YouTube download, the desktop recording and the
+slowed-down playback are its own code and Rust libraries linked into one binary,
+`maprisma-chords-engine` (see [engine/README.md](engine/README.md) for its JSON-lines protocol).
+The only system libraries it needs are ALSA (`libasound`) and PipeWire (`libpipewire-0.3`).
+
+## How the chords are found
+
+The engine mixes the song to mono, makes a spectrum (FFT), estimates the tuning, and turns the
+notes it hears into a 12-step "chroma" profile (treble and bass separately). A beat tracker
+finds the tempo and the beats; the profile is averaged per beat. The key is found first
+(Krumhansl–Schmuckler), then every beat is compared with chord templates (major, minor, 7, m7,
+maj7, sus2, sus4, no chord), and a Viterbi pass picks the most likely chord sequence, with
+changes preferred on bar lines so the chords don't flicker. On real recordings this gets most
+chords right, not all of them: **Ask AI › Check the detected chords** can suggest corrections,
+and the sheet can be edited by hand.
+
+## YouTube
+
+A pasted YouTube link is downloaded as audio (AAC, at most 15 minutes / 60 MB) into the song's
+library folder and kept, so it works offline afterwards. This is meant for **personal practice**
+with songs you are allowed to listen to; respect the rights of the people who made them.
+YouTube changes how it hands out audio from time to time, and the download may then stop working
+until Maprisma Chords is updated. **Listen** always works as a fallback: start the video in your
+browser and Maprisma Chords records what the desktop plays (PipeWire), stopping by itself when
+the song is over.
+
+## Ask AI
+
+Ask AI uses the AI helper chosen for all Maprisma apps in Maprisma Settings › AI (nothing to set
+up here). It can look up a song by title and artist, check the detected chords, and give
+beginner tips and a strumming pattern. **It returns chords and the song's structure only, never
+lyrics.** If you want the words on your sheet, paste them yourself. Its answers are suggestions:
+nothing changes until you apply them.
+
+## Privacy and data
+
+Everything stays on this computer, private to your user (folders 0700, files 0600):
+
+| What | Where |
+|---|---|
+| Settings | `~/.config/maprisma-chords/settings.json` |
+| Song library (audio, analysis, sheet, practice state per song; deleted songs in `.trash`) | `~/.local/share/maprisma-chords/library/` |
+| PDF and ChordPro exports | `~/Documents/Maprisma Chords/` |
+| F12 screenshots and notes | `~/Pictures/Maprisma Chords/` |
+
+What leaves the computer: a YouTube link you paste is fetched from YouTube, and with Ask AI your
+request (title and artist, or the detected chords) goes to the AI helper you chose. Nothing else;
+no telemetry.
+
+## Install
+
+With [Maprisma Settings](https://github.com/maprisma/settings): **Install** on Maprisma Chords
+(it also places the bar icon).
+
+From the source, for your user only (no root):
+
+```sh
+tools/install-local            # FLUTTER=/path/to/flutter/bin if flutter is not in /mnt/Data/flutter
+```
+
+It builds the Flutter window, the core CLI, the engine and the bar icon, and installs
+`~/.local/lib/maprisma-chords` (the bundle with `bin/maprisma-chords-engine` and
+`bin/maprisma-chords-core`), links in `~/.local/bin` (`maprisma-chords`, `maprisma-chords-core`,
+`maprisma-chords-tray`, `maprisma-chords-applet`), the desktop entry and icons, the COSMIC applet
+entry and the tray's autostart (KDE Plasma, Hyprland).
+
+Build needs: Flutter (with Dart), Rust (cargo), clang (bindgen for PipeWire), and the ALSA and
+PipeWire headers (`alsa-lib`, `pipewire` / `libpipewire`), plus the GTK 3 development files
+Flutter's Linux build uses. At run time: `libasound.so.2`, `libpipewire-0.3.so.0`, and PipeWire
+with its ALSA plugin (`pipewire-alsa`) for playback.
+
+`maprisma-chords [--page library|sheet|practice|settings] [audio file or YouTube link]` opens the
+window (a second start toggles it, or imports what it was given).
+
+### Release packages
+
+`tools/build-release.py` builds `dist/maprisma-chords-<version>-x86_64.tar.gz` (+ `.sha256`) from
+a clean copy of the committed files: the bundle with the engine, core CLI, tray and applet,
+desktop entries, autostart entry, AppStream metainfo and icons.
+`packaging/build-appimage.py` makes `dist/Maprisma-Chords-<version>-x86_64.AppImage` from it with
+the pinned appimagetool 1.9.1 and runtime 20251108 in `~/Applications` (checked by SHA-256). The
+AppImage is the window only; the bar icon comes with the installed version.
+
+## Building and testing
+
+```sh
+(cd packages/maprisma_chords_core && dart test)
+(cd flutter_app && flutter test)
+(cd engine && cargo test)      # no audio device or network needed
+(cd bar && cargo test)
+tools/gen-translations         # translations/*.json → the core's catalogs
+```
+
+Layout: `flutter_app/` the window, `packages/maprisma_chords_core/` chord theory, ChordPro,
+simplifier, guitar shapes, library, engine client, AI prompts and the CLI (pure Dart),
+`engine/` the Rust audio engine, `bar/` the tray and COSMIC applet, `translations/` the 8
+languages, `docs/plan.md` the plan.
+
+## License
+
+MIT, see [LICENSE](LICENSE). © 2026 Uwe Bruckhaus.

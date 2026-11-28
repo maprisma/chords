@@ -10,3 +10,4 @@ shots/
 bar/target/
 docs/manual/build/
 engine/target/
+dist/

@@ -2,6 +2,7 @@
 # Build and install Maprisma Chords for this user (no sudo):
 #
 #   tools/install-local [--no-build]
+#   tools/install-local --stage <dir>    build into <dir> only, nothing installed (tools/build-release.py)
 #
 # ~/.local/lib/maprisma-chords                 the Flutter bundle, with bin/maprisma-chords-engine
 #                                              (engine/, Rust, cargo build --release) and
@@ -19,19 +20,28 @@
 # keeps its old program until it is started again (tray: Quit tray, then start
 # maprisma-chords-tray; COSMIC: the panel restarts the applet when it is added again or at the
 # next login).
+#
+# --stage <dir> (an empty or missing folder) gets bundle/ (the Flutter bundle with
+# bin/maprisma-chords-engine, bin/maprisma-chords-core, bin/maprisma-chords-tray and
+# bin/maprisma-chords-applet) and packaging/ (desktop entries and icons).
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 lib="$HOME/.local/lib/maprisma-chords"
 bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-build=1
+build=1 stage=""
 case "${1:-}" in
   --no-build) build=0 ;;
+  --stage) [[ $# -ge 2 && -n $2 ]] || { echo "--stage needs a folder" >&2; exit 2; }; stage=$2 ;;
   "") ;;
-  *) echo "usage: tools/install-local [--no-build]" >&2; exit 2 ;;
+  *) echo "usage: tools/install-local [--no-build | --stage <dir>]" >&2; exit 2 ;;
 esac
 export PATH="${FLUTTER:-/mnt/Data/flutter/bin}:$PATH"
 bundle="$root/flutter_app/build/linux/x64/release/bundle"
+# Cargo's target folders; tools/build-release.py points them at the checkout's (a cache) while it
+# builds a clean copy.
+engine_target=${CHORDS_ENGINE_TARGET_DIR:-$root/engine/target}
+bar_target=${CHORDS_BAR_TARGET_DIR:-$root/bar/target}
 core="$root/packages/maprisma_chords_core"
 
 exec_of() {
@@ -52,17 +62,29 @@ if (( build )); then
     (cd "$core" && dart pub get >/dev/null &&
       dart compile exe bin/maprisma_chords_core.dart -o "$bundle/bin/maprisma-chords-core" >/dev/null)
   fi
-  (cd "$root/engine" && cargo build --release >/dev/null)
-  install -m755 "$root/engine/target/release/maprisma-chords-engine" "$bundle/bin/maprisma-chords-engine"
+  (cd "$root/engine" && cargo build --release --target-dir "$engine_target" >/dev/null)
+  install -m755 "$engine_target/release/maprisma-chords-engine" "$bundle/bin/maprisma-chords-engine"
   install -m644 "$root/LICENSE" "$bundle/share/maprisma-chords/LICENSE"
-  (cd "$root/bar" && cargo build --release >/dev/null)
+  (cd "$root/bar" && cargo build --release --target-dir "$bar_target" >/dev/null)
 fi
 for f in maprisma-chords lib/libapp.so data/flutter_assets/version.json bin/maprisma-chords-engine; do
   [[ -e $bundle/$f ]] || { echo "missing in the build: $f (run without --no-build)" >&2; exit 1; }
 done
 for f in maprisma-chords-tray maprisma-chords-applet; do
-  [[ -x $root/bar/target/release/$f ]] || { echo "missing in the build: bar/target/release/$f (run without --no-build)" >&2; exit 1; }
+  [[ -x $bar_target/release/$f ]] || { echo "missing in the build: $bar_target/release/$f (run without --no-build)" >&2; exit 1; }
 done
+
+if [[ -n $stage ]]; then
+  if [[ -e $stage ]] && [[ -n $(ls -A "$stage") ]]; then echo "$stage is not empty" >&2; exit 1; fi
+  mkdir -p "$stage/bundle" "$stage/packaging/bar"
+  cp -a "$bundle/." "$stage/bundle/"
+  install -m755 "$bar_target/release/maprisma-chords-tray" "$bar_target/release/maprisma-chords-applet" "$stage/bundle/bin/"
+  install -m644 "$root/packaging/"*.desktop "$root/packaging/"*.svg "$stage/packaging/"
+  [[ -f $root/packaging/com.maprisma.Chords.metainfo.xml ]] && install -m644 "$root/packaging/com.maprisma.Chords.metainfo.xml" "$stage/packaging/"
+  install -m644 "$root/packaging/bar/"* "$stage/packaging/bar/"
+  echo "Staged Maprisma Chords in $stage"
+  exit 0
+fi
 
 # stop a running window (its real program path is the installed one)
 for pid in $(pgrep -u "$(id -u)" -x maprisma-chords 2>/dev/null || true); do
@@ -98,7 +120,7 @@ install -m644 "$root/packaging/com.maprisma.Chords-symbolic.svg" "$icons/symboli
 
 # The bar icon: a running program keeps its file mapped, so install next to it and rename over it.
 for f in maprisma-chords-tray maprisma-chords-applet; do
-  install -m755 "$root/bar/target/release/$f" "$bin/.$f.new"
+  install -m755 "$bar_target/release/$f" "$bin/.$f.new"
   mv -f "$bin/.$f.new" "$bin/$f"
 done
 for icon in "$root"/packaging/bar/*.svg; do

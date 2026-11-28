@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.maprisma.Chords</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Maprisma Chords</name>
+  <summary>Turn a guitar song into an easy chord sheet with diagrams and practise along</summary>
+  <description>
+    <p>Drop an audio file, paste a YouTube link, let it listen to what your desktop plays, paste a
+    chord sheet or ask the AI for a song: Maprisma Chords finds the chords and makes an easy
+    beginner sheet with a diagram for every chord, a capo and transpose that keep only open chords,
+    and a Practice replay with slow-down, an A–B loop and the next chord coming up.</p>
+    <p>Chord detection, decoding and playback are its own code: no external programs. Songs stay in
+    a private library on this computer; sheets export as PDF and ChordPro.</p>
+  </description>
+  <launchable type="desktop-id">com.maprisma.Chords.desktop</launchable>
+  <url type="homepage">https://github.com/maprisma/chords</url>
+  <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-28"/>
+  </releases>
+</component>
