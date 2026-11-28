@@ -81,7 +81,22 @@ class TimelineClock extends ChangeNotifier {
   void _reported() {
     _anchor = now;
     _anchorAt = _elapsed;
+    final before = t;
     _set(_shown(_anchor));
+    // reduced motion: the lanes stand still inside a beat, but what is lit follows the player
+    if (_reduced && _litChanged() && t == before) notifyListeners();
+  }
+
+  /// The chord, note and pulsing chord lit at the player's position (reduced motion).
+  (int, int, bool) _lit = (-2, -2, false);
+
+  bool _litChanged() {
+    final x = now, i = p.indexAt(x), n = i + 1;
+    final soon = n < p.timeline.length && p.timeline[n].start - x > 0 && p.timeline[n].start - x <= p.beatLength;
+    final lit = (i, p.noteAt(x), soon);
+    if (lit == _lit) return false;
+    _lit = lit;
+    return true;
   }
 
   double _speed = 1;
@@ -114,7 +129,8 @@ class TimelineClock extends ChangeNotifier {
     final ahead = min(.25, (elapsed - _anchorAt).inMicroseconds / 1e6 * _speed);
     var x = _anchor + ahead;
     final b = p.loopB;
-    if (b != null && _anchor < b && x > b) x = b;
+    // never past B (also when the lanes wait at B for the wrap to A)
+    if (b != null && _anchor <= b && x > b) x = b;
     _set(x.clamp(0, max(p.duration, 0)).toDouble());
   }
 
@@ -200,6 +216,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       }
     } finally {
       _seeking = false;
+      // another song opened meanwhile and its seek waited: it runs now, for its own player
+      if (mounted && _pendingSeek != null && player != p) unawaited(_run());
     }
   }
 

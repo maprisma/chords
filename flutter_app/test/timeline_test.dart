@@ -588,4 +588,107 @@ void main() {
       configureLanguage('en');
     });
   });
+
+  group('review 2', () {
+    testWidgets('1: a tap on the next song while the last song’s seek is on its way still seeks', (tester) async {
+      late String a, b;
+      final w = await openWindow(
+        tester,
+        before: (w) {
+          a = addAudioSong(w, title: 'A', analysis: melodyAnalysis());
+          b = addAudioSong(w, title: 'B', analysis: melodyAnalysis());
+        },
+      );
+      await openTimeline(tester, w, a);
+      final m = w.state(tester).model;
+      await tester.tap(find.byKey(const ValueKey('practice-play')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const ValueKey('practice-play')));
+      await tester.pumpAndSettle();
+      w.engine.seekDelay = const Duration(milliseconds: 300);
+      Rect lane() => tester.getRect(find.byKey(const ValueKey('timeline-chords')));
+      await tester.tapAt(Offset(lane().left + lane().width * .7, lane().center.dy));
+      await tester.pump(const Duration(milliseconds: 50));
+      await m.open(b);
+      await tester.pump();
+      final pb = m.practice!;
+      await tester.tapAt(Offset(lane().left + lane().width * .7, lane().center.dy));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      // 70 % of the width at 8 s, the play line at 30 %: 3.2 s on
+      expect(pb.position.value, closeTo(3.2, .05));
+    });
+
+    testWidgets('2: reduced motion: a note starting inside a beat lights at once', (tester) async {
+      late String id;
+      final a = melodyAnalysis().copyWith(
+        melody: Melody(
+          notes: [MelodyNote(start: 8.2, end: 8.45, midi: 64), MelodyNote(start: 9.0, end: 10.0, midi: 69)],
+          sections: [MelodySection(start: 8, end: 12, kind: MelodySectionKind.solo)],
+        ),
+      );
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: a));
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await openTimeline(tester, w, id);
+      final p = w.state(tester).model.practice!;
+      final state = tester.state<TimelineViewState>(find.byKey(const ValueKey('timeline-view')));
+      p.enginePosition(8.0, true);
+      await tester.pump();
+      var repaints = 0;
+      state.clock.addListener(() => repaints++);
+      p.enginePosition(8.1, true);
+      await tester.pump();
+      expect(repaints, 0, reason: 'nothing changed: no repaint');
+      p.enginePosition(8.3, true);
+      await tester.pump();
+      expect(state.clock.t, 8.0, reason: 'the lanes stay on the beat');
+      expect(soloPainter(tester).current, 0);
+      expect(repaints, 1, reason: 'the note lit: the lane repaints');
+      p.enginePosition(8.46, true);
+      await tester.pump();
+      expect(soloPainter(tester).current, -1);
+      expect(repaints, 2, reason: 'the note ended: repaint again');
+      p.enginePosition(8.46, false);
+      await tester.pump();
+    });
+
+    testWidgets('3: a speed change while waiting at B doesn’t run past B', (tester) async {
+      late String id;
+      final engine = _SilentPlayEngine();
+      final w = await openWindow(
+        tester,
+        engine: engine,
+        before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
+      );
+      await openTimeline(tester, w, id);
+      final p = w.state(tester).model.practice!;
+      final state = tester.state<TimelineViewState>(find.byKey(const ValueKey('timeline-view')));
+      p.loopA = 8.0;
+      p.loopB = 12.0;
+      p.position.value = 11.95;
+      await tester.pump();
+      unawaited(p.play());
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.clock.t, 12.0, reason: 'waiting at B');
+      unawaited(p.setSpeed(.5));
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.clock.t, lessThanOrEqualTo(12.0));
+      unawaited(p.pause());
+      await tester.pumpAndSettle();
+    });
+  });
+}
+
+/// An engine whose play() sends no position (the lanes run on by themselves).
+class _SilentPlayEngine extends TestEngine {
+  _SilentPlayEngine() : super(analysis: melodyAnalysis());
+  @override
+  Future<void> play() async {
+    playing = true;
+  }
 }
