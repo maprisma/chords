@@ -234,6 +234,7 @@
   "{0} down": "{0} omlaag",
   "{0} is no audio file or chord sheet.": "{0} is geen audiobestand of akkoordenblad.",
   "{0} songs · {1} on disk": "{0} nummers · {1} op schijf",
+  "1 song · {0} on disk": "1 nummer · {0} op schijf",
   "{0} up": "{0} omhoog",
   "{0}: {1} BPM": "{0}: {1} BPM",
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (ook zo herkend)",

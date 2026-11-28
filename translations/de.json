@@ -234,6 +234,7 @@
   "{0} down": "{0} tiefer",
   "{0} is no audio file or chord sheet.": "{0} ist keine Audiodatei und kein Akkordblatt.",
   "{0} songs · {1} on disk": "{0} Songs · {1} auf der Festplatte",
+  "1 song · {0} on disk": "1 Song · {0} auf der Festplatte",
   "{0} up": "{0} höher",
   "{0}: {1} BPM": "{0}: {1} BPM",
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (auch so erkannt)",

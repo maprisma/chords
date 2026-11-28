@@ -198,7 +198,14 @@ ThemeData appTheme(Brightness platform, Map colors, double radius, {Map? fonts, 
     elevatedButtonTheme: ElevatedButtonThemeData(style: ElevatedButton.styleFrom(shape: controlShape)),
     iconButtonTheme: IconButtonThemeData(style: IconButton.styleFrom(shape: controlShape)),
     segmentedButtonTheme: SegmentedButtonThemeData(style: SegmentedButton.styleFrom(shape: controlShape)),
-    chipTheme: ChipThemeData(shape: controlShape),
+    // Selected chips: no check mark drawn over the chip's icon (it became a grey blob in light
+    // mode); the selection shows as the tinted fill plus an accent border instead.
+    chipTheme: ChipThemeData(
+      shape: controlShape,
+      showCheckmark: false,
+      side: WidgetStateBorderSide.resolveWith((states) =>
+          states.contains(WidgetState.selected) ? BorderSide(color: scheme.primary) : BorderSide(color: scheme.outlineVariant)),
+    ),
     checkboxTheme: CheckboxThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(small))),
     progressIndicatorTheme: ProgressIndicatorThemeData(borderRadius: BorderRadius.circular(small)),
     // Square squares the slider too, but keeps its knob small (no block).

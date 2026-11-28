@@ -86,7 +86,7 @@ class _LibraryPageState extends State<LibraryPage> {
         WindowFooter(
           leading: Text(
             key: const ValueKey('disk-usage'),
-            trf('{0} songs · {1} on disk', [count, sizeLabel(model.diskUsage)]),
+            count == 1 ? trf('1 song · {0} on disk', [sizeLabel(model.diskUsage)]) : trf('{0} songs · {1} on disk', [count, sizeLabel(model.diskUsage)]),
             style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()]),
           ),
           children: const [],
