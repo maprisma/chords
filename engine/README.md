@@ -257,28 +257,34 @@ How:
    400 ms (so vibrato stays one note) and at strong onsets (flux z > 3); the pitch of a note
    is its median (its first half when the two differ by more than 6 semitones); a note that
    only appears when the previous one fades (no new attack, < 75 % of its strength) is dropped.
-5. **Speech rejection** per phrase (notes < 0.25 s apart), 7 cues: notes scattered off the
-   grid (3+ notes: > 12 cents around their own mean offset; 1–2 notes: |cents| > 25), median
-   note < 200 ms, median below G3, drift of the ~180 ms-smoothed pitch > 0.6 semitone over
-   ±60 ms, ≥ 30 % glides, ≥ 50 % swelling notes (start below half the peak, peak after 30 %),
-   < 75 % of the smoothed pitch on the semitone grid. Talking = ≥ 3 cues, ≥ 2 of them about
-   the pitch and one of those a moving pitch (drift or glides); 1–2-note phrases need 2 cues,
-   1 moving-pitch cue. Context: a tiny phrase (≤ 2 notes, < 0.6 s) next to talking (≤ 1 s)
-   with no musical phrase of ≥ 3 notes as close is talking too.
+5. **Speech rejection** per phrase (notes < 0.25 s apart), 7 cues, all measured per note
+   (smoothing across note changes would make a fast legato run look like a gliding voice):
+   notes scattered off the grid (3+ notes: > 8 cents around their own mean offset; 1–2 notes:
+   |cents| > 25), median note < 200 ms, median below G3, moving pitch (the ~180 ms-smoothed
+   pitch inside a note drifts > 0.6 semitone over ±60 ms, or the notes' pitch lines slope
+   > 4 semitones/s), ≥ 30 % glides, ≥ 50 % swelling notes (start below half the peak, peak
+   after 30 %), < 75 % of the smoothed pitch on the semitone grid. Talking = ≥ 3 cues, ≥ 2 of
+   them about the pitch and one of those a moving pitch; 1–2-note phrases need 2 cues, 1
+   moving. Context (two passes, no cascade): next to talking (≤ 1 s), a phrase with 2 cues of
+   its own (talking on both sides) or 3 (one side), and a tiny phrase (≤ 2 notes, < 0.6 s)
+   with no clear music (≥ 3 notes, < 2 cues) as close, are talking too.
 6. **Octave errors** (after the speech test): a note ≥ 150 ms whose frames mostly (≥ 60 %)
-   show the octave above as a ≥ 1.3× stronger peak than its own fundamental moves up an
-   octave (from A2; a bass doubling or a subharmonic had won the harmonic sum); a note one or
-   two octaves away from both neighbours (≤ 0.6 s away, ≥ 10 semitones from each, within 4
-   after ±12/±24) joins their register.
+   show the octave above as a ≥ 1.3× stronger peak than its own fundamental, while its odd
+   harmonics (3rd, 5th) stay below 0.4× that upper peak, moves up an octave (from A2; a bass
+   doubling or a subharmonic had won the harmonic sum — a bright string with a strong 2nd
+   harmonic keeps its octave because its odd harmonics are there). A note one or two octaves
+   away from both neighbours (≤ 0.6 s away, ≥ 10 semitones from each, within 4 after ±12/±24)
+   joins their register — decided on the original pitches, and not when the same pitch comes
+   back two notes away (an octave riff).
 7. **Sections** from the notes and the beats (bar = 4 beats; 2 s without beats): a solo is a
    run of ≥ 2 bars and ≥ 6 notes with a median note of at least E3 (lower runs are bass lines
    or ringing chord roots), not broken by talking; speech phrases merge only when no kept note
    lies between them.
 
-Measured (2026-11-28, after review round 4): Lotus Feet lesson (7:57, teacher talks and plays,
-E minor): 786 notes E2–C6, 99.6 % in the E-minor scale, 9 solo sections (47 s), 9 speech
-sections (17 s). Stand by Me (2:58): 387 notes, 93.5 % in A major, 31 s lead (the sung
-melody), 30 s of the loose soul vocal taken as speech. Analyse time: 0.30 s for the lesson
+Measured (2026-11-28, after review round 5): Lotus Feet lesson (7:57, teacher talks and plays,
+E minor): 809 notes E2–C6, 99.6 % in the E-minor scale, 7 solo sections (50 s), 7 speech
+sections (15 s). Stand by Me (2:58): 352 notes, 92.6 % in A major, 41 s lead (the sung
+melody), 54 s of the loose soul vocal taken as speech. Analyse time: 0.31 s for the lesson
 (chords alone 0.27 s).
 
 ## Playback (`src/player.rs`, `src/wsola.rs`)

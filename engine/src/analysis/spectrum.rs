@@ -96,7 +96,7 @@ pub fn estimate_tuning(frames_peaks: &[Vec<Peak>]) -> f32 {
 /// Tuning (semitones) and how well the peaks agree on it: the resultant
 /// length 0…1 of the weighted circular mean (≈ 0 for gliding or vibrato
 /// pitches that cover all deviations, high for in-tune music).
-pub fn estimate_tuning_with_agreement(frames_peaks: &[Vec<Peak>]) -> (f32, f32) {
+fn estimate_tuning_with_agreement(frames_peaks: &[Vec<Peak>]) -> (f32, f32) {
     let (mut s, mut c, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
     for peaks in frames_peaks {
         for p in peaks {
