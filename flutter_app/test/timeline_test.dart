@@ -21,7 +21,7 @@ AnalysisResult melodyAnalysis() => TestEngine.demoAnalysis().copyWith(
       MelodyNote(start: 8.5, end: 9.0, midi: 67),
       MelodyNote(start: 9.0, end: 10.5, midi: 69),
       MelodyNote(start: 10.5, end: 11.0, midi: 71),
-      // a "note" while talking: not shown
+      // a note while talking: shown dimmed, never lit
       MelodyNote(start: 21.0, end: 21.5, midi: 60),
     ],
     sections: [
@@ -83,10 +83,10 @@ void main() {
     final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
     await openTimeline(tester, w, id);
     final p = w.state(tester).model.practice!;
-    // the tab: E4 on the open high e, then G4, A4, B4 in open position; the talking note left out
+    // the tab: E4 on the open high e, then G4, A4, B4 in open position, and the note while talking
     expect((p.tab.first.string, p.tab.first.fret), (5, 0));
-    expect(p.tab.length, 5);
-    expect(p.tab.every((n) => n.start < 20), isTrue);
+    expect(p.tab.length, 6);
+    expect(p.inTalk, [false, false, false, false, false, true]);
     expect(p.solos.single.start, 8);
     expect(p.talks.single.start, 20);
     expect(p.spans.single.label, 'Solo');
@@ -681,6 +681,26 @@ void main() {
       unawaited(p.pause());
       await tester.pumpAndSettle();
     });
+  });
+
+  testWidgets('a note while someone talks is drawn dimmed, not dropped, and never lit', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    await openTimeline(tester, w, id);
+    final p = w.state(tester).model.practice!;
+    final talk = p.tab.indexWhere((n) => n.start == 21.0);
+    expect(talk, isNonNegative, reason: 'kept in the solo lane');
+    expect(p.inTalk[talk], isTrue);
+    await p.seek(21.2);
+    await tester.pump();
+    expect(p.noteAt(21.2), -1);
+    expect(soloPainter(tester).current, -1, reason: 'not lit under the play line');
+    final scheme = Theme.of(tester.element(find.byKey(const ValueKey('timeline-view')))).colorScheme;
+    final dim = SoloLanePainter.talkChip(scheme).toARGB32();
+    bool fill(Object? paint, int argb) => paint is Paint && paint.style == PaintingStyle.fill && paint.color.toARGB32() == argb;
+    final lane = tester.renderObject(find.byKey(const ValueKey('timeline-solo')));
+    expect(lane, paints..something((m, args) => m == #drawRRect && fill(args[1], dim)), reason: 'its chip is dimmed');
+    expect(lane, isNot(paints..something((m, args) => m == #drawRRect && fill(args[1], scheme.primary.toARGB32()))), reason: 'no lit chip');
   });
 }
 

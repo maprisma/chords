@@ -742,22 +742,27 @@ class SoloLanePainter extends CustomPainter {
       final y = stringY(n.string, size);
       final on = i == lit;
       final past = n.end <= clock.highlight;
+      // a note while someone talks: dimmed
+      final talk = i < p.inTalk.length && p.inTalk[i];
       // the sustain bar
       if (x2 - x1 > chipH) {
         canvas.drawRRect(
           RRect.fromRectAndRadius(Rect.fromLTRB(x1, y - chipH * .18, x2, y + chipH * .18), Radius.circular(chipH * .18)),
-          Paint()..color = scheme.primary.withValues(alpha: on ? .7 : (past ? .18 : .35)),
+          Paint()..color = scheme.primary.withValues(alpha: on ? .7 : (talk ? .12 : (past ? .18 : .35))),
         );
       }
-      final tp = _texts.get('${n.fret}', fretStyle.copyWith(color: on ? scheme.onPrimary : (past ? scheme.onSurfaceVariant : scheme.onSurface)));
+      final tp = _texts.get(
+        '${n.fret}',
+        fretStyle.copyWith(color: on ? scheme.onPrimary : (talk ? scheme.onSurfaceVariant.withValues(alpha: .55) : (past ? scheme.onSurfaceVariant : scheme.onSurface))),
+      );
       final w = max(chipH, tp.width + 8);
       final chip = RRect.fromRectAndRadius(Rect.fromLTWH(x1 - w / 2, y - chipH / 2, w, chipH), Radius.circular(min(radius, chipH / 2)));
-      canvas.drawRRect(chip, Paint()..color = on ? scheme.primary : (past ? scheme.surfaceContainerHigh : scheme.surfaceContainerHighest));
+      canvas.drawRRect(chip, Paint()..color = on ? scheme.primary : (talk ? talkChip(scheme) : (past ? scheme.surfaceContainerHigh : scheme.surfaceContainerHighest)));
       canvas.drawRRect(
         chip,
         Paint()
           ..style = PaintingStyle.stroke
-          ..color = on ? scheme.primary : scheme.outline.withValues(alpha: past ? .4 : .8),
+          ..color = on ? scheme.primary : scheme.outline.withValues(alpha: talk ? .25 : (past ? .4 : .8)),
       );
       tp.paint(canvas, Offset(x1 - tp.width / 2, y - tp.height / 2));
     }
@@ -769,6 +774,9 @@ class SoloLanePainter extends CustomPainter {
     canvas.restore();
     _paintPlayLine(canvas, size, g, scheme);
   }
+
+  /// A chip's fill while someone talks.
+  static Color talkChip(ColorScheme scheme) => scheme.surfaceContainerHighest.withValues(alpha: .4);
 
   static int _firstFrom(List<TabNote> tab, double t) {
     var lo = 0, hi = tab.length;

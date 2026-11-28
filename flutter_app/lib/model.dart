@@ -1040,6 +1040,9 @@ class PracticeController extends ChangeNotifier {
   /// The solo lane: the detected melody as tab (sorted by start, played as the sheet is) and the
   /// solo sections.
   List<TabNote> tab = const [];
+
+  /// Per note of [tab]: it starts while someone talks (dimmed, never lit).
+  List<bool> inTalk = const [];
   List<MelodySection> solos = const [];
 
   /// Where someone talks (a teacher in a lesson): shaded, no notes.
@@ -1098,6 +1101,7 @@ class PracticeController extends ChangeNotifier {
     final melody = hasAudio ? m.analysis?.melody : null;
     if (melody == null || melody.notes.isEmpty) {
       tab = const [];
+      inTalk = const [];
       solos = const [];
       talks = [
         for (final x in melody?.sections ?? const <MelodySection>[])
@@ -1108,16 +1112,12 @@ class PracticeController extends ChangeNotifier {
         for (final x in melody.sections)
           if (x.kind == MelodySectionKind.speech) x,
       ];
-      // talking is no solo: notes in it are left out
-      var notes = speech.isEmpty
-          ? melody.notes
-          : [
-              for (final n in melody.notes)
-                if (!speech.any((x) => x.containsTime(n.start))) n,
-            ];
+      var notes = melody.notes;
       final easy = m._easyTempo;
       if (easy != null && easy > 0) notes = TabMapper.simplify(notes, tempoBpm: easy);
       tab = TabMapper.map(notes, capo: s.capo.clamp(0, 12), transpose: m.options.transpose.clamp(-24, 24), dropOutOfRange: true);
+      // notes while someone talks stay, shown dimmed and never lit
+      inTalk = [for (final n in tab) speech.any((x) => x.containsTime(n.start))];
       solos = melody.soloSections;
       talks = [
         for (final x in melody.sections)
@@ -1140,7 +1140,8 @@ class PracticeController extends ChangeNotifier {
     }
   }
 
-  /// The tab note sounding at [t] (index into [tab]), -1 when none.
+  /// The tab note sounding at [t] (index into [tab]), -1 when none; notes while someone
+  /// talks are never the one.
   int noteAt(double t) {
     // the last note starting at or before t
     var lo = 0, hi = tab.length - 1, found = -1;
@@ -1155,7 +1156,7 @@ class PracticeController extends ChangeNotifier {
     }
     // overlapping notes: the latest one still sounding
     for (var i = found; i >= 0 && i > found - 4; i--) {
-      if (t < tab[i].end) return i;
+      if (t < tab[i].end && !(i < inTalk.length && inTalk[i])) return i;
     }
     return -1;
   }
