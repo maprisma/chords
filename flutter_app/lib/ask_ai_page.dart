@@ -28,6 +28,7 @@ class AskAiPage extends StatefulWidget {
     required this.settings,
     required this.onBack,
     required this.onOpenSheet,
+    this.onOpenSettings,
     this.initialPrompt,
     this.initialCategory,
     this.promptTrigger = 0,
@@ -37,6 +38,7 @@ class AskAiPage extends StatefulWidget {
   final Map<String, dynamic> settings;
   final VoidCallback onBack;
   final VoidCallback onOpenSheet;
+  final VoidCallback? onOpenSettings;
   final String? initialPrompt;
   final String? initialCategory;
   final int promptTrigger;
@@ -289,9 +291,34 @@ class _AskAiPageState extends State<AskAiPage> {
                     Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            tr('Uses the AI helper chosen in Maprisma Settings › AI. Never returns lyrics.'),
-                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          child: Wrap(
+                            spacing: AppSpace.sm,
+                            runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                () {
+                                  final sel = (widget.settings['ai_helper'] as String?)?.trim();
+                                  if (sel != null && sel.isNotEmpty && sel != 'shared') {
+                                    return trf('AI: {0} · Never returns lyrics.', [sel]);
+                                  }
+                                  return tr('Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.');
+                                }(),
+                                style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                              if (widget.onOpenSettings != null)
+                                TextButton(
+                                  key: const ValueKey('ask-ai-change-helper'),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: widget.onOpenSettings,
+                                  child: Text(tr('Change'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w600)),
+                                ),
+                            ],
                           ),
                         ),
                         const SizedBox(width: AppSpace.sm),

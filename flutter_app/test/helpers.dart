@@ -74,7 +74,7 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? e
     settings: store,
     library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
     engineFactory: () => fake,
-    ai: fakeAi.ai(env),
+    ai: fakeAi.ai(env, helperOverride: () => store.read()['ai_helper'] as String?),
     readLook: () async => darkLook,
     exportDir: '${dir.path}/Documents/Maprisma Guitar Chords',
     openUri: (u) async {

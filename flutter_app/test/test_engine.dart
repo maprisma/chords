@@ -280,17 +280,27 @@ class TestEngine implements EngineBackend {
 
 /// Answers from a list, for the window's AI tests (no helper is run).
 class FakeAnswers {
-  FakeAnswers(this.answers, {this.ready = true, this.delay = const Duration(milliseconds: 20)});
+  FakeAnswers(this.answers, {this.ready = true, this.delay = const Duration(milliseconds: 20), this.helpers});
   final List<String> answers;
   final bool ready;
   final Duration delay;
+  final List<Map<String, dynamic>>? helpers;
   final prompts = <String>[];
+  final usedHelpers = <String>[];
   var _i = 0;
 
-  ChordsAi ai(Map<String, String> env) => ChordsAi(
+  ChordsAi ai(Map<String, String> env, {String? Function()? helperOverride}) => ChordsAi(
     environment: env,
-    statesOverride: () async => ready ? [{'id': 'fake', 'signed_in': true}] : [],
+    helperOverride: helperOverride,
+    statesOverride: () async =>
+        helpers ??
+        (ready
+            ? [
+                {'id': 'fake', 'name': 'Fake Helper', 'signed_in': true, 'installed': true, 'local': false},
+              ]
+            : []),
     askOverride: (helper, prompt) async {
+      usedHelpers.add(helper);
       prompts.add(prompt);
       await Future<void>.delayed(delay);
       if (_i >= answers.length) throw AskError('no more answers');

@@ -94,20 +94,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('shots: help page and band practice (stacked + side-by-side split)', (tester) async {
+  testWidgets('shots: help page and band practice (stacked + multi-instrument violin/bass + split)', (tester) async {
     late String bandId;
     final bandAnalysis = TestEngine.demoAnalysis().copyWith(
       melody: Melody(
+        instruments: const ['guitar', 'violin', 'saxophone'],
         notes: [
-          MelodyNote(start: 0.5, end: 1.0, midi: 64, velocity: 0.85, confidence: 0.9),
-          MelodyNote(start: 1.0, end: 1.5, midi: 67, velocity: 0.85, confidence: 0.9),
-          MelodyNote(start: 1.5, end: 2.0, midi: 71, velocity: 0.85, confidence: 0.9),
-          MelodyNote(start: 2.0, end: 2.75, midi: 74, velocity: 0.9, confidence: 0.95),
-          MelodyNote(start: 2.75, end: 3.25, midi: 76, velocity: 0.9, confidence: 0.95),
-          MelodyNote(start: 3.25, end: 4.0, midi: 71, velocity: 0.85, confidence: 0.9),
+          MelodyNote(start: 0.5, end: 1.0, midi: 64, velocity: 0.85, confidence: 0.9, instrument: 'guitar'),
+          MelodyNote(start: 1.0, end: 1.5, midi: 67, velocity: 0.85, confidence: 0.9, instrument: 'guitar'),
+          MelodyNote(start: 1.5, end: 2.0, midi: 71, velocity: 0.85, confidence: 0.9, instrument: 'guitar'),
+          MelodyNote(start: 2.0, end: 2.75, midi: 74, velocity: 0.9, confidence: 0.95, instrument: 'violin'),
+          MelodyNote(start: 2.75, end: 3.25, midi: 76, velocity: 0.9, confidence: 0.95, instrument: 'violin'),
+          MelodyNote(start: 3.25, end: 4.0, midi: 79, velocity: 0.9, confidence: 0.95, instrument: 'violin'),
+          MelodyNote(start: 4.2, end: 5.0, midi: 62, velocity: 0.85, confidence: 0.9, instrument: 'saxophone'),
         ],
         sections: [
-          MelodySection(start: 0.0, end: 4.0, kind: MelodySectionKind.solo),
+          MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo, instrument: 'guitar'),
+          MelodySection(start: 2.0, end: 4.0, kind: MelodySectionKind.solo, instrument: 'violin'),
+          MelodySection(start: 4.0, end: 5.5, kind: MelodySectionKind.solo, instrument: 'saxophone'),
         ],
       ),
       band: BandAnalysis(
@@ -151,6 +155,15 @@ void main() {
     await tester.pumpAndSettle();
     await saveShot(tester, 'dark-11-band-stacked');
 
+    // Switch to Violin solo + Bass clef notation transcript
+    w.state(tester).model.setSoloInstrument('violin');
+    w.state(tester).model.setNotationInstrument('bass');
+    await w.state(tester).model.practice!.seek(2.4);
+    await tester.pumpAndSettle();
+    await saveShot(tester, 'dark-11b-violin-bass-notation');
+
+    w.state(tester).model.setSoloInstrument('all');
+    w.state(tester).model.setNotationInstrument(null);
     w.state(tester).model.setTimelineSplit(true);
     await tester.pumpAndSettle();
     await saveShot(tester, 'dark-12-band-split');

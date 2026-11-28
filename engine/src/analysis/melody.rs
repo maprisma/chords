@@ -22,7 +22,7 @@
 
 use super::spectrum::{Peak, estimate_tuning, pick_peaks, stft_for_each};
 use crate::protocol::{EResult, ErrorCode, err};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const N: usize = 2048;
@@ -82,6 +82,21 @@ const SOLO_MIN_MIDI: i32 = 52;
 const SOLO_KEY_SHARE: f64 = 0.8;
 const SOLO_MAX_SCATTER: f32 = 12.0;
 
+/// Detected lead/solo instrument class (pure acoustic timbre classification).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum SoloInstrument {
+    Guitar,
+    Guitar1,
+    Guitar2,
+    Violin,
+    Saxophone,
+    Trumpet,
+    Flute,
+    Keys,
+    Lead,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Note {
     pub start: f64,
@@ -90,6 +105,8 @@ pub struct Note {
     pub cents: f64,
     pub velocity: f64,
     pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<SoloInstrument>,
     /// Part of a phrase labelled speech (not sent; sections show it).
     #[serde(skip)]
     pub speech: bool,
@@ -134,12 +151,16 @@ pub struct Section {
     pub start: f64,
     pub end: f64,
     pub kind: &'static str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<SoloInstrument>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
     pub notes: Vec<Note>,
     pub sections: Vec<Section>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instruments: Vec<SoloInstrument>,
 }
 
 fn r3(x: f64) -> f64 {
@@ -288,8 +309,15 @@ pub struct Transcription {
 impl Transcription {
     pub fn with_sections(self, beats: &[f64], key: Option<ScaleKey>) -> Melody {
         let key = key.or_else(|| key_from_notes(&self.notes));
-        let sections = sections(&self.notes, &self.speech, beats, self.duration, key);
-        Melody { notes: self.notes, sections }
+        let mut sections = sections(&self.notes, &self.speech, beats, self.duration, key);
+        // Assign dominant instrument to each solo section and summarize present instruments.
+        for s in &mut sections {
+            if s.kind == "solo" {
+                s.instrument = dominant_instrument(&self.notes, s.start, s.end);
+            }
+        }
+        let instruments = present_instruments(&self.notes);
+        Melody { notes: self.notes, sections, instruments }
     }
 }
 
@@ -483,6 +511,7 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
     struct Cand {
         note: Note,
         feat: NoteFeat,
+        timbre: NoteTimbre,
         a: usize,
         b: usize,
     }
@@ -528,6 +557,33 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
             continue;
         }
         let vel = (rw.a..rw.b).map(|t| frames[t].loud).fold(0.0f32, f32::max) / loud_ref;
+        let swell = {
+            let len = rw.b - rw.a;
+            let pk = (rw.a..rw.b)
+                .max_by(|x, y| psal[*x].partial_cmp(&psal[*y]).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(rw.a);
+            (pk - rw.a) as f32 > 0.3 * len as f32 && psal[rw.a] < 0.5 * psal[pk]
+        };
+        let bent = {
+            let q = &pitch[rw.a..rw.b];
+            let range = phi - plo;
+            let ramp = (q[q.len() - 1] - q[0]).abs() >= 0.6 * range;
+            range >= 0.3 && ramp
+        };
+        let grid = note_grid(&pitch[rw.a..rw.b]);
+        let timbre = extract_timbre(
+            rw.a,
+            rw.b,
+            med,
+            tuning,
+            rw.attacked,
+            swell,
+            bent,
+            grid,
+            &pitch,
+            &psal,
+            &all_peaks,
+        );
         cands.push(Cand {
             feat: NoteFeat {
                 cents: (med - midi) * 100.0,
@@ -538,17 +594,10 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
                 midi: med,
                 drift: note_drift(&pitch[rw.a..rw.b]),
                 slope: note_slope(&pitch[rw.a..rw.b]),
-                grid: note_grid(&pitch[rw.a..rw.b]),
-                swell: {
-                    // Starts quiet and peaks later (a held note with a plain
-                    // attack starts near its peak).
-                    let len = rw.b - rw.a;
-                    let pk = (rw.a..rw.b)
-                        .max_by(|x, y| psal[*x].partial_cmp(&psal[*y]).unwrap_or(std::cmp::Ordering::Equal))
-                        .unwrap_or(rw.a);
-                    (pk - rw.a) as f32 > 0.3 * len as f32 && psal[rw.a] < 0.5 * psal[pk]
-                },
+                grid,
+                swell,
             },
+            timbre,
             a: rw.a,
             b: rw.b,
             note: Note {
@@ -558,18 +607,10 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
                 cents: ((med - midi) * 100.0).round() as f64,
                 velocity: r3(vel.clamp(0.0, 1.0) as f64),
                 confidence: r3(conf as f64),
+                instrument: None,
                 speech: false,
                 base: pitch[rw.a].round() as i32,
-                bent: {
-                    // The pitch ramps inside the note (bend, scoop, glide):
-                    // it moves ≥ 0.3 semitone and ends far from where it
-                    // started (≥ 60 % of its range). A vibrato oscillates
-                    // around its centre and counts as held.
-                    let q = &pitch[rw.a..rw.b];
-                    let range = phi - plo;
-                    let ramp = (q[q.len() - 1] - q[0]).abs() >= 0.6 * range;
-                    range >= 0.3 && ramp
-                },
+                bent,
             },
         });
     }
@@ -598,36 +639,44 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
     // removes notes; a solo needs positive proof of music (see sections).
     let ctx: Vec<bool> = phrases.iter().map(|p| p.speech).collect();
     let mut notes: Vec<Note> = Vec::new();
+    let mut timbres: Vec<NoteTimbre> = Vec::new();
     let mut speech: Vec<(f64, f64)> = Vec::new();
     for (p, is_talk) in phrases.iter().zip(ctx) {
         if is_talk {
             // Speech only labels: its notes stay (a false label must never
             // remove music), just marked.
             speech.push((p.start, p.end));
-            notes.extend(cands[p.a..p.b].iter().map(|c| Note { speech: true, ..c.note.clone() }));
+            for c in &cands[p.a..p.b] {
+                notes.push(Note { speech: true, ..c.note.clone() });
+                timbres.push(c.timbre);
+            }
             continue;
         }
         // Octave drops (after the speech test, which needs the real
         // register): a note whose frames mostly show the octave above as
         // the stronger peak is moved up.
-        let ph: Vec<Note> = cands[p.a..p.b]
-            .iter()
-            .map(|c| {
-                let mut n = c.note.clone();
-                let up = (c.a..c.b).filter(|&t| upper_octave_frame(pitch[t], &all_peaks[t], tuning)).count();
-                // Only notes long enough to outlast a bright attack (where
-                // the 2nd partial may briefly lead); short ones are left to
-                // the neighbour rule.
-                if c.b - c.a >= frames_for(150) && up as f32 >= 0.6 * (c.b - c.a) as f32 && n.midi + 12 <= MIDI_HI as i32 {
-                    n.midi += 12;
-                    n.base += 12;
-                }
-                n
-            })
-            .collect();
-        notes.extend(ph);
+        for c in &cands[p.a..p.b] {
+            let mut n = c.note.clone();
+            let mut tb = c.timbre;
+            let up = (c.a..c.b).filter(|&t| upper_octave_frame(pitch[t], &all_peaks[t], tuning)).count();
+            // Only notes long enough to outlast a bright attack (where
+            // the 2nd partial may briefly lead); short ones are left to
+            // the neighbour rule.
+            if c.b - c.a >= frames_for(150) && up as f32 >= 0.6 * (c.b - c.a) as f32 && n.midi + 12 <= MIDI_HI as i32 {
+                n.midi += 12;
+                n.base += 12;
+                tb.midi += 12.0;
+            }
+            notes.push(n);
+            timbres.push(tb);
+        }
     }
     octave_continuity(&mut notes);
+    // Keep timbre pitch aligned after octave_continuity.
+    for (n, tb) in notes.iter().zip(timbres.iter_mut()) {
+        tb.midi = n.midi as f32;
+    }
+    classify_solo_instruments(&mut notes, &timbres);
 
     Ok(Transcription { notes, speech, duration })
 }
@@ -928,13 +977,13 @@ fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64,
             continue;
         }
         if s > t {
-            out.push(Section { start: r3(t), end: r3(s), kind: "rhythm" });
+            out.push(Section { start: r3(t), end: r3(s), kind: "rhythm", instrument: None });
         }
-        out.push(Section { start: r3(s), end: r3(e), kind: k });
+        out.push(Section { start: r3(s), end: r3(e), kind: k, instrument: None });
         t = e;
     }
     if duration > t + 0.05 || out.is_empty() {
-        out.push(Section { start: r3(t), end: r3(duration.max(t)), kind: "rhythm" });
+        out.push(Section { start: r3(t), end: r3(duration.max(t)), kind: "rhythm", instrument: None });
     } else if let Some(last) = out.last_mut() {
         last.end = r3(duration);
     }
@@ -947,6 +996,732 @@ fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64,
         }
     }
     merged
+}
+
+/// Per-note acoustic timbre features extracted from the already-computed STFT peaks and f0 track
+/// (zero extra FFTs).
+#[derive(Clone, Copy, Debug)]
+struct NoteTimbre {
+    midi: f32,
+    dur_s: f32,
+    weight: f32,
+    attack_ms: f32,
+    sustain_db_s: f32,
+    tilt_drop_db: f32,
+    upper_ratio: f32,
+    h1_share: f32,
+    h2_h3_share: f32,
+    vib_score: f32,
+    grid: f32,
+    attacked: bool,
+    swell: bool,
+    bent: bool,
+}
+
+/// Harmonic offsets in semitones for partials 1..=6.
+const HARM_ST: [f32; 6] = [0.0, 12.0, 19.02, 24.0, 27.86, 31.02];
+
+/// Returns `(upper_ratio, h1_share, h2_h3_share)` from partials 1..=6.
+fn harmonic_profile(peaks: &[Peak], midi: f32, tuning: f32) -> (f32, f32, f32) {
+    let mut h = [0.0f32; 6];
+    for (k, &st) in HARM_ST.iter().enumerate() {
+        h[k] = peak_amp(peaks, midi + st, tuning);
+    }
+    let low = h[0] + h[1];
+    let hi = h[2] + h[3] + h[4] + h[5];
+    let total = (low + hi).max(1e-6);
+    let upper = (hi / low.max(1e-6)).min(8.0);
+    let h1_share = h[0] / total;
+    let h2_h3_share = (h[1] + h[2]) / total;
+    (upper, h1_share, h2_h3_share)
+}
+
+/// Normalized autocorrelation peak in 4.5–8.3 Hz (lags 6..=11 at 50 fps) scaled by RMS depth.
+fn vibrato_score(p: &[f32]) -> f32 {
+    if p.len() < 12 {
+        return 0.0;
+    }
+    // Linear detrend so pitch glides/bends don't look like vibrato.
+    let n = p.len() as f32;
+    let mx = (n - 1.0) * 0.5;
+    let my: f32 = p.iter().sum::<f32>() / n;
+    let mut num = 0.0f32;
+    let mut den = 0.0f32;
+    for (i, &v) in p.iter().enumerate() {
+        let dx = i as f32 - mx;
+        num += dx * (v - my);
+        den += dx * dx;
+    }
+    let slope = if den > 1e-6 { num / den } else { 0.0 };
+    let res: Vec<f32> = p
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v - (my + slope * (i as f32 - mx))) * 100.0) // cents
+        .collect();
+    let energy: f32 = res.iter().map(|v| v * v).sum();
+    let rms = (energy / n).sqrt();
+    if rms < 10.0 || rms > 85.0 {
+        return 0.0;
+    }
+    let mut best_ac = 0.0f32;
+    for lag in 6..=11 {
+        if lag + 2 >= res.len() {
+            break;
+        }
+        let mut dot = 0.0f32;
+        let mut e1 = 0.0f32;
+        let mut e2 = 0.0f32;
+        for i in 0..(res.len() - lag) {
+            dot += res[i] * res[i + lag];
+            e1 += res[i] * res[i];
+            e2 += res[i + lag] * res[i + lag];
+        }
+        let denom = (e1 * e2).sqrt();
+        if denom > 1e-6 {
+            best_ac = best_ac.max(dot / denom);
+        }
+    }
+    let depth_factor = ((rms - 8.0) / 22.0).clamp(0.0, 1.0);
+    (best_ac.max(0.0) * depth_factor).clamp(0.0, 1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_timbre(
+    a: usize,
+    b: usize,
+    midi: f32,
+    tuning: f32,
+    attacked: bool,
+    swell: bool,
+    bent: bool,
+    grid: f32,
+    pitch: &[f32],
+    psal: &[f32],
+    all_peaks: &[Vec<Peak>],
+) -> NoteTimbre {
+    let len = (b - a).max(1);
+    let frame_ms = (HOP as f32 / 22050.0) * 1000.0;
+    let dur_s = len as f32 * frame_ms / 1000.0;
+    let mut pk_idx = a;
+    let mut pk_val = 0.0f32;
+    let mut sum_psal = 0.0f32;
+    for t in a..b {
+        sum_psal += psal[t];
+        if psal[t] > pk_val {
+            pk_val = psal[t];
+            pk_idx = t;
+        }
+    }
+    let mean_psal = sum_psal / len as f32;
+    // Attack time: first frame reaching 85% of peak salience.
+    let thr = pk_val * 0.85;
+    let rise_idx = (a..b).find(|&t| psal[t] >= thr).unwrap_or(pk_idx);
+    let attack_ms = (rise_idx - a) as f32 * frame_ms;
+
+    // Sustain slope (dB/s) from peak to min(b-1, pk + 400ms).
+    let tail_end = (pk_idx + frames_for(400)).min(b - 1);
+    let sustain_db_s = if tail_end > pk_idx {
+        let dt = (tail_end - pk_idx) as f32 * frame_ms / 1000.0;
+        let p0 = psal[pk_idx].max(1e-6);
+        let p1 = psal[tail_end].max(1e-6);
+        20.0 * (p1 / p0).log10() / dt.max(0.02)
+    } else {
+        0.0
+    };
+
+    // Upper-harmonic ratio & partial profile at head vs tail (plucked guitar decays upper partials;
+    // bowed violin stays bright; trumpet flares brighter; sax is warm h2+h3 reed; flute is pure h1).
+    let mut sum_u = 0.0f32;
+    let mut sum_h1 = 0.0f32;
+    let mut sum_h23 = 0.0f32;
+    let mut head_u = 0.0f32;
+    let mut head_n = 0usize;
+    let mut tail_u = 0.0f32;
+    let mut tail_n = 0usize;
+    let head_cut = a + (len / 3).max(1);
+    let tail_cut = a + ((len * 2) / 3).min(len - 1);
+    for t in a..b {
+        let (u, h1, h23) = harmonic_profile(&all_peaks[t], midi, tuning);
+        sum_u += u;
+        sum_h1 += h1;
+        sum_h23 += h23;
+        if t < head_cut {
+            head_u += u;
+            head_n += 1;
+        }
+        if t >= tail_cut {
+            tail_u += u;
+            tail_n += 1;
+        }
+    }
+    let upper_ratio = sum_u / len as f32;
+    let h1_share = sum_h1 / len as f32;
+    let h2_h3_share = sum_h23 / len as f32;
+    let h_avg = (head_u / head_n.max(1) as f32).max(0.02);
+    let t_avg = (tail_u / tail_n.max(1) as f32).max(0.02);
+    let tilt_drop_db = 20.0 * (h_avg / t_avg).log10();
+
+    let vib_score = if !bent && len >= 12 { vibrato_score(&pitch[a..b]) } else { 0.0 };
+
+    NoteTimbre {
+        midi,
+        dur_s,
+        weight: mean_psal.max(0.05) * dur_s.sqrt().max(0.25),
+        attack_ms,
+        sustain_db_s,
+        tilt_drop_db,
+        upper_ratio,
+        h1_share,
+        h2_h3_share,
+        vib_score,
+        grid,
+        attacked,
+        swell,
+        bent,
+    }
+}
+
+/// Number of acoustic solo instrument classes in phrase Viterbi:
+/// 0 = Guitar, 1 = Violin, 2 = Saxophone, 3 = Trumpet, 4 = Flute, 5 = Keys.
+const N_INST: usize = 6;
+
+/// Per-note log-likelihood scores `[guitar, violin, saxophone, trumpet, flute, keys]`.
+fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
+    let mut g = 0.30f32; // mild guitar prior in a guitar-focused app
+    let mut v = 0.0f32;
+    let mut sax = -0.55f32;
+    let mut trp = -0.65f32;
+    let mut flt = -0.65f32;
+    let mut k = -0.45f32;
+
+    // 1. Physical pitch ranges (hard vetoes + register likelihoods).
+    if tb.midi < 55.0 {
+        v -= 18.0;
+        g += 2.2;
+    } else {
+        if tb.midi >= 70.0 {
+            v += 0.65;
+        }
+        if tb.midi >= 74.0 {
+            v += 1.25;
+            g -= 0.35;
+        }
+        if tb.midi >= 78.0 {
+            v += 1.9;
+            g -= 0.8;
+        }
+        if tb.midi >= 82.0 {
+            v += 2.6;
+            g -= 1.6;
+        }
+        if tb.midi < 62.0 {
+            v -= 1.3;
+            g += 0.7;
+        }
+    }
+    if tb.midi > 86.0 {
+        g -= 3.0;
+    }
+
+    // Saxophone range (bari/tenor/alto C3..G5 = MIDI 46..79).
+    if tb.midi < 44.0 || tb.midi > 82.0 {
+        sax -= 18.0;
+    } else if (50.0..=72.0).contains(&tb.midi) {
+        sax += 0.55;
+    } else if tb.midi >= 76.0 {
+        sax -= 1.2;
+    }
+
+    // Trumpet range (E3..C6 = MIDI 52..86).
+    if tb.midi < 51.0 || tb.midi > 88.0 {
+        trp -= 18.0;
+    } else if (58.0..=81.0).contains(&tb.midi) {
+        trp += 0.50;
+    }
+
+    // Flute range (C4..C7 = MIDI 60..96).
+    if tb.midi < 59.0 {
+        flt -= 18.0;
+    } else if tb.midi >= 64.0 {
+        flt += 0.55;
+    }
+
+    // 2. Attack envelope: bowed/blown vs plucked/struck.
+    if tb.swell || tb.attack_ms >= 55.0 {
+        v += 1.5;
+        sax += 0.9;
+        flt += 1.0;
+        g -= 0.5;
+        k -= 1.0;
+    } else if tb.dur_s >= 0.14 && tb.attack_ms <= 22.0 && tb.attacked && tb.sustain_db_s <= -4.5 {
+        g += 0.9;
+        k += 0.4;
+        v -= 0.6;
+        sax -= 0.8;
+        trp -= 0.7;
+        flt -= 0.9;
+    } else if tb.attack_ms >= 22.0 && tb.attack_ms <= 55.0 && tb.sustain_db_s >= -3.8 {
+        sax += 0.5;
+        trp += 0.6;
+        flt += 0.4;
+    }
+
+    // 3. Sustain & harmonic profile (most informative on held notes >= 160 ms).
+    if tb.dur_s >= 0.16 {
+        if tb.sustain_db_s >= -3.5 {
+            v += 1.1;
+            sax += 1.0;
+            trp += 1.0;
+            flt += 1.0;
+        } else if tb.sustain_db_s <= -8.5 {
+            g += 1.0;
+            v -= 0.9;
+            sax -= 1.4;
+            trp -= 1.4;
+            flt -= 1.4;
+        }
+        if tb.tilt_drop_db <= 2.2 && tb.upper_ratio >= 0.25 {
+            v += 1.1;
+        } else if tb.tilt_drop_db >= 5.5 {
+            g += 1.0;
+            v -= 0.9;
+            sax -= 1.1;
+            trp -= 1.4;
+            k += 0.3;
+        }
+
+        // Flute: dominant fundamental (pure airy tone, minimal upper harmonics).
+        if tb.h1_share >= 0.62 && tb.upper_ratio <= 0.20 && tb.sustain_db_s >= -4.0 {
+            flt += 2.6;
+            v -= 0.6;
+            trp -= 1.8;
+            sax -= 1.2;
+        } else if tb.upper_ratio >= 0.45 {
+            flt -= 1.8;
+        }
+
+        // Trumpet: intense upper harmonics + brass flare (upper partials hold or rise).
+        if tb.upper_ratio >= 0.72 && tb.h1_share <= 0.36 && tb.tilt_drop_db <= 0.6 && tb.sustain_db_s >= -3.8 {
+            trp += 2.4;
+            if tb.tilt_drop_db <= -0.8 {
+                trp += 1.0;
+            }
+            sax -= 0.7;
+            flt -= 1.2;
+        } else if tb.upper_ratio < 0.35 {
+            trp -= 1.4;
+        }
+
+        // Saxophone: warm conical reed (strong h2+h3, moderate upper ratio, non-decaying sustain).
+        if tb.h2_h3_share >= 0.44
+            && tb.upper_ratio >= 0.22
+            && tb.upper_ratio <= 0.72
+            && tb.h1_share >= 0.20
+            && tb.h1_share <= 0.56
+            && tb.tilt_drop_db <= 2.5
+            && tb.sustain_db_s >= -3.8
+        {
+            sax += 2.1;
+            if tb.midi < 72.0 {
+                sax += 0.6; // warm sax register vs higher violin
+            }
+        }
+    }
+
+    // 4. Vibrato vs bend vs fixed-pitch grid.
+    if tb.vib_score >= 0.30 {
+        v += 1.7;
+        sax += 0.9;
+        flt += 0.5;
+        k -= 1.5;
+    }
+    if tb.bent {
+        g += 1.2;
+        sax += 0.3;
+        k -= 2.0;
+        if tb.midi < 76.0 {
+            v -= 0.8;
+        }
+    } else if tb.dur_s >= 0.18 && tb.grid >= 0.92 && tb.vib_score < 0.10 && tb.attack_ms <= 24.0 {
+        k += 1.3;
+    } else {
+        k -= 0.4;
+    }
+
+    [g, v, sax, trp, flt, k]
+}
+
+/// Three-level phrase-smoothed solo instrument classification with conservative song-level gates
+/// so pure solo-guitar tracks stay 100% Guitar while multi-instrument recordings (violin, saxophone,
+/// trumpet, flute, keys, or two contrasting guitars) cleanly separate per instrument.
+fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
+    let music_idx: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| !n.speech).map(|(i, _)| i).collect();
+    if music_idx.is_empty() {
+        return;
+    }
+    // 1. Group non-speech notes into phrases (gap < 0.45 s).
+    let mut phrases: Vec<Vec<usize>> = Vec::new();
+    let mut cur = vec![music_idx[0]];
+    for &idx in &music_idx[1..] {
+        let prev = *cur.last().unwrap();
+        if notes[idx].start - notes[prev].end < 0.45 {
+            cur.push(idx);
+        } else {
+            phrases.push(cur);
+            cur = vec![idx];
+        }
+    }
+    phrases.push(cur);
+
+    // Sum weighted per-note LLR scores per phrase.
+    let mut ph_scores: Vec<[f32; N_INST]> = Vec::with_capacity(phrases.len());
+    for ph in &phrases {
+        let mut s = [0.0f32; N_INST];
+        for &idx in ph {
+            let ns = note_instrument_scores(&timbres[idx]);
+            let w = timbres[idx].weight;
+            for c in 0..N_INST {
+                s[c] += ns[c] * w;
+            }
+        }
+        ph_scores.push(s);
+    }
+
+    // 2. Phrase-level Viterbi with switch penalty so solos don't flicker on fast articulation.
+    const SWITCH_COST: f32 = 4.5;
+    let m = phrases.len();
+    let mut dp = vec![[f32::NEG_INFINITY; N_INST]; m];
+    let mut back = vec![[0usize; N_INST]; m];
+    dp[0] = ph_scores[0];
+    for i in 1..m {
+        for c in 0..N_INST {
+            for p in 0..N_INST {
+                let pen = if p == c { 0.0 } else { SWITCH_COST };
+                let cand = dp[i - 1][p] + ph_scores[i][c] - pen;
+                if cand > dp[i][c] {
+                    dp[i][c] = cand;
+                    back[i][c] = p;
+                }
+            }
+        }
+    }
+    let mut best = 0usize;
+    for c in 1..N_INST {
+        if dp[m - 1][c] > dp[m - 1][best] {
+            best = c;
+        }
+    }
+    let mut states = vec![0usize; m];
+    states[m - 1] = best;
+    for i in (1..m).rev() {
+        states[i - 1] = back[i][states[i]];
+    }
+
+    // 3. Song-level gates to eliminate false detections on solo-guitar tracks.
+    let mut n_cnt = [0usize; N_INST];
+    let mut dur_sum = [0.0f32; N_INST];
+    let mut held_cnt = [0usize; N_INST];
+    let mut sig_cnt = [0usize; N_INST];
+    let mut violin_high = 0usize;
+
+    for (ph, &st) in phrases.iter().zip(&states) {
+        for &idx in ph {
+            let tb = &timbres[idx];
+            n_cnt[st] += 1;
+            dur_sum[st] += tb.dur_s;
+            if st == 1 && tb.midi >= 75.0 {
+                violin_high += 1;
+            }
+            if tb.dur_s >= 0.18 {
+                held_cnt[st] += 1;
+                let matches = match st {
+                    1 => tb.swell || tb.vib_score >= 0.28 || (tb.sustain_db_s >= -3.5 && tb.tilt_drop_db <= 2.5),
+                    2 => tb.sustain_db_s >= -3.8 && tb.h2_h3_share >= 0.42 && tb.upper_ratio >= 0.20 && tb.upper_ratio <= 0.75 && tb.tilt_drop_db <= 2.5,
+                    3 => tb.sustain_db_s >= -3.8 && tb.upper_ratio >= 0.68 && tb.tilt_drop_db <= 0.8 && tb.h1_share <= 0.38,
+                    4 => tb.sustain_db_s >= -4.0 && tb.h1_share >= 0.60 && tb.upper_ratio <= 0.22,
+                    5 => tb.grid >= 0.90 && !tb.bent && tb.vib_score < 0.12,
+                    _ => true,
+                };
+                if matches {
+                    sig_cnt[st] += 1;
+                }
+            }
+        }
+    }
+
+    let allow_violin = n_cnt[1] >= 18
+        && dur_sum[1] >= 3.5
+        && ((violin_high * 100 >= n_cnt[1] * 12) || (held_cnt[1] >= 6 && sig_cnt[1] * 100 >= held_cnt[1] * 25));
+    let allow_sax = n_cnt[2] >= 18 && dur_sum[2] >= 3.5 && held_cnt[2] >= 8 && sig_cnt[2] * 100 >= held_cnt[2] * 55;
+    let allow_trumpet = n_cnt[3] >= 18 && dur_sum[3] >= 3.5 && held_cnt[3] >= 8 && sig_cnt[3] * 100 >= held_cnt[3] * 55;
+    let allow_flute = n_cnt[4] >= 18 && dur_sum[4] >= 3.5 && held_cnt[4] >= 8 && sig_cnt[4] * 100 >= held_cnt[4] * 65;
+    let allow_keys = n_cnt[5] >= 18 && dur_sum[5] >= 3.5 && held_cnt[5] >= 8 && sig_cnt[5] * 100 >= held_cnt[5] * 80;
+
+    let mut phrase_inst = Vec::with_capacity(phrases.len());
+    for (ph, &st) in phrases.iter().zip(&states) {
+        let inst = match st {
+            1 if allow_violin => SoloInstrument::Violin,
+            2 if allow_sax => SoloInstrument::Saxophone,
+            3 if allow_trumpet => SoloInstrument::Trumpet,
+            4 if allow_flute => SoloInstrument::Flute,
+            5 if allow_keys => SoloInstrument::Keys,
+            _ => SoloInstrument::Guitar,
+        };
+        phrase_inst.push(inst);
+        for &idx in ph {
+            // Respect hard lower pitch bounds even inside a smoothed phrase.
+            let final_inst = match inst {
+                SoloInstrument::Violin if notes[idx].midi < 55 => SoloInstrument::Guitar,
+                SoloInstrument::Trumpet if notes[idx].midi < 51 => SoloInstrument::Guitar,
+                SoloInstrument::Flute if notes[idx].midi < 59 => SoloInstrument::Guitar,
+                SoloInstrument::Saxophone if notes[idx].midi < 44 => SoloInstrument::Guitar,
+                _ => inst,
+            };
+            notes[idx].instrument = Some(final_inst);
+        }
+    }
+
+    // 4. Multi-guitar split (Guitar 1 vs Guitar 2) when two genuinely contrasting guitar timbres
+    // coexist (e.g. warm acoustic rhythm/solo vs bright electric lead guitar).
+    split_multiple_guitars(notes, timbres, &phrases, &phrase_inst);
+}
+
+/// Splits Guitar phrases into `Guitar1` and `Guitar2` only when two cleanly separated guitar
+/// timbre clusters exist (strict separation & size gates prevent splitting a single guitarist).
+fn split_multiple_guitars(
+    notes: &mut [Note],
+    timbres: &[NoteTimbre],
+    phrases: &[Vec<usize>],
+    phrase_inst: &[SoloInstrument],
+) {
+    struct GPhrase {
+        pi: usize,
+        count: usize,
+        dur: f32,
+        upper: f32,
+        sustain: f32,
+        feat: [f32; 3],
+    }
+
+    let mut gph: Vec<GPhrase> = Vec::new();
+    let mut total_notes = 0usize;
+    for (pi, (ph, &inst)) in phrases.iter().zip(phrase_inst).enumerate() {
+        if inst != SoloInstrument::Guitar || ph.len() < 3 {
+            continue;
+        }
+        let mut wsum = 0.0f32;
+        let mut su = 0.0f32;
+        let mut sm = 0.0f32;
+        let mut ss = 0.0f32;
+        let mut dur = 0.0f32;
+        for &idx in ph {
+            let tb = &timbres[idx];
+            let w = tb.dur_s.max(0.05);
+            wsum += w;
+            dur += tb.dur_s;
+            su += tb.upper_ratio.min(3.0) * w;
+            sm += tb.midi * w;
+            ss += tb.sustain_db_s.clamp(-18.0, 2.0) * w;
+        }
+        if wsum <= 0.0 {
+            continue;
+        }
+        let upper = su / wsum;
+        let midi = sm / wsum;
+        let sustain = ss / wsum;
+        total_notes += ph.len();
+        gph.push(GPhrase {
+            pi,
+            count: ph.len(),
+            dur,
+            upper,
+            sustain,
+            feat: [upper / 0.25, midi / 12.0, sustain / 5.0],
+        });
+    }
+    if gph.len() < 4 || total_notes < 40 {
+        return;
+    }
+
+    // Seed 2-means at the lowest and highest composite (brightness + register) phrases.
+    let score = |p: &GPhrase| p.feat[0] + 0.7 * p.feat[1] + 0.4 * p.feat[2];
+    let mut lo_i = 0usize;
+    let mut hi_i = 0usize;
+    for (i, p) in gph.iter().enumerate() {
+        if score(p) < score(&gph[lo_i]) {
+            lo_i = i;
+        }
+        if score(p) > score(&gph[hi_i]) {
+            hi_i = i;
+        }
+    }
+    if lo_i == hi_i {
+        return;
+    }
+
+    let dist2 = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+    let mut c0 = gph[lo_i].feat;
+    let mut c1 = gph[hi_i].feat;
+    let mut assign = vec![0usize; gph.len()];
+
+    for _ in 0..10 {
+        let mut changed = false;
+        for (i, p) in gph.iter().enumerate() {
+            let cl = if dist2(p.feat, c1) < dist2(p.feat, c0) { 1 } else { 0 };
+            if assign[i] != cl {
+                assign[i] = cl;
+                changed = true;
+            }
+        }
+        let mut s = [[0.0f32; 3]; 2];
+        let mut w = [0.0f32; 2];
+        for (i, p) in gph.iter().enumerate() {
+            let cl = assign[i];
+            let pw = p.dur.max(0.1);
+            w[cl] += pw;
+            for d in 0..3 {
+                s[cl][d] += p.feat[d] * pw;
+            }
+        }
+        if w[0] <= 0.0 || w[1] <= 0.0 {
+            return;
+        }
+        for d in 0..3 {
+            c0[d] = s[0][d] / w[0];
+            c1[d] = s[1][d] / w[1];
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut cnt = [0usize; 2];
+    let mut ph_cnt = [0usize; 2];
+    let mut dur_c = [0.0f32; 2];
+    let mut upper_c = [0.0f32; 2];
+    let mut sustain_c = [0.0f32; 2];
+    let mut intra = 0.0f32;
+    let mut total_w = 0.0f32;
+    for (i, p) in gph.iter().enumerate() {
+        let cl = assign[i];
+        cnt[cl] += p.count;
+        ph_cnt[cl] += 1;
+        dur_c[cl] += p.dur;
+        upper_c[cl] += p.upper * p.dur;
+        sustain_c[cl] += p.sustain * p.dur;
+        let cen = if cl == 0 { c0 } else { c1 };
+        intra += dist2(p.feat, cen).sqrt() * p.dur;
+        total_w += p.dur;
+    }
+
+    // Strict bimodal separation gate so a single guitarist playing across neck/dynamics never splits.
+    if cnt[0] < 20 || cnt[1] < 20 || dur_c[0] < 4.0 || dur_c[1] < 4.0 || ph_cnt[0] < 2 || ph_cnt[1] < 2 {
+        return;
+    }
+    let mean_u0 = upper_c[0] / dur_c[0];
+    let mean_u1 = upper_c[1] / dur_c[1];
+    let mean_s0 = sustain_c[0] / dur_c[0];
+    let mean_s1 = sustain_c[1] / dur_c[1];
+    let timbre_gap = (mean_u1 - mean_u0).abs() >= 0.30 || (mean_s1 - mean_s0).abs() >= 5.5;
+    let inter = dist2(c0, c1).sqrt();
+    let mean_intra = intra / total_w.max(1e-6);
+    if !timbre_gap || inter < 2.4 || mean_intra > inter * 0.42 {
+        return;
+    }
+
+    // Assign Guitar1 to the cluster with more notes (or cluster 0 on tie).
+    let g1_cluster = if cnt[1] > cnt[0] { 1 } else { 0 };
+    for (i, p) in gph.iter().enumerate() {
+        let tag = if assign[i] == g1_cluster { SoloInstrument::Guitar1 } else { SoloInstrument::Guitar2 };
+        for &idx in &phrases[p.pi] {
+            if notes[idx].instrument == Some(SoloInstrument::Guitar) {
+                notes[idx].instrument = Some(tag);
+            }
+        }
+    }
+    // Fold any short (<3 note) leftover Guitar phrases into the nearest of Guitar1 / Guitar2.
+    for (ph, &inst) in phrases.iter().zip(phrase_inst) {
+        if inst != SoloInstrument::Guitar || ph.len() >= 3 {
+            continue;
+        }
+        let mut su = 0.0f32;
+        let mut sm = 0.0f32;
+        let mut ss = 0.0f32;
+        for &idx in ph {
+            su += timbres[idx].upper_ratio.min(3.0);
+            sm += timbres[idx].midi;
+            ss += timbres[idx].sustain_db_s.clamp(-18.0, 2.0);
+        }
+        let n = ph.len() as f32;
+        let f = [(su / n) / 0.25, (sm / n) / 12.0, (ss / n) / 5.0];
+        let cl = if dist2(f, c1) < dist2(f, c0) { 1 } else { 0 };
+        let tag = if cl == g1_cluster { SoloInstrument::Guitar1 } else { SoloInstrument::Guitar2 };
+        for &idx in ph {
+            if notes[idx].instrument == Some(SoloInstrument::Guitar) {
+                notes[idx].instrument = Some(tag);
+            }
+        }
+    }
+}
+
+const ALL_SOLO_INSTRUMENTS: [SoloInstrument; 9] = [
+    SoloInstrument::Guitar,
+    SoloInstrument::Guitar1,
+    SoloInstrument::Guitar2,
+    SoloInstrument::Violin,
+    SoloInstrument::Saxophone,
+    SoloInstrument::Trumpet,
+    SoloInstrument::Flute,
+    SoloInstrument::Keys,
+    SoloInstrument::Lead,
+];
+
+fn dominant_instrument(notes: &[Note], start: f64, end: f64) -> Option<SoloInstrument> {
+    let mut totals: [(SoloInstrument, f64); 9] = ALL_SOLO_INSTRUMENTS.map(|i| (i, 0.0));
+    for n in notes {
+        if n.speech || n.start < start || n.start >= end {
+            continue;
+        }
+        if let Some(inst) = n.instrument {
+            let dur = (n.end - n.start).max(0.05);
+            for slot in &mut totals {
+                if slot.0 == inst {
+                    slot.1 += dur;
+                }
+            }
+        }
+    }
+    totals
+        .into_iter()
+        .filter(|(_, d)| *d > 0.0)
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(inst, _)| inst)
+}
+
+fn present_instruments(notes: &[Note]) -> Vec<SoloInstrument> {
+    let mut counts: [(SoloInstrument, usize); 9] = ALL_SOLO_INSTRUMENTS.map(|i| (i, 0));
+    for n in notes {
+        if n.speech {
+            continue;
+        }
+        if let Some(inst) = n.instrument {
+            for slot in &mut counts {
+                if slot.0 == inst {
+                    slot.1 += 1;
+                }
+            }
+        }
+    }
+    let mut out: Vec<(SoloInstrument, usize)> = counts.into_iter().filter(|(_, c)| *c > 0).collect();
+    // Sort by note count descending, keeping Guitar / Guitar1 first on ties.
+    let rank = |i: SoloInstrument| match i {
+        SoloInstrument::Guitar => 0,
+        SoloInstrument::Guitar1 => 1,
+        SoloInstrument::Guitar2 => 2,
+        _ => 3,
+    };
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| rank(a.0).cmp(&rank(b.0))));
+    out.into_iter().map(|(i, _)| i).collect()
 }
 
 #[cfg(test)]
@@ -1213,7 +1988,7 @@ mod tests {
     }
 
     fn note(start: f64, end: f64) -> Note {
-        Note { start, end, midi: 64, cents: 0.0, velocity: 0.5, confidence: 0.8, speech: false, bent: false, base: 64 }
+        Note { start, end, midi: 64, cents: 0.0, velocity: 0.5, confidence: 0.8, instrument: None, speech: false, bent: false, base: 64 }
     }
 
     fn inside(n: &Note, s: &Section) -> bool {
@@ -1484,5 +2259,87 @@ mod tests {
         let mut r: Vec<Note> = [64, 67, 57, 71, 74].iter().enumerate().map(|(i, m)| Note { midi: *m, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.15) }).collect();
         octave_continuity(&mut r);
         assert_eq!(r[2].midi, 69);
+    }
+
+    #[test]
+    fn solo_instruments_classify_timbres_and_dual_guitars() {
+        let mk_tb = |midi: f32, dur: f32, atk: f32, sus: f32, tilt: f32, upper: f32, h1: f32, h23: f32, vib: f32, swell: bool| NoteTimbre {
+            midi,
+            dur_s: dur,
+            weight: dur.sqrt(),
+            attack_ms: atk,
+            sustain_db_s: sus,
+            tilt_drop_db: tilt,
+            upper_ratio: upper,
+            h1_share: h1,
+            h2_h3_share: h23,
+            vib_score: vib,
+            grid: 0.9,
+            attacked: atk <= 25.0,
+            swell,
+            bent: false,
+        };
+
+        // 1. Violin + Guitar song
+        let mut notes = Vec::new();
+        let mut timbres = Vec::new();
+        for i in 0..24 {
+            let t = i as f64 * 0.30;
+            notes.push(Note { midi: 52 + (i % 5), ..note(t, t + 0.25) });
+            timbres.push(mk_tb((52 + (i % 5)) as f32, 0.25, 10.0, -10.0, 6.5, 0.35, 0.40, 0.38, 0.05, false));
+        }
+        for i in 0..24 {
+            let t = 10.0 + i as f64 * 0.30;
+            notes.push(Note { midi: 76 + (i % 5), ..note(t, t + 0.25) });
+            timbres.push(mk_tb((76 + (i % 5)) as f32, 0.25, 70.0, -1.2, 0.8, 0.45, 0.35, 0.35, 0.48, true));
+        }
+        classify_solo_instruments(&mut notes, &timbres);
+        assert_eq!(notes[0].instrument, Some(SoloInstrument::Guitar));
+        assert_eq!(notes[30].instrument, Some(SoloInstrument::Violin));
+        assert_eq!(present_instruments(&notes), vec![SoloInstrument::Guitar, SoloInstrument::Violin]);
+
+        // 2. Saxophone, Trumpet & Flute song
+        let mut winds = Vec::new();
+        let mut wtb = Vec::new();
+        for i in 0..22 {
+            let t = i as f64 * 0.30;
+            winds.push(Note { midi: 60 + (i % 5), ..note(t, t + 0.25) });
+            wtb.push(mk_tb((60 + (i % 5)) as f32, 0.25, 42.0, -1.5, 0.5, 0.42, 0.34, 0.54, 0.35, false));
+        }
+        for i in 0..22 {
+            let t = 10.0 + i as f64 * 0.30;
+            winds.push(Note { midi: 69 + (i % 5), ..note(t, t + 0.25) });
+            wtb.push(mk_tb((69 + (i % 5)) as f32, 0.25, 28.0, -1.0, -1.5, 1.15, 0.24, 0.34, 0.15, false));
+        }
+        for i in 0..22 {
+            let t = 20.0 + i as f64 * 0.30;
+            winds.push(Note { midi: 74 + (i % 5), ..note(t, t + 0.25) });
+            wtb.push(mk_tb((74 + (i % 5)) as f32, 0.25, 45.0, -1.5, 0.5, 0.12, 0.74, 0.20, 0.25, true));
+        }
+        classify_solo_instruments(&mut winds, &wtb);
+        assert_eq!(winds[5].instrument, Some(SoloInstrument::Saxophone));
+        assert_eq!(winds[28].instrument, Some(SoloInstrument::Trumpet));
+        assert_eq!(winds[50].instrument, Some(SoloInstrument::Flute));
+
+        // 3. Two contrasting guitars (warm low acoustic vs bright high lead) split into Guitar1 + Guitar2.
+        let mut dual = Vec::new();
+        let mut dtb = Vec::new();
+        for ph in 0..3 {
+            for i in 0..10 {
+                let t = ph as f64 * 5.0 + i as f64 * 0.28;
+                dual.push(Note { midi: 45 + (i % 5), ..note(t, t + 0.24) });
+                dtb.push(mk_tb((45 + (i % 5)) as f32, 0.24, 10.0, -12.0, 7.0, 0.18, 0.48, 0.36, 0.04, false));
+            }
+        }
+        for ph in 0..3 {
+            for i in 0..10 {
+                let t = 20.0 + ph as f64 * 5.0 + i as f64 * 0.28;
+                dual.push(Note { midi: 66 + (i % 5), ..note(t, t + 0.24) });
+                dtb.push(mk_tb((66 + (i % 5)) as f32, 0.24, 12.0, -6.5, 6.2, 0.85, 0.28, 0.34, 0.06, false));
+            }
+        }
+        classify_solo_instruments(&mut dual, &dtb);
+        let insts = present_instruments(&dual);
+        assert!(insts.contains(&SoloInstrument::Guitar1) && insts.contains(&SoloInstrument::Guitar2), "{insts:?}");
     }
 }

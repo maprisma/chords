@@ -79,6 +79,59 @@ void main() {
       final up2 = mapBassTab([BassNote(start: 0, end: 0.5, midi: 28)], transpose: 2);
       expect((up2.single.string, up2.single.fret), (0, 2));
     });
+
+    test('Melody per-instrument JSON round-trip & mapViolinNotes', () {
+      final mel = Melody(
+        instruments: const ['guitar1', 'guitar2', 'violin', 'saxophone', 'trumpet'],
+        notes: [
+          MelodyNote(start: 0.0, end: 0.5, midi: 64, instrument: 'guitar1'),
+          MelodyNote(start: 1.0, end: 1.5, midi: 67, instrument: 'guitar2'),
+          MelodyNote(start: 2.0, end: 2.5, midi: 76, instrument: 'violin'),
+          MelodyNote(start: 3.0, end: 3.5, midi: 62, instrument: 'saxophone'),
+          MelodyNote(start: 4.0, end: 4.5, midi: 72, instrument: 'trumpet'),
+        ],
+        sections: [
+          MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo, instrument: 'guitar1'),
+          MelodySection(start: 2.0, end: 5.0, kind: MelodySectionKind.solo, instrument: 'violin'),
+        ],
+      );
+      final parsed = Melody.fromJson(mel.toJson());
+      expect(parsed, mel);
+      expect(parsed.instruments, ['guitar1', 'guitar2', 'violin', 'saxophone', 'trumpet']);
+      expect(parsed.notesForInstrument('violin').single.midi, 76);
+      expect(parsed.notesForInstrument('saxophone').single.midi, 62);
+      expect(parsed.notesForInstrument('all'), hasLength(5));
+
+      final vn = mapViolinNotes([
+        (start: 0.0, end: 0.5, midi: 55, velocity: 0.8), // open G3 -> string 0, semi 0, pos 0
+        (start: 0.5, end: 1.0, midi: 69, velocity: 0.8), // open A4 -> string 2, semi 0, pos 0
+        (start: 1.0, end: 1.5, midi: 76, velocity: 0.8), // open E5 -> string 3, semi 0, pos 0
+        (start: 1.5, end: 2.0, midi: 84, velocity: 0.8), // C6 on E5 -> string 3, semi 8, pos 3
+      ]);
+      expect(vn, hasLength(4));
+      expect((vn[0].string, vn[0].semitones, vn[0].position), (0, 0, 0));
+      expect((vn[1].string, vn[1].semitones, vn[1].position), (2, 0, 0));
+      expect((vn[2].string, vn[2].semitones, vn[2].position), (3, 0, 0));
+      expect((vn[3].string, vn[3].semitones, vn[3].position), (3, 8, 3));
+    });
+
+    test('ChordsAi respects helperOverride for explicit agents and local LLMs', () async {
+      String? picked;
+      final ai = ChordsAi(
+        helperOverride: () => 'llama:gemma-4-26B-A4B-it-UD-Q4_K_M',
+        statesOverride: () async => [
+          {'id': 'claude', 'name': 'Claude Code', 'signed_in': true, 'installed': true, 'local': false},
+          {'id': 'llama:gemma-4-26B-A4B-it-UD-Q4_K_M', 'name': 'Local LLM · gemma-4-26B-A4B-it-UD-Q4_K_M', 'signed_in': true, 'installed': true, 'local': true},
+        ],
+        askOverride: (id, prompt) async {
+          picked = id;
+          return '{"answer":"Use a capo on fret 2.","tips":["Keep thumb behind neck."]}';
+        },
+      );
+      final res = await ai.guitarCoach(question: 'How to play F#m?');
+      expect(picked, 'llama:gemma-4-26B-A4B-it-UD-Q4_K_M');
+      expect(res.answer, contains('capo'));
+    });
   });
 
   group('Engine band command', () {

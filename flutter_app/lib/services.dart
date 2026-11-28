@@ -39,11 +39,12 @@ class ChordsServices {
 
   factory ChordsServices.start({Map<String, String>? environment}) {
     final env = environment ?? Platform.environment;
+    final settings = SettingsStore(SettingsStore.defaultFile(env));
     return ChordsServices(
-      settings: SettingsStore(SettingsStore.defaultFile(env)),
+      settings: settings,
       library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
       engineFactory: () => EngineClient(executable: findEngine(env) ?? 'maprisma-chords-engine'),
-      ai: ChordsAi(environment: env),
+      ai: ChordsAi(environment: env, helperOverride: () => settings.read()['ai_helper'] as String?),
       readLook: () => readDesktopLook(desktop: detectDesktop(env, 'MAPRISMA_CHORDS_DESKTOP')),
       exportDir: defaultExportDir(env),
       environment: env,

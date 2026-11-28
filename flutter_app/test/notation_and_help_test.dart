@@ -103,6 +103,145 @@ void main() {
       );
       expect(accs, [1, null, 0, 1, null]);
     });
+
+    test('concert treble (violin/sax/trumpet) and bass F-clef 8vb staff steps are exact', () {
+      const cSig = KeySignature(0);
+      // Violin open G3 (55) = step -5, D4 (62) = -1, A4 (69) = 3, E5 (76) = 7
+      expect(staffNoteForConcertMidi(55, cSig).step, -5);
+      expect(staffNoteForConcertMidi(62, cSig).step, -1);
+      expect(staffNoteForConcertMidi(69, cSig).step, 3);
+      expect(staffNoteForConcertMidi(76, cSig).step, 7);
+      expect(clefForInstrument('violin'), NotationClef.treble);
+      expect(clefForInstrument('saxophone'), NotationClef.treble);
+      expect(clefForInstrument('trumpet'), NotationClef.treble);
+      expect(clefForInstrument('guitar2'), NotationClef.treble8vb);
+
+      // Bass guitar 8vb on F-clef (G2 = step 0, F3 = step 6, A3 = step 8):
+      // open E1 (28 -> written E2) = step -2, A1 (33) = 1, D2 (38) = 4, G2 (43) = 7
+      expect(clefForInstrument('bass'), NotationClef.bass8vb);
+      expect(staffNoteForBassMidi(28, cSig).step, -2);
+      expect(staffNoteForBassMidi(33, cSig).step, 1);
+      expect(staffNoteForBassMidi(38, cSig).step, 4);
+      expect(staffNoteForBassMidi(43, cSig).step, 7);
+    });
+  });
+
+  group('Multi-instrument solo timelines, right-column filters & AI helper selector', () {
+    testWidgets('right-side dock filters per instrument (default All) and selects Notation independently', (tester) async {
+      late String id;
+      final multi = TestEngine.demoAnalysis().copyWith(
+        melody: Melody(
+          instruments: const ['guitar1', 'guitar2', 'violin', 'saxophone', 'trumpet'],
+          notes: [
+            MelodyNote(start: 0.5, end: 1.0, midi: 64, instrument: 'guitar1'),
+            MelodyNote(start: 1.0, end: 1.5, midi: 67, instrument: 'guitar2'),
+            MelodyNote(start: 2.0, end: 2.6, midi: 76, instrument: 'violin'),
+            MelodyNote(start: 3.0, end: 3.6, midi: 62, instrument: 'saxophone'),
+            MelodyNote(start: 4.0, end: 4.6, midi: 72, instrument: 'trumpet'),
+          ],
+          sections: [
+            MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo, instrument: 'guitar1'),
+            MelodySection(start: 2.0, end: 3.0, kind: MelodySectionKind.solo, instrument: 'violin'),
+            MelodySection(start: 3.0, end: 5.0, kind: MelodySectionKind.solo, instrument: 'saxophone'),
+          ],
+        ),
+        band: BandAnalysis(
+          isBand: true,
+          instruments: const ['chords', 'solo', 'bass', 'drums'],
+          bass: [
+            BassNote(start: 0.0, end: 1.0, midi: 28),
+            BassNote(start: 2.0, end: 3.0, midi: 33),
+          ],
+          drums: [DrumHit(time: 0.0, kind: DrumKind.kick)],
+        ),
+      );
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, title: 'Lotus Feet Ensemble', analysis: multi));
+      await w.state(tester).model.open(id);
+      w.state(tester).home.currentState!.open(Section.practice);
+      await tester.pumpAndSettle();
+
+      final m = w.state(tester).model;
+      // Default is All!
+      expect(m.soloInstrument, 'all');
+      expect(m.effectiveNotationInstrument, 'all');
+      expect(find.byKey(const ValueKey('timeline-instrument-filter')), findsOneWidget);
+      expect(find.byKey(const ValueKey('timeline-notation-filter')), findsOneWidget);
+      expect(find.byKey(const ValueKey('timeline-lane-filters')), findsOneWidget);
+      expect(tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-solo'))).painter, isA<SoloLanePainter>());
+
+      // Switch to Violin -> 4-string Violin lane + concert treble notation
+      await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-violin')));
+      await tester.tap(find.byKey(const ValueKey('filter-inst-violin')));
+      await tester.pumpAndSettle();
+      expect(m.soloInstrument, 'violin');
+      expect(tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-solo'))).painter, isA<ViolinLanePainter>());
+      final nViolin = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-notation'))).painter! as NotationLanePainter;
+      expect(nViolin.clef, NotationClef.treble);
+      expect(nViolin.instrument, 'violin');
+
+      // Independently pick Bass for Notation while Solo stays on Violin!
+      await tester.ensureVisible(find.byKey(const ValueKey('filter-notation-bass')));
+      await tester.tap(find.byKey(const ValueKey('filter-notation-bass')));
+      await tester.pumpAndSettle();
+      expect(m.soloInstrument, 'violin');
+      expect(m.effectiveNotationInstrument, 'bass');
+      final nBass = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-notation'))).painter! as NotationLanePainter;
+      expect(nBass.clef, NotationClef.bass8vb);
+
+      // Switch Solo to Saxophone -> KeysLanePainter (pitch ribbon)
+      await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-saxophone')));
+      await tester.tap(find.byKey(const ValueKey('filter-inst-saxophone')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-solo'))).painter, isA<KeysLanePainter>());
+
+      // Switch Solo to Guitar 2 -> SoloLanePainter filtered to guitar2
+      await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-guitar2')));
+      await tester.tap(find.byKey(const ValueKey('filter-inst-guitar2')));
+      await tester.pumpAndSettle();
+      final g2 = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-solo'))).painter! as SoloLanePainter;
+      expect(g2.instrument, 'guitar2');
+
+      // Toggle Notation off from right-side Timelines filter
+      await tester.ensureVisible(find.byKey(const ValueKey('dock-lane-notation')));
+      await tester.tap(find.byKey(const ValueKey('dock-lane-notation')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('timeline-notation')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Settings › AI lets the user choose an agent or local LLM and persists ai_helper', (tester) async {
+      final ai = FakeAnswers(
+        const ['{"answer":"Keep your thumb behind the neck.","tips":[]}'],
+        delay: Duration.zero,
+        helpers: const [
+          {'id': 'claude', 'name': 'Claude Code', 'signed_in': true, 'installed': true, 'local': false},
+          {'id': 'llama:gemma-4-26B-A4B-it-UD-Q4_K_M', 'name': 'Local LLM · gemma-4-26B-A4B-it-UD-Q4_K_M', 'signed_in': true, 'installed': true, 'local': true},
+        ],
+      );
+      final w = await openWindow(tester, ai: ai);
+      w.state(tester).home.currentState!.open(Section.settings);
+      await tester.pumpAndSettle();
+
+      final scroll = find.byType(Scrollable).last;
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('settings-ai-helper')), 250, scrollable: scroll);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
+      expect(find.textContaining('Claude Code'), findsWidgets);
+
+      // Select the local LLM from the dropdown
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('settings-ai-helper')), matching: find.byType(DropdownButton<String>)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('gemma-4-26B-A4B-it-UD-Q4_K_M').last);
+      await tester.pumpAndSettle();
+      expect(w.services.settings.read()['ai_helper'], 'llama:gemma-4-26B-A4B-it-UD-Q4_K_M');
+
+      // Asking AI now actually dispatches through the chosen local LLM!
+      final ask = w.state(tester).model.askGuitarCoach('Tips for F#m?');
+      await tester.pump(const Duration(milliseconds: 50));
+      await ask;
+      expect(ai.usedHelpers, ['llama:gemma-4-26B-A4B-it-UD-Q4_K_M']);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('Pre-0.2 melody backfill (Lotus Feet fix)', () {

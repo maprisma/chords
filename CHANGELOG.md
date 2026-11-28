@@ -1,11 +1,34 @@
 # Changelog
 
-## 0.3.1 (2026-11-28)
+## 0.4.0 (2026-11-29)
 
-Complete the rename to **Maprisma Guitar Chords** everywhere: export folder
-(`~/Documents/Maprisma Guitar Chords`), screenshot folder (`~/Pictures/Maprisma Guitar Chords`),
-AppImage name (`Maprisma-Guitar-Chords-0.3.1-x86_64.AppImage`), manual, README, installer messages,
-and all 7 translation catalogs.
+Multi-instrument solo timelines, space-saving per-instrument Notation transcript, right-column filters, and selectable AI agent & local LLM in Settings (plus complete rename to **Maprisma Guitar Chords**).
+
+- **Per-instrument solo detection & normal replay:** pure-Rust acoustic timbre classification
+  separates solo lines by individual instrument — **Guitar** (and **Guitar 1** / **Guitar 2** when
+  two contrasting guitars play), **Violin**, **Saxophone**, **Trumpet**, **Flute**, **Keys**, and
+  **Bass** — with phrase-smoothed Viterbi decoding and conservative song-level gates verified on
+  real multi-instrument recordings (*Lotus Feet* with John McLaughlin & Jean-Luc Ponty vs. solo
+  guitar lessons). Existing library songs automatically backfill per-instrument tags on open.
+- **Dedicated per-instrument solo & notation lanes:** switch the Solo lane between 6-string guitar
+  tab (`Guitar`, `Guitar 1`, `Guitar 2`), 4-string **Violin** (`E A D G` with spelled pitches and
+  hand position shifts), 4-string **Bass** tab, and melodic pitch-ribbon lanes for **Saxophone**,
+  **Trumpet**, **Flute** and **Keys**. The single **Notation** lane adapts its clef automatically
+  (treble `8vb` for guitar, concert treble for violin/winds/keys, vector **Bass F-clef `8vb`** for
+  bass) and can either follow the Solo filter (`Auto`) or show any instrument independently to save
+  vertical space.
+- **Right-side Instrument & Timeline filters:** the right-hand Guitar Chords column now hosts
+  **Instrument** filters (defaulting to **All**, with per-instrument note counts), **Notation**
+  instrument selection, and **Timelines** visibility toggles (`Chords`, `Solo`, `Notation`, `Bass`,
+  `Drums`), keeping all lanes aligned without crowding the page.
+- **Selectable AI agent & local LLMs in Settings › AI:** choose between following Maprisma Settings
+  or pinning Ask AI to any signed-in coding agent (Claude Code, Codex, Gemini CLI, Antigravity,
+  Hermes, pi…) or local LLM (`pi` local models, direct `llama-server` on `:8080`, or `Ollama` on
+  `:11434`), with live status & refresh and a quick **Change** link inside Ask AI.
+- **Complete Maprisma Guitar Chords branding:** finished renaming export folder
+  (`~/Documents/Maprisma Guitar Chords`), screenshot folder (`~/Pictures/Maprisma Guitar Chords`),
+  AppImage filename (`Maprisma-Guitar-Chords-0.4.0-x86_64.AppImage`), manual, README, installer
+  messages, and all 8 translation catalogs.
 
 ## 0.3.0 (2026-11-28)
 

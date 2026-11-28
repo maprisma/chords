@@ -1,7 +1,8 @@
-// Standard musical notation lane for Practice's Timeline: a 5-line treble staff (guitar 8vb,
-// sounding one octave lower than written), vector treble clef, key signature from the song's
-// sounding key, diatonic noteheads with ledger lines, accidentals, stems, flags and sustain
-// guides, scrolling in lockstep with the chords and solo tab lanes.
+// Standard musical notation lane for Practice's Timeline: a 5-line staff supporting
+// guitar treble 8vb, concert treble (violin/keys), and bass guitar F-clef 8vb, with vector
+// clefs, key signature from the song's sounding key, diatonic noteheads with ledger lines,
+// bar-scoped accidentals, stems, flags, 8va/8vb brackets and sustain guides, scrolling in
+// lockstep with the chords and solo lanes.
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -10,10 +11,21 @@ import 'core_bridge.dart';
 import 'model.dart';
 import 'timeline_view.dart';
 
+/// Clef used to render the notation lane for the chosen instrument.
+enum NotationClef { treble8vb, treble, bass8vb }
+
+/// Clef for timeline instrument id (`guitar`/`guitar1`/`guitar2`/`all` → treble 8vb,
+/// `violin`/`saxophone`/`trumpet`/`flute`/`keys`/`lead` → concert treble, `bass` → bass F-clef 8vb).
+NotationClef clefForInstrument(String instrument) => switch (instrument) {
+  'violin' || 'saxophone' || 'trumpet' || 'flute' || 'keys' || 'lead' => NotationClef.treble,
+  'bass' => NotationClef.bass8vb,
+  _ => NotationClef.treble8vb,
+};
+
 /// Standard rhythm duration class for one notehead.
 enum NoteDurationKind { whole, half, quarter, eighth, sixteenth }
 
-/// Key signature on the treble staff: positive = sharps (1..7), negative = flats (-1..-7).
+/// Key signature on the treble or bass staff: positive = sharps (1..7), negative = flats (-1..-7).
 class KeySignature {
   const KeySignature(this.fifths);
 
@@ -31,6 +43,12 @@ class KeySignature {
 
   /// Treble-clef staff steps (E4 = 0, F5 = 8) where each flat sits.
   static const flatSteps = [4, 7, 3, 6, 2, 5, 1];
+
+  /// Bass-clef staff steps (G2 = 0, A3 = 8) where each sharp sits.
+  static const bassSharpSteps = [6, 3, 7, 4, 1, 5, 2];
+
+  /// Bass-clef staff steps (G2 = 0, A3 = 8) where each flat sits.
+  static const bassFlatSteps = [2, 5, 1, 4, 0, 3, -1];
 
   /// Alteration (`-1`, `0`, `+1`) applied by this key signature to diatonic letter `0..6` (C..B).
   int alterationForLetter(int letter) {
@@ -88,8 +106,11 @@ class StaffNote {
   final int alteration;
 }
 
-/// Diatonic letter (`C=0..B=6`) for a staff [step] relative to E4 (`0` = E = `2`).
+/// Diatonic letter (`C=0..B=6`) for a treble-staff [step] relative to E4 (`0` = E = `2`).
 int diatonicLetterOfStep(int step) => ((step + 2) % 7 + 7) % 7;
+
+/// Diatonic letter (`C=0..B=6`) for a bass-staff [step] relative to G2 (`0` = G = `4`).
+int diatonicLetterOfBassStep(int step) => ((step + 4) % 7 + 7) % 7;
 
 int? _letterOfPitchName(String name) {
   if (name.isEmpty) return null;
@@ -105,12 +126,13 @@ int? _letterOfPitchName(String name) {
   };
 }
 
-/// Maps [soundingMidi] (guitar concert pitch, written one octave higher on treble clef `8vb`)
-/// to its diatonic staff step, key-relative accidental, and absolute alteration under [sig].
-/// When [key] is minor, the raised harmonic-minor leading tone (`tonic - 1` semitone) is
-/// spelled on the 7th scale degree (e.g. C♯ in D minor, F♯ in G minor) instead of a flat.
-StaffNote staffNoteForGuitarMidi(int soundingMidi, KeySignature sig, {MusicalKey? key}) {
-  final written = soundingMidi + 12;
+StaffNote _staffNoteForWrittenMidi(
+  int written,
+  KeySignature sig, {
+  required int refOctave,
+  required int refLetter,
+  MusicalKey? key,
+}) {
   final pc = ((written % 12) + 12) % 12;
   final octave = (written ~/ 12) - 1;
   // Natural pitch class for each letter C=0, D=1, E=2, F=3, G=4, A=5, B=6.
@@ -123,7 +145,7 @@ StaffNote staffNoteForGuitarMidi(int soundingMidi, KeySignature sig, {MusicalKey
       var oct = octave;
       if (letter == 0 && sigAlt == -1 && pc == 11) oct += 1; // Cb in next octave
       if (letter == 6 && sigAlt == 1 && pc == 0) oct -= 1; // B# in previous octave
-      final step = (oct - 4) * 7 + letter - 2;
+      final step = (oct - refOctave) * 7 + letter - refLetter;
       return StaffNote(step: step, accidental: null, alteration: sigAlt);
     }
   }
@@ -139,7 +161,7 @@ StaffNote staffNoteForGuitarMidi(int soundingMidi, KeySignature sig, {MusicalKey
         var oct = octave;
         if (letter == 6 && alt == 1 && pc == 0) oct -= 1; // B#
         if (letter == 0 && alt == -1 && pc == 11) oct += 1; // Cb
-        final step = (oct - 4) * 7 + letter - 2;
+        final step = (oct - refOctave) * 7 + letter - refLetter;
         final sigAlt = sig.alterationForLetter(letter);
         return StaffNote(step: step, accidental: alt == sigAlt ? null : alt, alteration: alt);
       }
@@ -149,7 +171,7 @@ StaffNote staffNoteForGuitarMidi(int soundingMidi, KeySignature sig, {MusicalKey
   // 3. Natural pitch class whose letter was altered by the key signature → print natural (♮).
   for (var letter = 0; letter < 7; letter++) {
     if (naturalPc[letter] == pc) {
-      final step = (octave - 4) * 7 + letter - 2;
+      final step = (octave - refOctave) * 7 + letter - refLetter;
       return StaffNote(step: step, accidental: 0, alteration: 0);
     }
   }
@@ -160,9 +182,31 @@ StaffNote staffNoteForGuitarMidi(int soundingMidi, KeySignature sig, {MusicalKey
   const flatMap = {1: 1, 3: 2, 6: 4, 8: 5, 10: 6}; // Db, Eb, Gb, Ab, Bb
   final letter = (useFlat ? flatMap[pc] : sharpMap[pc])!;
   final alt = useFlat ? -1 : 1;
-  final step = (octave - 4) * 7 + letter - 2;
+  final step = (octave - refOctave) * 7 + letter - refLetter;
   return StaffNote(step: step, accidental: alt, alteration: alt);
 }
+
+/// Maps [soundingMidi] (guitar concert pitch, written one octave higher on treble clef `8vb`)
+/// to its diatonic staff step, key-relative accidental, and absolute alteration under [sig].
+StaffNote staffNoteForGuitarMidi(int soundingMidi, KeySignature sig, {MusicalKey? key}) =>
+    _staffNoteForWrittenMidi(soundingMidi + 12, sig, refOctave: 4, refLetter: 2, key: key);
+
+/// Maps [soundingMidi] (violin / keys concert pitch on standard treble clef, E4 = step 0)
+/// to its diatonic staff step, key-relative accidental, and absolute alteration under [sig].
+StaffNote staffNoteForConcertMidi(int soundingMidi, KeySignature sig, {MusicalKey? key}) =>
+    _staffNoteForWrittenMidi(soundingMidi, sig, refOctave: 4, refLetter: 2, key: key);
+
+/// Maps [soundingMidi] (bass guitar concert pitch, written one octave higher on bass F-clef `8vb`,
+/// G2 = step 0, F3 = step 6, A3 = step 8) to its diatonic staff step and accidental under [sig].
+StaffNote staffNoteForBassMidi(int soundingMidi, KeySignature sig, {MusicalKey? key}) =>
+    _staffNoteForWrittenMidi(soundingMidi + 12, sig, refOctave: 2, refLetter: 4, key: key);
+
+/// Maps [soundingMidi] for the given [clef] to its diatonic staff placement.
+StaffNote staffNoteForClef(int soundingMidi, NotationClef clef, KeySignature sig, {MusicalKey? key}) => switch (clef) {
+  NotationClef.treble8vb => staffNoteForGuitarMidi(soundingMidi, sig, key: key),
+  NotationClef.treble => staffNoteForConcertMidi(soundingMidi, sig, key: key),
+  NotationClef.bass8vb => staffNoteForBassMidi(soundingMidi, sig, key: key),
+};
 
 /// Resolves which accidental (`-1`, `0`, `+1`, or `null`) should be printed for each note in
 /// [notes], enforcing standard bar-scoped accidental persistence and cancellation across [bars].
@@ -196,7 +240,8 @@ NoteDurationKind noteDurationKind(double durationSeconds, double beatLength) {
   return NoteDurationKind.sixteenth;
 }
 
-/// Real musical notation lane (treble clef 8vb, key signature, noteheads, stems, flags, ledgers).
+/// Real musical notation lane (treble 8vb, concert treble, or bass F-clef 8vb, key signature,
+/// noteheads, stems, flags, ledgers, and 8va/8vb brackets).
 class NotationLanePainter extends CustomPainter {
   NotationLanePainter({
     required this.clock,
@@ -206,6 +251,7 @@ class NotationLanePainter extends CustomPainter {
     required this.scaler,
     required this.labelStyle,
     required this.talking,
+    this.instrument = 'all',
   }) : super(repaint: clock);
 
   final TimelineClock clock;
@@ -215,25 +261,33 @@ class NotationLanePainter extends CustomPainter {
   final TextScaler scaler;
   final TextStyle labelStyle;
   final String talking;
+  final String instrument;
 
   PracticeController get p => clock.p;
 
-  /// The note lit (sounding under the play line), -1 when none.
-  int get current => p.noteAt(clock.highlight);
+  NotationClef get clef => clefForInstrument(instrument);
 
-  /// Least height where the 5-line staff and guitar ledger lines remain crisp and readable.
+  /// The note lit (sounding under the play line), -1 when none.
+  int get current => switch (instrument) {
+    'all' => p.noteAt(clock.highlight),
+    'guitar' || 'guitar1' || 'guitar2' => p.tabNoteAt(p.tabFor(instrument), p.inTalkFor(instrument), clock.highlight),
+    'violin' => p.violinNoteAt(clock.highlight),
+    'bass' => p.bassNoteAt(clock.highlight),
+    _ => p.melodyNoteAt(p.melodyFor(instrument), clock.highlight),
+  };
+
+  /// Least height where the 5-line staff and ledger lines remain crisp and readable.
   static double minHeight(TextScaler scaler) => max(112.0, scaler.scale(12) * 8.5);
 
   /// Distance between two adjacent staff lines (`2` diatonic steps), sized so the full
   /// standard guitar range E3 (`step = -7`) through C6 (`step = 12`) fits with ledger lines.
   double _lineGap(Size size) => (size.height / 12.2).clamp(6.0, 12.2);
 
-  /// Y position of diatonic [step] (`0` = bottom line E4, `8` = top line F5).
+  /// Y position of diatonic [step] (`0` = bottom line, `4` = middle line, `8` = top line).
   double stepY(int step, Size size) {
     final gap = _lineGap(size);
-    // Center the 5-line staff slightly above vertical middle (guitar melodies sit slightly lower
-    // in treble 8vb than violin melodies, needing room for 3 ledger lines below E4).
-    final staffCenter = size.height * 0.45; // B4 (step 4)
+    // Guitar 8vb sits slightly lower (3 ledger lines below E4); concert treble & bass sit centered.
+    final staffCenter = size.height * (clef == NotationClef.treble8vb ? 0.45 : 0.50);
     return staffCenter - (step - 4) * (gap / 2);
   }
 
@@ -242,6 +296,55 @@ class NotationLanePainter extends CustomPainter {
     final gap = _lineGap(size);
     final accCount = sig.fifths.abs();
     return gap * 3.1 + (accCount > 0 ? accCount * gap * 0.85 + gap * 0.5 : 0);
+  }
+
+  int _noteCount() => switch (instrument) {
+    'all' => p.tab.length,
+    'guitar' || 'guitar1' || 'guitar2' => p.tabFor(instrument).length,
+    'violin' => p.violinNotes.length,
+    'bass' => p.bassTab.length,
+    _ => p.melodyFor(instrument).length,
+  };
+
+  ({double start, double end, int midi, bool playable, bool talk}) _noteAt(int i) => switch (instrument) {
+    'all' => (
+      start: p.tab[i].start,
+      end: p.tab[i].end,
+      midi: p.tab[i].midi,
+      playable: p.tab[i].isPlayable,
+      talk: i < p.inTalk.length && p.inTalk[i],
+    ),
+    'guitar' || 'guitar1' || 'guitar2' => () {
+      final list = p.tabFor(instrument);
+      final talks = p.inTalkFor(instrument);
+      final n = list[i];
+      return (start: n.start, end: n.end, midi: n.midi, playable: n.isPlayable, talk: i < talks.length && talks[i]);
+    }(),
+    'violin' => () {
+      final n = p.violinNotes[i];
+      return (start: n.start, end: n.end, midi: n.midi, playable: true, talk: i < p.violinInTalk.length && p.violinInTalk[i]);
+    }(),
+    'bass' => () {
+      final n = p.bassTab[i];
+      return (start: n.start, end: n.end, midi: n.midi, playable: true, talk: false);
+    }(),
+    _ => () {
+      final n = p.melodyFor(instrument)[i];
+      return (start: n.start, end: n.end, midi: n.midi, playable: true, talk: p.talks.any((x) => x.containsTime(n.start)));
+    }(),
+  };
+
+  int _firstNoteFrom(double t, int count) {
+    var lo = 0, hi = count;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_noteAt(mid).start < t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
   }
 
   @override
@@ -256,8 +359,9 @@ class NotationLanePainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(all);
 
-    // Solo sections shaded, talking marked.
+    // Solo sections shaded (filtered to this instrument when tagged), talking marked.
     for (final s in p.solos) {
+      if (instrument != 'all' && instrument != 'bass' && s.instrument != null && s.instrument != instrument) continue;
       final x1 = g.xOf(s.start), x2 = g.xOf(s.end);
       if (x2 < 0 || x1 > size.width) continue;
       canvas.drawRect(Rect.fromLTRB(x1, 0, x2, size.height), Paint()..color = scheme.primary.withValues(alpha: .09));
@@ -282,7 +386,7 @@ class NotationLanePainter extends CustomPainter {
     // Shared bar lines, beat ticks, and A–B loop.
     paintTimelineGrid(canvas, size, g, p, scheme);
 
-    // The five staff lines: E4 (0), G4 (2), B4 (4), D5 (6), F5 (8).
+    // The five staff lines: steps 0, 2, 4, 6, 8.
     final staffPaint = Paint()
       ..color = scheme.onSurfaceVariant.withValues(alpha: .48)
       ..strokeWidth = 1.0;
@@ -293,12 +397,13 @@ class NotationLanePainter extends CustomPainter {
 
     // Notes in view (with bar-scoped accidental persistence/cancellation and 8va/8vb octave shifts
     // instead of clamping high/low pitches to a wrong staff position).
-    final tab = p.tab;
+    final count = _noteCount();
     final lit = current;
     final beatLen = p.beatLength;
     final rx = gap * 0.62;
     final ry = gap * 0.45;
     final ledgerPaint = Paint()..strokeWidth = 1.05;
+    final isBass = clef == NotationClef.bass8vb;
 
     int barOf(double t) {
       if (p.beats.isNotEmpty) {
@@ -324,17 +429,19 @@ class NotationLanePainter extends CustomPainter {
     // Collect octave-shifted runs (`8va` above step 12, `8vb` below step -7) for dashed brackets.
     final octSpans = <({int shift, double x1, double x2})>[];
 
-    var i = firstNoteFrom(tab, scanFrom);
-    for (; i < tab.length && tab[i].start <= g.to; i++) {
-      final n = tab[i];
-      if (!n.isPlayable) continue;
-      final sn = staffNoteForGuitarMidi(n.midi, sig, key: p.soundingKey);
+    var i = _firstNoteFrom(scanFrom, count);
+    for (; i < count; i++) {
+      final n = _noteAt(i);
+      if (n.start > g.to) break;
+      if (!n.playable) continue;
+      final sn = staffNoteForClef(n.midi, clef, sig, key: p.soundingKey);
       final bar = barOf(n.start);
       if (curBar != bar) {
         barAlts.clear();
         curBar = bar;
       }
-      final activeAlt = barAlts[sn.step] ?? sig.alterationForLetter(diatonicLetterOfStep(sn.step));
+      final letter = isBass ? diatonicLetterOfBassStep(sn.step) : diatonicLetterOfStep(sn.step);
+      final activeAlt = barAlts[sn.step] ?? sig.alterationForLetter(letter);
       final int? printAcc = activeAlt == sn.alteration ? null : sn.alteration;
       if (printAcc != null) {
         barAlts[sn.step] = sn.alteration;
@@ -368,7 +475,7 @@ class NotationLanePainter extends CustomPainter {
       final y = stepY(drawStep, size);
       final on = i == lit;
       final past = n.end <= clock.highlight;
-      final talk = i < p.inTalk.length && p.inTalk[i];
+      final talk = n.talk;
 
       final color = on
           ? scheme.primary
@@ -409,7 +516,7 @@ class NotationLanePainter extends CustomPainter {
       }
 
       // Notehead + stem + flags according to duration.
-      final kind = noteDurationKind(n.duration, beatLen);
+      final kind = noteDurationKind(n.end - n.start, beatLen);
       final hollow = kind == NoteDurationKind.whole || kind == NoteDurationKind.half;
 
       canvas.save();
@@ -506,16 +613,22 @@ class NotationLanePainter extends CustomPainter {
       }
     }
 
-    // Left gutter: opaque backdrop + staff line stubs + treble clef (8vb) + key signature.
+    // Left gutter: opaque backdrop + staff line stubs + clef + key signature.
     canvas.drawRect(Rect.fromLTWH(0, 0, gutter, size.height), Paint()..color = scheme.surfaceContainerLow.withValues(alpha: .94));
     for (var line = 0; line < 5; line++) {
       final y = stepY(line * 2, size);
       canvas.drawLine(Offset(4, y), Offset(gutter, y), staffPaint);
     }
-    _drawTrebleClef(canvas, size, gap, scheme.onSurfaceVariant);
+    if (isBass) {
+      _drawBassClef(canvas, size, gap, scheme.onSurfaceVariant);
+    } else {
+      _drawTrebleClef(canvas, size, gap, scheme.onSurfaceVariant, showEight: clef == NotationClef.treble8vb);
+    }
     if (sig.fifths != 0) {
       final count = sig.fifths.abs();
-      final steps = sig.fifths > 0 ? KeySignature.sharpSteps : KeySignature.flatSteps;
+      final steps = isBass
+          ? (sig.fifths > 0 ? KeySignature.bassSharpSteps : KeySignature.bassFlatSteps)
+          : (sig.fifths > 0 ? KeySignature.sharpSteps : KeySignature.flatSteps);
       final acc = sig.fifths > 0 ? 1 : -1;
       for (var k = 0; k < count && k < 7; k++) {
         final ax = gap * 2.9 + k * gap * 0.85;
@@ -528,8 +641,8 @@ class NotationLanePainter extends CustomPainter {
     paintPlayLine(canvas, size, g, scheme);
   }
 
-  /// Crisp vector treble clef (G clef) anchored on G4 (step 2) with a subtle `8` below (8vb guitar).
-  void _drawTrebleClef(Canvas canvas, Size size, double gap, Color color) {
+  /// Crisp vector treble clef (G clef) anchored on G4 (step 2), optionally with `8` below (guitar 8vb).
+  void _drawTrebleClef(Canvas canvas, Size size, double gap, Color color, {required bool showEight}) {
     final cx = gap * 1.35;
     final yG4 = stepY(2, size);
     final yE4 = stepY(0, size);
@@ -559,7 +672,7 @@ class NotationLanePainter extends CustomPainter {
 
     // Small "8" underneath for guitar 8vb clef when there is room.
     final eightY = yE4 + gap * 1.72;
-    if (eightY + 8 < size.height) {
+    if (showEight && eightY + 8 < size.height) {
       final tp = TextPainter(
         text: TextSpan(
           text: '8',
@@ -573,6 +686,50 @@ class NotationLanePainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(cx - tp.width / 2, eightY));
+    }
+  }
+
+  /// Crisp vector bass F-clef anchored on F3 (step 6) with two dots straddling the F3 line and `8` below.
+  void _drawBassClef(Canvas canvas, Size size, double gap, Color color) {
+    final cx = gap * 1.05;
+    final yF3 = stepY(6, size);
+    final yA3 = stepY(8, size);
+    final yG2 = stepY(0, size);
+
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = max(1.65, gap * 0.20)
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawCircle(Offset(cx - gap * 0.20, yF3), max(2.1, gap * 0.26), Paint()..color = color);
+    final curve = Path()
+      ..moveTo(cx - gap * 0.20, yF3)
+      ..cubicTo(cx - gap * 0.15, yA3 - gap * 0.15, cx + gap * 0.95, yA3 - gap * 0.12, cx + gap * 0.92, yF3 + gap * 0.35)
+      ..cubicTo(cx + gap * 0.88, yF3 + gap * 1.45, cx + gap * 0.22, yG2 - gap * 0.15, cx - gap * 0.38, yG2 + gap * 0.18);
+    canvas.drawPath(curve, stroke);
+
+    // Two classic dots in spaces 5 (E3) and 7 (G3) to the right of the curve.
+    final dotR = max(1.45, gap * 0.16);
+    canvas.drawCircle(Offset(cx + gap * 1.32, stepY(7, size)), dotR, Paint()..color = color);
+    canvas.drawCircle(Offset(cx + gap * 1.32, stepY(5, size)), dotR, Paint()..color = color);
+
+    final eightY = yG2 + gap * 0.55;
+    if (eightY + 8 < size.height) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '8',
+          style: labelStyle.copyWith(
+            fontSize: max(8.0, gap * 0.78),
+            fontWeight: FontWeight.w700,
+            fontStyle: FontStyle.italic,
+            color: color,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(cx + gap * 0.30 - tp.width / 2, eightY));
     }
   }
 

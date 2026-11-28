@@ -34,6 +34,7 @@ final class MelodyNote {
     double cents = 0.0,
     double velocity = 1.0,
     double confidence = 1.0,
+    String? instrument,
   }) {
     if (!start.isFinite || start < 0) {
       throw ArgumentError.value(start, 'start', 'must be finite and >= 0');
@@ -60,6 +61,7 @@ final class MelodyNote {
       cents: cents,
       velocity: velocity,
       confidence: confidence,
+      instrument: instrument,
     );
   }
 
@@ -70,6 +72,7 @@ final class MelodyNote {
     required this.cents,
     required this.velocity,
     required this.confidence,
+    this.instrument,
   });
 
   final double start;
@@ -87,6 +90,9 @@ final class MelodyNote {
   /// Detection confidence (`0..1`).
   final double confidence;
 
+  /// Optional detected solo instrument (`"guitar"`, `"violin"`, `"keys"`, `"lead"`).
+  final String? instrument;
+
   /// Note length in seconds (`end - start`).
   double get duration => end - start;
 
@@ -103,6 +109,7 @@ final class MelodyNote {
     double? cents,
     double? velocity,
     double? confidence,
+    String? instrument,
   }) => MelodyNote(
     start: start ?? this.start,
     end: end ?? this.end,
@@ -110,6 +117,7 @@ final class MelodyNote {
     cents: cents ?? this.cents,
     velocity: velocity ?? this.velocity,
     confidence: confidence ?? this.confidence,
+    instrument: instrument ?? this.instrument,
   );
 
   /// Returns a copy transposed by [semitones] (throws [RangeError] if outside `0..127`).
@@ -125,6 +133,7 @@ final class MelodyNote {
     'cents': cents,
     'velocity': velocity,
     'confidence': confidence,
+    if (instrument != null) 'instrument': instrument,
   };
 
   factory MelodyNote.fromJson(Map<String, Object?> json) {
@@ -134,6 +143,7 @@ final class MelodyNote {
     final rawCents = json['cents'];
     final rawVelocity = json['velocity'];
     final rawConfidence = json['confidence'];
+    final rawInst = json['instrument'];
 
     if (rawStart is! num || rawEnd is! num || rawMidi is! int) {
       throw FormatException('Invalid MelodyNote JSON: $json');
@@ -147,6 +157,7 @@ final class MelodyNote {
     if (rawConfidence != null && rawConfidence is! num) {
       throw FormatException('Invalid MelodyNote confidence: $json');
     }
+    final inst = rawInst is String && rawInst.isNotEmpty ? rawInst.toLowerCase() : null;
 
     final start = rawStart.toDouble();
     final end = rawEnd.toDouble();
@@ -179,6 +190,7 @@ final class MelodyNote {
       cents: cents,
       velocity: velocity,
       confidence: confidence,
+      instrument: inst,
     );
   }
 
@@ -190,14 +202,15 @@ final class MelodyNote {
       midi == other.midi &&
       cents == other.cents &&
       velocity == other.velocity &&
-      confidence == other.confidence;
+      confidence == other.confidence &&
+      instrument == other.instrument;
 
   @override
-  int get hashCode => Object.hash(start, end, midi, cents, velocity, confidence);
+  int get hashCode => Object.hash(start, end, midi, cents, velocity, confidence, instrument);
 
   @override
   String toString() =>
-      'MelodyNote($start..$end, midi: $midi, cents: $cents, vel: $velocity, conf: $confidence)';
+      'MelodyNote($start..$end, midi: $midi, cents: $cents, vel: $velocity, conf: $confidence${instrument == null ? '' : ', inst: $instrument'})';
 }
 
 /// One detected melody section (`solo` or `rhythm`) spanning `[start, end)` in seconds.
@@ -206,6 +219,7 @@ final class MelodySection {
     required double start,
     required double end,
     required MelodySectionKind kind,
+    String? instrument,
   }) {
     if (!start.isFinite || start < 0) {
       throw ArgumentError.value(start, 'start', 'must be finite and >= 0');
@@ -213,18 +227,20 @@ final class MelodySection {
     if (!end.isFinite || end < start) {
       throw ArgumentError.value(end, 'end', 'must be finite and >= start');
     }
-    return MelodySection._(start: start, end: end, kind: kind);
+    return MelodySection._(start: start, end: end, kind: kind, instrument: instrument);
   }
 
   const MelodySection._({
     required this.start,
     required this.end,
     required this.kind,
+    this.instrument,
   });
 
   final double start;
   final double end;
   final MelodySectionKind kind;
+  final String? instrument;
 
   double get duration => end - start;
   bool get isSolo => kind == MelodySectionKind.solo;
@@ -236,12 +252,14 @@ final class MelodySection {
     'start': start,
     'end': end,
     'kind': kind.name,
+    if (instrument != null) 'instrument': instrument,
   };
 
   factory MelodySection.fromJson(Map<String, Object?> json) {
     final rawStart = json['start'];
     final rawEnd = json['end'];
     final rawKind = json['kind'];
+    final rawInst = json['instrument'];
     if (rawStart is! num || rawEnd is! num || rawKind is! String) {
       throw FormatException('Invalid MelodySection JSON: $json');
     }
@@ -251,18 +269,23 @@ final class MelodySection {
       throw FormatException('Invalid MelodySection range: $json');
     }
     final kind = MelodySectionKind.parse(rawKind);
-    return MelodySection._(start: start, end: end, kind: kind);
+    final inst = rawInst is String && rawInst.isNotEmpty ? rawInst.toLowerCase() : null;
+    return MelodySection._(start: start, end: end, kind: kind, instrument: inst);
   }
 
   @override
   bool operator ==(Object other) =>
-      other is MelodySection && start == other.start && end == other.end && kind == other.kind;
+      other is MelodySection &&
+      start == other.start &&
+      end == other.end &&
+      kind == other.kind &&
+      instrument == other.instrument;
 
   @override
-  int get hashCode => Object.hash(start, end, kind);
+  int get hashCode => Object.hash(start, end, kind, instrument);
 
   @override
-  String toString() => 'MelodySection($start..$end, ${kind.name})';
+  String toString() => 'MelodySection($start..$end, ${kind.name}${instrument == null ? '' : ', $instrument'})';
 }
 
 /// Detected melody / solo transcription attached to an [AnalysisResult].
@@ -270,6 +293,7 @@ final class Melody {
   factory Melody({
     List<MelodyNote> notes = const [],
     List<MelodySection> sections = const [],
+    List<String> instruments = const [],
   }) {
     if (notes.length > maxMelodyNotes) {
       throw RangeError.range(notes.length, 0, maxMelodyNotes, 'notes.length');
@@ -280,12 +304,14 @@ final class Melody {
     return Melody._(
       notes: List<MelodyNote>.unmodifiable(notes),
       sections: List<MelodySection>.unmodifiable(sections),
+      instruments: List<String>.unmodifiable(instruments),
     );
   }
 
   const Melody._({
     required this.notes,
     required this.sections,
+    this.instruments = const [],
   });
 
   /// Empty melody with no notes or sections.
@@ -293,6 +319,9 @@ final class Melody {
 
   final List<MelodyNote> notes;
   final List<MelodySection> sections;
+
+  /// Solo instruments detected in [notes], ordered by note count (e.g. `['guitar', 'violin']`).
+  final List<String> instruments;
 
   bool get isEmpty => notes.isEmpty && sections.isEmpty;
   bool get isNotEmpty => !isEmpty;
@@ -312,14 +341,25 @@ final class Melody {
       if (section.containsTime(n.start)) n,
   ];
 
+  /// Notes matching [instrument] (`null` or `'all'` returns all notes; untagged notes match `'guitar'`).
+  List<MelodyNote> notesForInstrument(String? instrument) {
+    if (instrument == null || instrument == 'all') return notes;
+    return [
+      for (final n in notes)
+        if (n.instrument == instrument || (n.instrument == null && instrument == 'guitar')) n,
+    ];
+  }
+
   Map<String, Object?> toJson() => {
     'notes': [for (final n in notes) n.toJson()],
     'sections': [for (final s in sections) s.toJson()],
+    if (instruments.isNotEmpty) 'instruments': instruments,
   };
 
   factory Melody.fromJson(Map<String, Object?> json) {
     final rawNotes = json['notes'];
     final rawSections = json['sections'];
+    final rawInstruments = json['instruments'];
     if (rawNotes is! List) {
       throw FormatException('Expected list for melody.notes: $rawNotes');
     }
@@ -353,9 +393,19 @@ final class Melody {
       sections.add(MelodySection.fromJson(Map<String, Object?>.from(item)));
     }
 
+    final instruments = <String>[];
+    if (rawInstruments is List) {
+      for (final item in rawInstruments) {
+        if (item is String && item.isNotEmpty && !instruments.contains(item.toLowerCase())) {
+          instruments.add(item.toLowerCase());
+        }
+      }
+    }
+
     return Melody._(
       notes: List<MelodyNote>.unmodifiable(notes),
       sections: List<MelodySection>.unmodifiable(sections),
+      instruments: List<String>.unmodifiable(instruments),
     );
   }
 
@@ -363,7 +413,9 @@ final class Melody {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! Melody) return false;
-    if (notes.length != other.notes.length || sections.length != other.sections.length) {
+    if (notes.length != other.notes.length ||
+        sections.length != other.sections.length ||
+        instruments.length != other.instruments.length) {
       return false;
     }
     for (var i = 0; i < notes.length; i++) {
@@ -372,12 +424,17 @@ final class Melody {
     for (var i = 0; i < sections.length; i++) {
       if (sections[i] != other.sections[i]) return false;
     }
+    for (var i = 0; i < instruments.length; i++) {
+      if (instruments[i] != other.instruments[i]) return false;
+    }
     return true;
   }
 
   @override
-  int get hashCode => Object.hash(Object.hashAll(notes), Object.hashAll(sections));
+  int get hashCode =>
+      Object.hash(Object.hashAll(notes), Object.hashAll(sections), Object.hashAll(instruments));
 
   @override
-  String toString() => 'Melody(notes: ${notes.length}, sections: ${sections.length})';
+  String toString() =>
+      'Melody(notes: ${notes.length}, sections: ${sections.length}${instruments.isEmpty ? '' : ', instruments: $instruments'})';
 }

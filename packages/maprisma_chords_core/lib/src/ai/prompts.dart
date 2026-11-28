@@ -654,13 +654,14 @@ GuitarCoachResult parseGuitarCoachAnswer(String raw) {
 // High-level AI facade using Maprisma's shared helper settings
 // ---------------------------------------------------------------------------
 
-/// Runs the Maprisma Guitar Chords AI prompts through the user's shared AI helper
-/// configured in `~/.config/maprisma-ai/settings.json`.
+/// Runs the Maprisma Guitar Chords AI prompts through either the app's selected AI agent/LLM
+/// (`ai_helper`) or the shared AI helper configured in `~/.config/maprisma-ai/settings.json`.
 final class ChordsAi {
   ChordsAi({
     Map<String, String>? environment,
     String? sharedSettingsFile,
     AskRunner? runner,
+    String? Function()? helperOverride,
     Future<String> Function(String helperId, String prompt)? askOverride,
     Future<List<Map<String, dynamic>>> Function()? statesOverride,
   }) : _env = environment ?? Platform.environment,
@@ -673,24 +674,38 @@ final class ChordsAi {
              home: userHome(environment ?? Platform.environment),
              environment: environment ?? Platform.environment,
            ),
+       _helperOverride = helperOverride,
        _askOverride = askOverride,
        _statesOverride = statesOverride;
 
   final Map<String, String> _env;
   final String _sharedSettingsFile;
   final AskRunner _runner;
+  final String? Function()? _helperOverride;
   final Future<String> Function(String helperId, String prompt)? _askOverride;
   final Future<List<Map<String, dynamic>>> Function()? _statesOverride;
 
   void cancel() => _runner.cancel();
 
+  /// The helper ID configured in Maprisma Settings › AI (`~/.config/maprisma-ai/settings.json`), if any.
+  String? get sharedHelperId => readSharedHelper(_sharedSettingsFile);
+
+  /// Discovers all installed & ready AI agents and local LLMs.
+  Future<List<Map<String, dynamic>>> listHelpers() async =>
+      await (_statesOverride?.call() ?? helperStates(userHome(_env), _env));
+
   Future<String> _resolveHelper() async {
-    final states =
-        await (_statesOverride?.call() ?? helperStates(userHome(_env), _env));
+    final states = await listHelpers();
     final ready = [
       for (final s in states)
         if (s['signed_in'] == true && s['id'] is String) s['id'] as String,
     ];
+    final preferred = _helperOverride?.call()?.trim();
+    if (preferred != null && preferred.isNotEmpty && preferred != 'shared') {
+      if (ready.contains(preferred)) return preferred;
+      // Allow explicit direct local LLM ids even if discovery raced with startup.
+      if (preferred.startsWith('llama:') || preferred.startsWith('ollama:')) return preferred;
+    }
     final choice = readSharedHelper(_sharedSettingsFile);
     final selected = resolveSharedHelper(choice, ready);
     if (selected == null) {

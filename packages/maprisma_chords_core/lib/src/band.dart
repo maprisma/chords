@@ -157,6 +157,74 @@ List<BassTabNote> mapBassTab(List<BassNote> notes, {int transpose = 0, int maxFr
   return out;
 }
 
+/// Standard 4-string violin open strings: G3 (55), D4 (62), A4 (69), E5 (76).
+const List<int> standardViolinTuning = [55, 62, 69, 76];
+
+/// One violin note placed on a 4-string violin (`string` `0..3`: G, D, A, E).
+final class ViolinNote {
+  const ViolinNote({
+    required this.start,
+    required this.end,
+    required this.string,
+    required this.semitones,
+    required this.midi,
+    required this.velocity,
+  });
+
+  final double start;
+  final double end;
+  final int string;
+
+  /// Semitones above the open string (`0` = open string).
+  final int semitones;
+  final int midi;
+  final double velocity;
+
+  double get duration => end - start;
+
+  /// Approximate violin hand position (`0` = open, `1` = 1st pos, `3` = 3rd pos, `5` = 5th pos…).
+  int get position {
+    if (semitones == 0) return 0;
+    if (semitones <= 7) return 1;
+    if (semitones <= 11) return 3;
+    if (semitones <= 15) return 5;
+    return 7;
+  }
+}
+
+/// Maps melodic notes onto a 4-string violin (`G3, D4, A4, E5`), preferring first position
+/// and smooth string continuity.
+List<ViolinNote> mapViolinNotes(List<({double start, double end, int midi, double velocity})> notes, {int transpose = 0}) {
+  final out = <ViolinNote>[];
+  int? lastSemi;
+  int? lastString;
+  for (final n in notes) {
+    final target = n.midi + transpose;
+    int? bestStr, bestSemi;
+    var bestCost = double.infinity;
+    for (var s = 0; s < 4; s++) {
+      final semi = target - standardViolinTuning[s];
+      if (semi < 0 || semi > 24) continue;
+      // Strongly prefer open strings & 1st position (0..7 semitones), then smooth shifts.
+      var cost = semi == 0 ? 0.0 : (semi <= 7 ? 0.5 + semi * 0.15 : 2.5 + (semi - 7) * 0.45);
+      if (lastSemi != null && lastString != null) {
+        cost += (semi - lastSemi).abs() * 0.28 + (s - lastString).abs() * 0.25;
+      }
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestStr = s;
+        bestSemi = semi;
+      }
+    }
+    if (bestStr != null && bestSemi != null) {
+      out.add(ViolinNote(start: n.start, end: n.end, string: bestStr, semitones: bestSemi, midi: target, velocity: n.velocity));
+      lastSemi = bestSemi;
+      lastString = bestStr;
+    }
+  }
+  return out;
+}
+
 /// Percussion kit piece detected by HPSS.
 enum DrumKind {
   kick,

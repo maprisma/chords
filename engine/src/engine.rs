@@ -539,7 +539,7 @@ impl Engine {
             };
             match (start, end, kind) {
                 (Some(s), Some(e), Some(k)) if s.is_finite() && s >= 0.0 && e.is_finite() && e >= s => {
-                    out.push(analysis::melody::Section { start: s, end: e, kind: k });
+                    out.push(analysis::melody::Section { start: s, end: e, kind: k, instrument: None });
                 }
                 _ => return err(ErrorCode::BadRequest, "invalid entry in `sections`"),
             }
@@ -587,7 +587,7 @@ impl Engine {
         let chords = req_chords.or(cached_chords);
         let sections = req_sections.or(cached_sections);
         let tuning = req_tuning.or(cached_tuning);
-        let mel = sections.map(|sections| analysis::melody::Melody { notes: Vec::new(), sections });
+        let mel = sections.map(|sections| analysis::melody::Melody { notes: Vec::new(), sections, instruments: Vec::new() });
         let job = self.begin_job()?;
         let out = self.out.clone();
         let t2 = track.clone();

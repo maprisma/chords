@@ -405,7 +405,9 @@ Future<List<Map<String, dynamic>>> helperStates(
       'verified': h.verified,
     });
   }
+  final seenLocal = <String>{};
   for (final m in pi?.local ?? const <LocalModel>[]) {
+    seenLocal.add('${m.port}|${m.model}');
     if (m.provider == pi!.provider && m.model == pi.model) continue;
     out.add({
       'id': localHelperId(m),
@@ -418,6 +420,51 @@ Future<List<Map<String, dynamic>>> helperStates(
       'verified': true,
     });
   }
+
+  // Direct local LLM servers (llama-server on :8080, Ollama on :11434) when trusted & running.
+  if (portIsTrusted(8080) == true) {
+    final res = await localJson('GET', '127.0.0.1', 8080, '/v1/models');
+    final data = res is Map ? res['data'] : null;
+    if (data is List) {
+      for (final item in data.whereType<Map>()) {
+        final id = '${item['id'] ?? ''}'.trim();
+        if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
+        if (!seenLocal.add('8080|$id')) continue;
+        out.add({
+          'id': 'llama:$id',
+          'name': 'Local LLM · $id',
+          'installed': true,
+          'signed_in': true,
+          'local': true,
+          'login': '',
+          'note': 'Direct local llama-server model (127.0.0.1:8080).',
+          'verified': true,
+        });
+      }
+    }
+  }
+  if (portIsTrusted(11434) == true) {
+    final res = await localJson('GET', '127.0.0.1', 11434, '/api/tags');
+    final models = res is Map ? res['models'] : null;
+    if (models is List) {
+      for (final item in models.whereType<Map>()) {
+        final id = '${item['name'] ?? item['model'] ?? ''}'.trim();
+        if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
+        if (!seenLocal.add('11434|$id')) continue;
+        out.add({
+          'id': 'ollama:$id',
+          'name': 'Ollama · $id',
+          'installed': true,
+          'signed_in': true,
+          'local': true,
+          'login': '',
+          'note': 'Direct local Ollama model (127.0.0.1:11434).',
+          'verified': true,
+        });
+      }
+    }
+  }
+
   return out;
 }
 
@@ -871,6 +918,7 @@ final class AskRunner {
   final Map<String, String> environment;
 
   Process? _running;
+  Socket? _activeSocket;
   var _cancelled = false;
   var _busy = false;
   bool get busy => _busy;
@@ -882,6 +930,8 @@ final class AskRunner {
     _cancelled = true;
     final proc = _running;
     if (proc != null) _killGroup(proc);
+    _activeSocket?.destroy();
+    _activeSocket = null;
   }
 
   static void _killGroup(Process proc) {
@@ -898,6 +948,9 @@ final class AskRunner {
     _busy = true;
     _cancelled = false;
     try {
+      if (helperId.startsWith('llama:') || helperId.startsWith('ollama:')) {
+        return await _runDirectLocalLlm(helperId, prompt, timeout);
+      }
       final helper = helperFor(helperId);
       if (helper == null) throw AskError('unknown helper');
       final local = localModelOf(helperId, home);
@@ -1152,6 +1205,100 @@ final class AskRunner {
       _running = null;
       await removeWork(work);
     }
+  }
+
+  /// Sends a single chat-completion request directly to a trusted local llama-server (:8080)
+  /// or Ollama (:11434) instance over loopback HTTP.
+  Future<String> _runDirectLocalLlm(String helperId, String prompt, Duration timeout) async {
+    final isOllama = helperId.startsWith('ollama:');
+    final model = helperId.substring(isOllama ? 7 : 6);
+    if (!_name.hasMatch(model)) throw AskError('unknown local model');
+    final port = isOllama ? 11434 : 8080;
+    const host = '127.0.0.1';
+    if (portIsTrusted(port) != true) {
+      throw AskError('the local LLM server on port $port is not running');
+    }
+    final path = isOllama ? '/api/chat' : '/v1/chat/completions';
+    final payload = isOllama
+        ? {
+            'model': model,
+            'stream': false,
+            'messages': [
+              {'role': 'user', 'content': prompt},
+            ],
+          }
+        : {
+            'model': model,
+            'stream': false,
+            'temperature': 0.2,
+            'messages': [
+              {'role': 'user', 'content': prompt},
+            ],
+          };
+    final data = utf8.encode(jsonEncode(payload));
+    final head =
+        'POST $path HTTP/1.0\r\nHost: $host\r\nAccept: application/json\r\n'
+        'Content-Type: application/json\r\nContent-Length: ${data.length}\r\n'
+        'Connection: close\r\n\r\n';
+    final reply = BytesBuilder(copy: false);
+    Socket? socket;
+    try {
+      socket = _activeSocket = await Socket.connect(host, port, timeout: const Duration(seconds: 5));
+      if (_cancelled) {
+        socket.destroy();
+        throw AskError('cancelled');
+      }
+      socket.add([...utf8.encode(head), ...data]);
+      await () async {
+        await for (final chunk in socket!) {
+          if (_cancelled) throw AskError('cancelled');
+          reply.add(chunk);
+          if (reply.length > maxAnswerBytes * 2) throw AskError('the answer is too long');
+        }
+      }().timeout(timeout, onTimeout: () => throw AskError('no answer in time'));
+    } on AskError {
+      rethrow;
+    } on Object catch (e) {
+      if (_cancelled) throw AskError('cancelled');
+      throw AskError('local LLM request failed: $e');
+    } finally {
+      socket?.destroy();
+      _activeSocket = null;
+    }
+    final bytes = reply.takeBytes();
+    var split = -1;
+    for (var i = 0; i + 3 < bytes.length; i++) {
+      if (bytes[i] == 13 && bytes[i + 1] == 10 && bytes[i + 2] == 13 && bytes[i + 3] == 10) {
+        split = i;
+        break;
+      }
+    }
+    if (split < 0) throw AskError('invalid reply from local LLM');
+    final lines = latin1.decode(bytes.sublist(0, split)).split('\r\n');
+    final status = lines.first.split(' ');
+    final code = status.length >= 2 ? int.tryParse(status[1]) : null;
+    if (code == null || code >= 300) throw AskError('local LLM returned HTTP ${code ?? "error"}');
+    var body = bytes.sublist(split + 4);
+    if (lines.skip(1).any((l) => l.toLowerCase().startsWith('transfer-encoding:') && l.toLowerCase().contains('chunked'))) {
+      final un = unchunk(body);
+      if (un == null) throw AskError('invalid chunked reply from local LLM');
+      body = un;
+    }
+    final decoded = jsonDecode(utf8.decode(body, allowMalformed: true));
+    if (decoded is! Map) throw AskError('invalid JSON reply from local LLM');
+    String? content;
+    if (isOllama) {
+      final msg = decoded['message'];
+      if (msg is Map && msg['content'] is String) content = msg['content'] as String;
+    } else {
+      final choices = decoded['choices'];
+      if (choices is List && choices.isNotEmpty && choices.first is Map) {
+        final msg = (choices.first as Map)['message'];
+        if (msg is Map && msg['content'] is String) content = msg['content'] as String;
+      }
+    }
+    if (content == null || content.trim().isEmpty) throw AskError('empty reply from local LLM');
+    return content;
   }
 
   static int _fileSize(String path) {

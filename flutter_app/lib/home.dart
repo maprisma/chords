@@ -316,12 +316,19 @@ class ChordsHomeState extends State<ChordsHome> {
       settings: widget.settings,
       onBack: back,
       onOpenSheet: () => open(Section.sheet),
+      onOpenSettings: () => open(Section.settings),
       initialPrompt: _askPrompt,
       initialCategory: _askCategory,
       promptTrigger: _askTrigger,
     ),
     Section.help => HelpPage(onBack: back, onGoLibrary: () => open(Section.library)),
-    Section.settings => ChordsSettingsPage(key: const ValueKey('settings-page'), settings: widget.settings, onSetting: widget.onSetting, onBack: back),
+    Section.settings => ChordsSettingsPage(
+      key: const ValueKey('settings-page'),
+      settings: widget.settings,
+      onSetting: widget.onSetting,
+      onBack: back,
+      ai: model.services.ai,
+    ),
   };
 
   @override

@@ -119,14 +119,40 @@ List<SoloTab> soloTabs(Melody? melody, {required int capo, int transpose = 0, do
 /// A labelled stretch of the timeline: a sheet section ([name]), or detected solo [number] of
 /// [solos] (its label is made when it is shown, in the language of the moment).
 class TimelineSpan {
-  const TimelineSpan(this.start, this.end, this.name, {this.solo = false, this.number = 0, this.solos = 0});
+  const TimelineSpan(this.start, this.end, this.name, {this.solo = false, this.number = 0, this.solos = 0, this.instrument});
   final double start, end;
   final String name;
   final bool solo;
   final int number, solos;
+  final String? instrument;
 
-  String get label => number == 0 ? name : (solos == 1 ? tr('Solo') : trf('Solo {0}', [number]));
+  String get label {
+    if (number == 0) return name;
+    final base = solos == 1 ? tr('Solo') : trf('Solo {0}', [number]);
+    final inst = instrument;
+    if (inst == null || inst.isEmpty) return base;
+    return '${instrumentDisplayName(inst)} · $base';
+  }
 }
+
+/// Human-readable translated name of a timeline instrument id
+/// (`all`, `guitar`, `guitar1`, `guitar2`, `violin`, `saxophone`, `trumpet`, `flute`, `keys`, `bass`, `lead`).
+String instrumentDisplayName(String id) => switch (id) {
+  'all' => tr('All'),
+  'guitar' => tr('Guitar'),
+  'guitar1' => tr('Guitar 1'),
+  'guitar2' => tr('Guitar 2'),
+  'violin' => tr('Violin'),
+  'saxophone' => tr('Saxophone'),
+  'trumpet' => tr('Trumpet'),
+  'flute' => tr('Flute'),
+  'keys' => tr('Keys'),
+  'bass' => tr('Bass'),
+  _ => tr('Lead'),
+};
+
+/// Whether a timeline instrument id is a 6-string guitar voice (`guitar`, `guitar1`, `guitar2`).
+bool isGuitarInstrument(String id) => id == 'guitar' || id == 'guitar1' || id == 'guitar2';
 
 SheetResult computeSheet(Song base, SheetOptions o) {
   // the sheet without the recording's timeline (that one sounds; it is mapped below)
@@ -731,10 +757,15 @@ class ChordsModel extends ChangeNotifier {
     corrections = null;
     editing = false;
     previewChord = null;
+    soloInstrument = 'all';
+    notationInstrument = null;
     notifyListeners();
-    // Songs analysed before melody/band detection existed get their solo & band filled in
+    // Songs analysed before melody/band/per-instrument detection existed get filled in
     // automatically without touching the chords or sheet.
-    if (!busy && analysis != null && (analysis!.melody == null || analysis!.band == null) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
+    final needsMelody = analysis != null &&
+        (analysis!.melody == null || (analysis!.melody!.notes.length >= 20 && analysis!.melody!.instruments.isEmpty));
+    final needsBand = analysis != null && analysis!.band == null;
+    if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
     }
   }
@@ -918,6 +949,27 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Selected instrument filter on the Practice Timeline (`'all'` by default).
+  String soloInstrument = 'all';
+
+  /// Optional independent instrument filter for the Notation transcript (`null` = follows [soloInstrument]).
+  String? notationInstrument;
+
+  /// Effective instrument rendered by the Notation transcript lane.
+  String get effectiveNotationInstrument => notationInstrument ?? soloInstrument;
+
+  void setSoloInstrument(String instrument) {
+    if (instrument == soloInstrument) return;
+    soloInstrument = instrument;
+    notifyListeners();
+  }
+
+  void setNotationInstrument(String? instrument) {
+    if (instrument == notationInstrument) return;
+    notationInstrument = instrument;
+    notifyListeners();
+  }
+
   void setTimelineSeconds(double s) {
     if (!timelineZooms.contains(s) || s == timelineSeconds) return;
     timelineSeconds = s;
@@ -965,7 +1017,8 @@ class ChordsModel extends ChangeNotifier {
     try {
       await _ensureLoaded(id);
       if (_disposed || _melodyCancelled || currentId != id || busy) return;
-      final Melody? m = initial.melody == null ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
+      final needsMelody = initial.melody == null || (initial.melody!.notes.length >= 20 && initial.melody!.instruments.isEmpty);
+      final Melody? m = needsMelody ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
       if (_disposed || _melodyCancelled) return;
       BandAnalysis? b;
       if (initial.band == null) {
@@ -984,7 +1037,8 @@ class ChordsModel extends ChangeNotifier {
       // Re-read from disk so any AI chord corrections applied meanwhile are kept.
       final latest = library.readAnalysis(id);
       if (latest == null) return;
-      final updated = latest.copyWith(melody: m ?? latest.melody, band: b ?? latest.band);
+      final useMelody = m != null && (latest.melody == null || latest.melody!.notes.isEmpty || m.notes.isNotEmpty) ? m : latest.melody;
+      final updated = latest.copyWith(melody: useMelody, band: b ?? latest.band);
       library.writeAnalysis(id, updated);
       if (!_disposed && currentId == id) {
         analysis = updated;
@@ -1340,6 +1394,15 @@ class PracticeController extends ChangeNotifier {
   List<BassTabNote> bassTab = const [];
   List<DrumHit> drums = const [];
 
+  /// Per-instrument solo timelines (e.g. `guitar`, `violin`, `keys`, `bass`) and note counts.
+  List<String> soloInstruments = const [];
+  Map<String, int> instrumentCounts = const {};
+  Map<String, List<TabNote>> tabByInstrument = const {};
+  Map<String, List<bool>> inTalkByInstrument = const {};
+  Map<String, List<MelodyNote>> melodyByInstrument = const {};
+  List<ViolinNote> violinNotes = const [];
+  List<bool> violinInTalk = const [];
+
   /// Beats per bar (4/4).
   static const beatsPerBar = 4;
 
@@ -1386,31 +1449,10 @@ class PracticeController extends ChangeNotifier {
 
   void _retimeSolo(ChordsModel m, SheetResult s) {
     final melody = hasAudio ? m.analysis?.melody : null;
-    if (melody == null || melody.notes.isEmpty) {
-      tab = const [];
-      inTalk = const [];
-      solos = const [];
-      talks = [
-        for (final x in melody?.sections ?? const <MelodySection>[])
-          if (x.kind == MelodySectionKind.speech) x,
-      ];
-    } else {
-      final speech = [
-        for (final x in melody.sections)
-          if (x.kind == MelodySectionKind.speech) x,
-      ];
-      var notes = melody.notes;
-      final easy = m._easyTempo;
-      if (easy != null && easy > 0) notes = TabMapper.simplify(notes, tempoBpm: easy);
-      tab = TabMapper.map(notes, capo: s.capo.clamp(0, 12), transpose: m.options.transpose.clamp(-24, 24), dropOutOfRange: true);
-      // notes while someone talks stay, shown dimmed and never lit
-      inTalk = [for (final n in tab) speech.any((x) => x.containsTime(n.start))];
-      solos = melody.soloSections;
-      talks = [
-        for (final x in melody.sections)
-          if (x.kind == MelodySectionKind.speech) x,
-      ];
-    }
+    final speech = [
+      for (final x in melody?.sections ?? const <MelodySection>[])
+        if (x.kind == MelodySectionKind.speech) x,
+    ];
     final band = hasAudio ? m.analysis?.band : null;
     if (band == null) {
       isBand = false;
@@ -1421,8 +1463,106 @@ class PracticeController extends ChangeNotifier {
       bassTab = mapBassTab(band.bass, transpose: m.options.transpose.clamp(-24, 24));
       drums = band.drums;
     }
+
+    final counts = <String, int>{};
+    final tabsMap = <String, List<TabNote>>{};
+    final talksMap = <String, List<bool>>{};
+    final melMap = <String, List<MelodyNote>>{};
+    final instOrder = <String>[];
+
+    if (melody == null || melody.notes.isEmpty) {
+      tab = const [];
+      inTalk = const [];
+      solos = const [];
+      talks = speech;
+      violinNotes = const [];
+      violinInTalk = const [];
+    } else {
+      var notes = melody.notes;
+      final easy = m._easyTempo;
+      if (easy != null && easy > 0) notes = TabMapper.simplify(notes, tempoBpm: easy);
+      final capo = s.capo.clamp(0, 12);
+      final trShift = m.options.transpose.clamp(-24, 24);
+      tab = TabMapper.map(notes, capo: capo, transpose: trShift, dropOutOfRange: true);
+      // notes while someone talks stay, shown dimmed and never lit
+      inTalk = [for (final n in tab) speech.any((x) => x.containsTime(n.start))];
+      solos = melody.soloSections;
+      talks = speech;
+
+      // Determine available solo instruments from melody metadata or note tags.
+      final found = <String>[];
+      for (final inst in melody.instruments) {
+        if (!found.contains(inst)) found.add(inst);
+      }
+      for (final n in notes) {
+        final inst = n.instrument;
+        if (inst != null && !found.contains(inst)) found.add(inst);
+      }
+      if (found.isEmpty && tab.isNotEmpty) found.add('guitar');
+
+      for (final inst in found) {
+        final filtered = [
+          for (final n in notes)
+            if (n.instrument == inst || (n.instrument == null && inst == 'guitar')) n,
+        ];
+        if (filtered.isEmpty) continue;
+        final transposedMel = [
+          for (final n in filtered)
+            if (n.midi + trShift >= 0 && n.midi + trShift <= 127) n.transpose(trShift),
+        ];
+        melMap[inst] = transposedMel;
+        counts[inst] = filtered.length;
+        instOrder.add(inst);
+        if (inst == 'violin') {
+          violinNotes = mapViolinNotes(
+            [for (final n in filtered) (start: n.start, end: n.end, midi: n.midi, velocity: n.velocity)],
+            transpose: trShift,
+          );
+          violinInTalk = [for (final n in violinNotes) speech.any((x) => x.containsTime(n.start))];
+        } else if (isGuitarInstrument(inst)) {
+          final tInst = TabMapper.map(filtered, capo: capo, transpose: trShift, dropOutOfRange: true);
+          tabsMap[inst] = tInst;
+          talksMap[inst] = [for (final n in tInst) speech.any((x) => x.containsTime(n.start))];
+        }
+      }
+      if (!found.contains('violin')) {
+        violinNotes = const [];
+        violinInTalk = const [];
+      }
+    }
+    if (bassTab.isNotEmpty) {
+      counts['bass'] = bassTab.length;
+      if (!instOrder.contains('bass')) instOrder.add('bass');
+    }
+
+    soloInstruments = instOrder;
+    instrumentCounts = counts;
+    tabByInstrument = tabsMap;
+    inTalkByInstrument = talksMap;
+    melodyByInstrument = melMap;
+
+    // Reset filter if the previously selected instrument is no longer available.
+    if (m.soloInstrument != 'all' && !soloInstruments.contains(m.soloInstrument)) {
+      m.soloInstrument = 'all';
+    }
+    if (m.notationInstrument != null && m.notationInstrument != 'all' && !soloInstruments.contains(m.notationInstrument)) {
+      m.notationInstrument = null;
+    }
+
     if (hasAudio) {
-      spans = [for (var i = 0; i < solos.length; i++) TimelineSpan(solos[i].start, solos[i].end, '', solo: true, number: i + 1, solos: solos.length)];
+      final multiSolo = {for (final x in solos) ?x.instrument}.length > 1;
+      spans = [
+        for (var i = 0; i < solos.length; i++)
+          TimelineSpan(
+            solos[i].start,
+            solos[i].end,
+            '',
+            solo: true,
+            number: i + 1,
+            solos: solos.length,
+            instrument: multiSolo ? solos[i].instrument : null,
+          ),
+      ];
     } else {
       // the clock plays the sheet's chords one bar each: a section spans its chords
       final bar = timeline.isEmpty ? 0.0 : timeline.first.duration;
@@ -1435,6 +1575,69 @@ class PracticeController extends ChangeNotifier {
       }
       spans = out;
     }
+  }
+
+  /// Tab notes for [instrument] (`'all'` returns the full [tab]).
+  List<TabNote> tabFor(String instrument) => instrument == 'all' ? tab : (tabByInstrument[instrument] ?? const []);
+
+  /// Per-note talking flags matching [tabFor].
+  List<bool> inTalkFor(String instrument) => instrument == 'all' ? inTalk : (inTalkByInstrument[instrument] ?? const []);
+
+  /// Melodic notes for [instrument] (for Violin / Keys / Notation transcript).
+  List<MelodyNote> melodyFor(String instrument) => melodyByInstrument[instrument] ?? const [];
+
+  /// Active note index in [list] at time [t] (ignoring talking notes).
+  int tabNoteAt(List<TabNote> list, List<bool> talkingFlags, double t) {
+    var lo = 0, hi = list.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (list[mid].start <= t + 1e-6) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    for (var i = found; i >= 0 && i > found - 4; i--) {
+      if (t < list[i].end && !(i < talkingFlags.length && talkingFlags[i])) return i;
+    }
+    return -1;
+  }
+
+  /// Active violin note index in [violinNotes] at [t], or -1.
+  int violinNoteAt(double t) {
+    var lo = 0, hi = violinNotes.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (violinNotes[mid].start <= t + 1e-6) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    for (var i = found; i >= 0 && i > found - 4; i--) {
+      if (t < violinNotes[i].end && !(i < violinInTalk.length && violinInTalk[i])) return i;
+    }
+    return -1;
+  }
+
+  /// Active melody note index in [list] at [t], or -1.
+  int melodyNoteAt(List<MelodyNote> list, double t) {
+    var lo = 0, hi = list.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (list[mid].start <= t + 1e-6) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    for (var i = found; i >= 0 && i > found - 4; i--) {
+      if (t < list[i].end) return i;
+    }
+    return -1;
   }
 
   /// The tab note sounding at [t] (index into [tab]), -1 when none; notes while someone

@@ -90,7 +90,7 @@ pub fn analyse_band(
         None => beats::beats(x, rate, cancel)?.beats,
     };
     let chords = chords.unwrap_or_default();
-    let mel = melody.unwrap_or(melody::Melody { notes: Vec::new(), sections: Vec::new() });
+    let mel = melody.unwrap_or_default();
     let tuning = match tuning_cents {
         Some(tc) => (tc / 100.0) as f32,
         None => spectrum::chroma(x, rate, cancel)?.tuning,

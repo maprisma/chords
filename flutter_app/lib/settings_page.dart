@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,10 +14,11 @@ import 'theme.dart';
 /// chords (left-handed diagrams, note names), practice (default speed), export (paper), AI and
 /// About.
 class ChordsSettingsPage extends StatelessWidget {
-  const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack});
+  const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack, this.ai});
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onBack;
+  final ChordsAi? ai;
 
   @override
   Widget build(BuildContext context) {
@@ -136,14 +138,10 @@ class ChordsSettingsPage extends StatelessWidget {
                   ),
                 ],
               ),
-              SettingsSection(
-                title: tr('AI'),
-                children: [
-                  SettingsItem(
-                    title: tr('AI helper'),
-                    description: tr('The one chosen in Maprisma Settings › AI, shared by every Maprisma app. Ask AI uses it to look up a song’s chords, check detected chords and give practice tips.'),
-                  ),
-                ],
+              _AiSettingsSection(
+                settings: settings,
+                onSetting: onSetting,
+                ai: ai,
               ),
               SettingsSection(
                 title: tr('About'),
@@ -156,6 +154,134 @@ class ChordsSettingsPage extends StatelessWidget {
                 ],
               ),
             ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Interactive AI settings section: lets the user pick any ready AI coding agent or local LLM
+/// (Claude Code, Codex, Gemini, Antigravity, pi local models, llama-server, Ollama) or follow
+/// Maprisma Settings › AI.
+class _AiSettingsSection extends StatefulWidget {
+  const _AiSettingsSection({required this.settings, required this.onSetting, this.ai});
+  final Map<String, dynamic> settings;
+  final void Function(String key, Object? value) onSetting;
+  final ChordsAi? ai;
+
+  @override
+  State<_AiSettingsSection> createState() => _AiSettingsSectionState();
+}
+
+class _AiSettingsSectionState extends State<_AiSettingsSection> {
+  List<Map<String, dynamic>>? _helpers;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    final ai = widget.ai;
+    if (ai == null) {
+      if (mounted) setState(() => _helpers = const []);
+      return;
+    }
+    if (mounted) setState(() => _loading = true);
+    try {
+      final list = await ai.listHelpers();
+      if (mounted) setState(() => _helpers = list);
+    } on Object {
+      if (mounted) setState(() => _helpers = const []);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final saved = (widget.settings['ai_helper'] as String?)?.trim();
+    final value = (saved == null || saved.isEmpty) ? 'shared' : saved;
+    final list = _helpers ?? const <Map<String, dynamic>>[];
+    final ready = [
+      for (final h in list)
+        if (h['signed_in'] == true && h['id'] is String) h,
+    ];
+    final sharedId = widget.ai?.sharedHelperId;
+    String? sharedName;
+    if (sharedId != null && sharedId.isNotEmpty) {
+      final match = list.where((h) => h['id'] == sharedId).firstOrNull;
+      sharedName = (match?['name'] as String?) ?? sharedId;
+    }
+    final choices = <(String, String)>[
+      (
+        'shared',
+        sharedName != null ? trf('Follow Maprisma Settings ({0})', [sharedName]) : tr('Follow Maprisma Settings'),
+      ),
+      for (final h in ready)
+        (
+          h['id'] as String,
+          () {
+            final raw = h['name'] as String? ?? h['id'] as String;
+            if (h['local'] == true && !raw.startsWith('Local LLM')) {
+              return trf('{0} (local LLM)', [raw]);
+            }
+            return raw;
+          }(),
+        ),
+    ];
+    if (!choices.any((c) => c.$1 == value)) {
+      choices.add((value, value));
+    }
+    final readyNames = [for (final h in ready) (h['name'] as String? ?? h['id'] as String)];
+    final statusText = _loading
+        ? tr('Checking available agents and local LLMs…')
+        : (readyNames.isEmpty
+              ? tr('No signed-in AI agent or running local LLM found. Sign in to an agent or start a local LLM server.')
+              : trf('Ready: {0}', [readyNames.join(', ')]));
+
+    return SettingsSection(
+      title: tr('AI'),
+      children: [
+        SettingsItem(
+          key: const ValueKey('settings-ai-helper'),
+          title: tr('AI agent & LLM'),
+          description: tr('Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and guitar coaching.'),
+          trailing: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: value,
+                isExpanded: true,
+                isDense: true,
+                items: [
+                  for (final (id, label) in choices)
+                    DropdownMenuItem(
+                      value: id,
+                      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null) widget.onSetting('ai_helper', v);
+                },
+              ),
+            ),
+          ),
+        ),
+        SettingsItem(
+          key: const ValueKey('settings-ai-status'),
+          title: tr('Available agents & LLMs'),
+          description: statusText,
+          trailing: IconButton(
+            key: const ValueKey('settings-ai-refresh'),
+            tooltip: tr('Refresh'),
+            onPressed: _loading ? null : () => unawaited(_refresh()),
+            icon: _loading
+                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh, size: 18),
           ),
         ),
       ],
