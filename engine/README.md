@@ -66,6 +66,7 @@ Events (no id): `{"event":"…", …fields}`.
 | `hello` | – | `version` (string), `formats` (`["wav","flac","mp3","ogg","oga","m4a","mp4","aac"]`), `youtube` (`true`) |
 | `load` | `path` (local file) **or** `url` (YouTube link) + `dest_dir` (absolute path, required with `url`) | `duration` (s), `sample_rate` (original Hz), `channels` (1 or 2), `audio_path` (absolute), `title` (only when known), `reused` (YouTube only: `true` when `dest_dir/audio.m4a` already existed and nothing was downloaded) |
 | `analyse` (also `analyze`) | – (current track) | see *Analysis result*; cached per track, a second call answers at once (but `busy` while a load runs) |
+| `melody` | – (current track) | `notes`, `sections` (see *Melody*): re-runs only the melody step (uses the cached beats when `analyse` ran) and updates the cached analysis; progress stage `melody`; `busy` / `no_track` like `analyse` |
 | `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs |
 | `pause` | – | `position` (s) |
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
@@ -92,7 +93,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 
 | event | fields | when |
 |---|---|---|
-| `progress` | `stage` (`download` \| `decode` \| `analyse`), `fraction` (0…1) | during `load` / `analyse`: on every 1 % step, and at least every 250 ms while a stage reports |
+| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody`), `fraction` (0…1) | during `load` / `analyse`: on every 1 % step, and at least every 250 ms while a stage reports |
 | `position` | `t` (s, 3 decimals), `playing` (bool) | every ~30 ms while playing, and after `play`, `pause`, `seek` and at the end |
 | `ended` | – | playback reached the end (no loop); a `position` with `playing:false` comes first |
 | `playback_error` | `error`: `{code:"no_audio_device", message}` | the audio stream failed while playing (device gone); playback stopped |
@@ -109,7 +110,9 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
  "beats":[0.51,1.01,…],
  "downbeats":[0.51,2.51,…],
  "chords":[{"start":0.0,"end":2.01,"label":"G","confidence":0.97},…],
- "tuning_cents":-1.0}
+ "tuning_cents":-1.0,
+ "melody":{"notes":[{"start":20.31,"end":20.55,"midi":64,"cents":-3.0,"velocity":0.82,"confidence":0.74},…],
+           "sections":[{"start":0.0,"end":20.1,"kind":"rhythm"},{"start":20.1,"end":27.4,"kind":"solo"},…]}}
 ```
 
 - `key` is `null` for silence. `root` is spelled the usual way for the key (`F#`, `Bb`,
@@ -123,6 +126,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
   the window can offer "half time".
 - `downbeats` is every 4th beat (4/4 assumed); the phase is where chord changes happen most.
 - `tuning_cents` is the estimated offset of the recording from A4 = 440 Hz (−50…+50).
+- `melody`: see *Melody* below.
 - All times are seconds with 3 decimals.
 
 ### Errors
@@ -223,6 +227,44 @@ trims leading silence (keeping 0.5 s) and trailing silence (keeping 1 s), writes
 6. **Key:** Krumhansl–Schmuckler (Krumhansl–Kessler profiles, Pearson correlation) on the
    duration-weighted beat chroma (treble + ½ bass).
 
+## Melody (lead line, `src/analysis/melody.rs`)
+
+Single notes of the lead line (a guitar solo, a sung melody) over the chords, our own code.
+
+- `notes[]`: `start`, `end` (s), `midi` (int, after the tuning correction), `cents` (offset of
+  the note's pitch from `midi`, −50…50), `velocity` (0…1, loudness against the song's loud
+  parts), `confidence` (0…1, how clearly the note stands out). Notes are ≥ 60 ms; vibrato and
+  bends stay one note; notes under confidence 0.2 are dropped; talking is removed.
+- `sections[]`: `start`, `end`, `kind` = `solo` (a lead line of ≥ 2 bars and ≥ 6 notes; a sung
+  melody counts as lead too), `speech` (talking, ≥ 1 s) or `rhythm` (the rest). Sections are
+  contiguous and cover 0 … duration; neighbours have different kinds.
+
+How:
+1. STFT 2048 / hop 441 (~20 ms) at 22050 Hz → spectral peaks (≤ 30 per frame) → tuning
+   estimate → **harmonic-sum salience** over E2–E6 in 10-cent bins (each peak votes for the
+   f0s it can be a harmonic of; weights 1, 1, 0.8, 0.64 … for harmonics 1–8; cos² spread
+   ±50 cents). Frames are processed in parallel; the whole step runs on its own thread next
+   to the chord analysis.
+2. **Voicing:** the best candidate must be loud enough (≥ 0.12 × the song's 95th percentile)
+   and prominent: ≥ 1.6 × (stay ≥ 1.25 ×) the best candidate that is not an octave, fifth or
+   twelfth away. A strummed chord has several equally strong pitches and stays unvoiced.
+3. **Viterbi** over the 5 best candidates of each voiced run (salience loss + 0.05 per
+   semitone jump).
+4. **Notes:** split at pitch moves ≥ 70 cents lasting ≥ 40 ms and at strong onsets (flux
+   z > 3); the pitch of a note is taken from its first half; a note that only appears when
+   the previous one fades (no new attack, < 75 % of its strength) is dropped (accompaniment).
+5. **Speech rejection** per phrase (notes < 0.25 s apart), 7 cues: mean |cents| > 15, median
+   note < 200 ms, median below G3, drift > 0.6 semitone over ±60 ms, ≥ 30 % glides, ≥ 50 %
+   swelling notes, < 75 % of the frames on the semitone grid. Talking = ≥ 3 cues of which
+   ≥ 2 about the pitch (1–2-note phrases: 2 cues, 1 about the pitch).
+6. **Sections** from the notes and the beats (bar = 4 beats; 2 s without beats).
+
+Measured (2026-11-28): Lotus Feet lesson (7:57, teacher talks and plays, E minor): 767 notes
+E2–G5, 99.5 % in the E-minor scale, 7 solo sections (53 s), 13 short phrases (18 notes)
+rejected as talking, the rest of the talking stays unvoiced. Stand by Me (2:58): 326 notes
+F#2–B5, 94 % in A major, 29 s solo (the sung melody), 36 s of the loose soul vocal taken as
+speech. Analyse time: 0.30 s for the lesson (chords alone 0.27 s).
+
 ## Playback (`src/player.rs`, `src/wsola.rs`)
 
 The player thread opens the default ALSA output on the first `play` of a track, at the
@@ -247,5 +289,6 @@ src/fsutil.rs         safe file writing (no symlinks, O_EXCL temp + rename, clea
 src/player.rs         cpal output, play/pause/seek/speed/loop, position events
 src/wsola.rs          WSOLA time stretch
 src/analysis/         spectrum.rs (STFT, peaks, tuning, chroma), beats.rs, chords.rs (templates,
-                      Viterbi, key), mod.rs (pipeline), synth.rs (test signals)
+                      Viterbi, key), melody.rs (lead line, sections), mod.rs (pipeline),
+                      synth.rs (test signals: chords, clicks, Karplus–Strong, speech-like)
 ```

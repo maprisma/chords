@@ -761,4 +761,18 @@ Future<void> main() async {
       expect(song.sections[2].lines.single.lyrics, 'e|-3-5-7-|');
     });
   });
+
+  test('speech sections from the engine parse and are not solo', () {
+    final m = Melody.fromJson({
+      'notes': [],
+      'sections': [
+        {'start': 0.0, 'end': 4.0, 'kind': 'speech'},
+        {'start': 4.0, 'end': 9.0, 'kind': 'solo'},
+      ],
+    });
+    expect(m.sections.first.kind, MelodySectionKind.speech);
+    expect(m.sections.first.isSolo, isFalse);
+    expect(m.soloSections, hasLength(1));
+    expect(Melody.fromJson(m.toJson()).sections.first.kind, MelodySectionKind.speech);
+  });
 }

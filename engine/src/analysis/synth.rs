@@ -104,3 +104,106 @@ pub fn click_track_eighths(bpm: f32, secs: f32, rate: u32) -> Vec<f32> {
     }
     x
 }
+
+/// Karplus–Strong plucked string at `freq` Hz for `secs` seconds.
+pub fn ks_pluck(freq: f32, secs: f32, rate: u32, amp: f32, seed: u32) -> Vec<f32> {
+    let n = (secs * rate as f32) as usize;
+    let period = (rate as f32 / freq).round().max(2.0) as usize;
+    let mut s = seed.max(1);
+    let mut buf: Vec<f32> = (0..period)
+        .map(|_| {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            (s >> 9) as f32 / (1u32 << 23) as f32 * 2.0 - 1.0
+        })
+        .collect();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = buf[i % period];
+        let b = buf[(i + 1) % period];
+        out.push(amp * a);
+        buf[i % period] = 0.996 * 0.5 * (a + b);
+    }
+    out
+}
+
+/// Mix `src` into `dst` starting at sample `at`.
+pub fn mix_at(dst: &mut Vec<f32>, src: &[f32], at: usize) {
+    if dst.len() < at + src.len() {
+        dst.resize(at + src.len(), 0.0);
+    }
+    for (i, v) in src.iter().enumerate() {
+        dst[at + i] += v;
+    }
+}
+
+/// Harmonic tone (8 harmonics, 1/h) whose pitch follows `midi_at(t)`.
+pub fn harmonic_tone(midi_at: impl Fn(f32) -> f32, secs: f32, rate: u32, amp: f32) -> Vec<f32> {
+    let n = (secs * rate as f32) as usize;
+    let mut phase = 0.0f64;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            let f = midi_hz(midi_at(t)) as f64;
+            phase += 2.0 * std::f64::consts::PI * f / rate as f64;
+            let env = (t / 0.02).min(1.0) * ((secs - t) / 0.02).clamp(0.0, 1.0);
+            let s: f64 = (1..=8).map(|h| (phase * h as f64).sin() / h as f64).sum();
+            amp * env * s as f32 * 0.5
+        })
+        .collect()
+}
+
+/// Speech-like signal: syllables with gliding pitch (male range) and the
+/// irregular pitch of a real voice (jitter ±30 cents at ~8 Hz), vowel
+/// formants, breath noise, syllabic amplitude and noisy consonants.
+pub fn speech_like(secs: f32, rate: u32, seed: u32) -> Vec<f32> {
+    let n = (secs * rate as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut seed = seed.max(1);
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 9) as f32 / (1u32 << 23) as f32
+    };
+    let mut t0 = 0.0f32;
+    let mut phase = 0.0f64;
+    while t0 < secs - 0.4 {
+        let syl = 0.15 + 0.2 * rnd();
+        let f_start = 95.0 + 60.0 * rnd();
+        let f_end = 95.0 + 60.0 * rnd();
+        let (f1, f2) = [(700.0, 1200.0), (400.0, 2000.0), (300.0, 900.0), (550.0, 1700.0)][(rnd() * 3.99) as usize];
+        let a = (t0 * rate as f32) as usize;
+        let len = (syl * rate as f32) as usize;
+        let (jp, jf) = (rnd() * std::f32::consts::TAU, 6.0 + 4.0 * rnd());
+        for i in 0..len {
+            if a + i >= n {
+                break;
+            }
+            let u = i as f32 / len as f32;
+            // Intonation: glide plus a hump in the middle.
+            let tt = i as f32 / rate as f32;
+            let jitter = 2f32.powf(0.3 * (2.0 * std::f32::consts::PI * jf * tt + jp).sin() / 12.0);
+            let f = (f_start + (f_end - f_start) * u + 25.0 * (std::f32::consts::PI * u).sin()) * jitter;
+            phase += 2.0 * std::f64::consts::PI * f as f64 / rate as f64;
+            let env = (std::f32::consts::PI * u).sin().powi(2);
+            let mut s = 0.0f32;
+            for h in 1..=40 {
+                let fh = f * h as f32;
+                if fh > 5000.0 {
+                    break;
+                }
+                let g = (-((fh - f1) / 150.0).powi(2)).exp() + 0.6 * (-((fh - f2) / 200.0).powi(2)).exp() + 0.05;
+                s += g * (phase * h as f64).sin() as f32;
+            }
+            out[a + i] += 0.3 * env * s + 0.04 * env * (rnd() * 2.0 - 1.0);
+        }
+        // A noisy consonant after the syllable.
+        let gap = 0.05 + 0.1 * rnd();
+        let b = a + len;
+        for i in 0..(gap * rate as f32) as usize {
+            if b + i < n {
+                out[b + i] += 0.05 * (rnd() * 2.0 - 1.0);
+            }
+        }
+        t0 += syl + gap;
+    }
+    out
+}

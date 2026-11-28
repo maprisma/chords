@@ -112,6 +112,11 @@ impl Engine {
                     self.out.reply(&req.id, Err(e));
                 }
             }
+            "melody" => {
+                if let Err(e) = self.start_melody(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
             "analyse" | "analyze" => {
                 if let Err(e) = self.start_analyse(&req) {
                     self.out.reply(&req.id, Err(e));
@@ -382,6 +387,42 @@ impl Engine {
             return err(ErrorCode::Internal, format!("thread: {e}"));
         }
         Ok(())
+    }
+
+    /// Re-run only the melody step on the current track (as a job).
+    fn start_melody(&self, req: &Request) -> EResult<()> {
+        if self.job.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            return err(ErrorCode::Busy, "another load or analyse is running");
+        }
+        let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(track) = track else { return err(ErrorCode::NoTrack, "no track loaded") };
+        let beats: Option<Vec<f64>> = track
+            .analysis
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|a| serde_json::from_value(a["beats"].clone()).ok());
+        let job = self.begin_job()?;
+        let out = self.out.clone();
+        let t2 = track.clone();
+        self.spawn_job(
+            "melody",
+            job,
+            req.id.clone(),
+            move |job| {
+                let mut progress = progress_sender(out, "melody");
+                analysis::analyse_melody(&track.mono, ANALYSIS_RATE, beats, &job.cancel, &mut progress).and_then(|m| {
+                    serde_json::to_value(m).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+                })
+            },
+            move |v: Value| {
+                // Keep the cached analysis in step.
+                if let Some(a) = t2.analysis.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                    a["melody"] = v.clone();
+                }
+                v
+            },
+        )
     }
 
     fn start_analyse(&self, req: &Request) -> EResult<()> {
@@ -687,6 +728,8 @@ mod tests {
         let h = Harness::new();
         h.send(r#"{"id":1,"cmd":"analyse"}"#);
         assert_eq!(h.reply(1)["error"]["code"], json!("no_track"));
+        h.send(r#"{"id":11,"cmd":"melody"}"#);
+        assert_eq!(h.reply(11)["error"]["code"], json!("no_track"));
         h.send(r#"{"id":2,"cmd":"play"}"#);
         assert_eq!(h.reply(2)["error"]["code"], json!("no_track"));
         h.send(r#"{"id":3,"cmd":"seek","position":3}"#);
@@ -756,6 +799,11 @@ mod tests {
         for k in ["start", "end", "label", "confidence"] {
             assert!(!c0[k].is_null(), "chord field {k}");
         }
+        assert!(a["melody"]["notes"].is_array() && a["melody"]["sections"].is_array(), "{a}");
+        h.send(r#"{"id":30,"cmd":"melody"}"#);
+        let m = h.reply(30);
+        assert_eq!(m["ok"], json!(true), "{m}");
+        assert!(m["sections"].as_array().unwrap().first().unwrap()["start"] == json!(0.0));
         // Second analyse is served from the cache.
         h.send(r#"{"id":3,"cmd":"analyse"}"#);
         assert_eq!(h.reply(3)["chords"], a["chords"]);

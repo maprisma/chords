@@ -2,6 +2,7 @@
 
 pub mod beats;
 pub mod chords;
+pub mod melody;
 pub mod spectrum;
 #[cfg(test)]
 pub mod synth;
@@ -37,10 +38,31 @@ pub struct Analysis {
     pub chords: Vec<ChordOut>,
     /// Estimated tuning offset in cents relative to A4 = 440 Hz.
     pub tuning_cents: f64,
+    /// Lead line (single notes) and solo / rhythm / speech sections.
+    pub melody: melody::Melody,
 }
 
 fn r3(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
+}
+
+/// Only the melody step (beats for the bar length are given or found).
+pub fn analyse_melody(
+    x: &[f32],
+    rate: u32,
+    beats: Option<Vec<f64>>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<melody::Melody> {
+    progress(0.0);
+    let beats = match beats {
+        Some(b) => b,
+        None => beats::beats(x, rate, cancel)?.beats,
+    };
+    progress(0.3);
+    let m = melody::melody(x, rate, &beats, cancel)?;
+    progress(1.0);
+    Ok(m)
 }
 
 /// Run the whole analysis. `progress(fraction)` reports 0..1.
@@ -52,10 +74,21 @@ pub fn analyse(
 ) -> EResult<Analysis> {
     let duration = x.len() as f64 / rate as f64;
     progress(0.0);
-    let chroma = spectrum::chroma(x, rate, cancel)?;
-    progress(0.4);
-    let br = beats::beats(x, rate, cancel)?;
-    progress(0.8);
+    // The melody transcription runs on its own thread, next to chroma and beats.
+    let (chroma, br, trans) = std::thread::scope(|sc| {
+        let mel = sc.spawn(|| melody::transcribe(x, rate, cancel));
+        let chords = (|| -> EResult<_> {
+            let c = spectrum::chroma(x, rate, cancel)?;
+            progress(0.3);
+            let b = beats::beats(x, rate, cancel)?;
+            progress(0.5);
+            Ok((c, b))
+        })();
+        let t = mel.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the melody"));
+        chords.and_then(|(c, b)| t.map(|t| (c, b, t)))
+    })?;
+    progress(0.9);
+    let mel = trans.with_sections(&br.beats);
     if cancel.load(Ordering::Relaxed) {
         return err(ErrorCode::Cancelled, "cancelled");
     }
@@ -175,6 +208,7 @@ pub fn analyse(
         downbeats,
         chords: chords_out,
         tuning_cents: (chroma.tuning as f64 * 100.0).round(),
+        melody: mel,
     })
 }
 

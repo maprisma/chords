@@ -11,9 +11,12 @@ const int maxMelodySections = 4096;
 /// Classification of a time span in a detected [Melody].
 enum MelodySectionKind {
   solo,
-  rhythm;
+  rhythm,
 
-  /// Parses `"solo"` or `"rhythm"`, throwing [FormatException] for anything else.
+  /// Talking (e.g. a teacher in a lesson) for at least a second; never shown as notes.
+  speech;
+
+  /// Parses `"solo"`, `"rhythm"` or `"speech"`, throwing [FormatException] for anything else.
   static MelodySectionKind parse(String value) {
     for (final k in values) {
       if (k.name == value) return k;
