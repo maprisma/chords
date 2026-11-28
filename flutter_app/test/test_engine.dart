@@ -38,6 +38,9 @@ class TestEngine implements EngineBackend {
   /// How long play() takes to answer (it reports playing first, as the engine does).
   Duration playDelay = Duration.zero;
 
+  /// The engine process dies on pause().
+  bool dieOnPause = false;
+
   /// How long pause() takes to answer.
   Duration pauseDelay = Duration.zero;
 
@@ -150,6 +153,13 @@ class TestEngine implements EngineBackend {
   Future<void> pause() async {
     calls.add('pause');
     await Future<void>.delayed(pauseDelay);
+    if (dieOnPause) {
+      // as the real client: the request fails at once, the exit event comes a moment later
+      _clock?.cancel();
+      playing = false;
+      Future<void>.delayed(const Duration(milliseconds: 20), die);
+      throw EngineError('process_exited', 'Engine closed stdout unexpectedly');
+    }
     playing = false;
     _clock?.cancel();
     if (!quietPause) _emit(PositionEvent(t: position, playing: false));

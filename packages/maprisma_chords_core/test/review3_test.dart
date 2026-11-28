@@ -307,4 +307,43 @@ Future<void> main() async {
       await sub.cancel();
     });
   });
+
+  test('round 4: a request right after the engine died never leaks an unhandled error (10 runs)', () async {
+    final tmp = Directory.systemTemp.createTempSync('chords-leak-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final script = File(p.join(tmp.path, 'engine.dart'))
+      ..writeAsStringSync(r'''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final req = jsonDecode(line) as Map<String, dynamic>;
+    if (req['cmd'] == 'pause') exit(1);
+    stdout.writeln(jsonEncode({'id': req['id'], 'ok': true, 'version': 'v', 'formats': [], 'youtube': false}));
+    await stdout.flush();
+  }
+}
+''');
+    final unhandled = <Object>[];
+    for (var trial = 0; trial < 10; trial++) {
+      await runZonedGuarded(() async {
+        final client = EngineClient(executable: Platform.resolvedExecutable, arguments: [script.path]);
+        await client.hello();
+        try {
+          await client.pause();
+        } on EngineError {
+          // as PracticeController does
+        }
+        try {
+          await client.captureStart(destDir: tmp.path);
+        } on EngineError {
+          // failed on the dead engine or a new one answered: both fine
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await client.dispose();
+      }, (e, _) => unhandled.add(e));
+    }
+    expect(unhandled, isEmpty);
+  });
 }

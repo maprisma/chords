@@ -69,6 +69,7 @@ class ChordsHomeState extends State<ChordsHome> {
 
   /// A page asked for on the command line before a song was open.
   Section? pendingPage;
+  int _launches = 0;
 
   /// The words of a start: `--page <name>`, a file or a YouTube link.
   void openWords(List<String> words) {
@@ -90,16 +91,20 @@ class ChordsHomeState extends State<ChordsHome> {
       if (page != null) open(page);
       return;
     }
-    // with a song to import, Sheet or Practice is the page for that song once it has opened;
-    // an import that fails or is cancelled leaves nothing behind
-    if (page == Section.sheet || page == Section.practice) {
-      pendingPage = page;
-    } else if (page != null) {
-      open(page);
+    if (page != null && page != Section.sheet && page != Section.practice) open(page);
+    // one import at a time (as a drop); another import running refuses it and keeps its page
+    if (model.busy) {
+      unawaited(imports.first());
+      return;
     }
-    for (final run in imports) {
-      unawaited(run().whenComplete(() => pendingPage = null));
-    }
+    if (imports.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+    // Sheet or Practice is the page for this song once it has opened; when this import ends
+    // (also failed or cancelled) its page is no longer waiting, unless a later start set one
+    final launch = ++_launches;
+    pendingPage = page == Section.sheet || page == Section.practice ? page : null;
+    unawaited(imports.first().whenComplete(() {
+      if (_launches == launch) pendingPage = null;
+    }));
   }
 
   @override

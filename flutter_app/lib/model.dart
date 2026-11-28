@@ -416,9 +416,17 @@ class ChordsModel extends ChangeNotifier {
         source: SongSource(kind: SourceKind.capture, url: url),
       );
       j.entryId = entry.id;
-      await practice?.pause();
+      final p = practice, wasPlaying = p?.playing ?? false;
+      await p?.pause();
       // cancelled, or the engine gone, while the practice paused: nothing to start
       if (j.cancelled) return;
+      if (wasPlaying && p?.error != null) {
+        // the pause failed (the engine died; that was already said): don't record on it
+        j.cancelled = true;
+        _discard(j.entryId);
+        _endJob();
+        return;
+      }
       await engine.captureStart(destDir: library.entryDir(entry.id), maxSeconds: maxCaptureSeconds, stopOnSilence: true);
       if (j.cancelled) {
         // Cancel came while the recording was starting: make sure it stops

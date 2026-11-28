@@ -372,6 +372,8 @@ final class EngineClient implements EngineBackend {
       throw EngineError('disposed', 'EngineClient was disposed during start');
     }
     _process = proc;
+    // a write stuck on the previous process must not hold up this one
+    _writes = Future.value();
     proc.stdin.done.ignore();
 
     // Drain stderr so the child never blocks on a full stderr pipe.
@@ -548,7 +550,9 @@ final class EngineClient implements EngineBackend {
     // listened to before anything is written: the process may end (and fail this request)
     // while the line is still being flushed, and that error must not go unhandled
     final limit = timeout ?? defaultTimeout;
-    final reply = completer.future.timeout(limit);
+    // `ignore()` gives the reply a handler at once (errors still reach `await reply` below), so
+    // a reply failing while the write is pending is not an unhandled error
+    final reply = completer.future.timeout(limit)..ignore();
 
     final payload = <String, Object?>{'id': id, 'cmd': cmd, ...params};
     try {
@@ -561,7 +565,6 @@ final class EngineClient implements EngineBackend {
       await write;
     } on Object catch (e) {
       _pending.remove(id);
-      reply.ignore();
       throw EngineError('process_exited', 'Failed writing to engine stdin: $e');
     }
 
