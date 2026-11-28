@@ -520,23 +520,23 @@ Future<void> main() async {
   });
 
   group('Beginner simplification', () {
-    test('drops notes shorter than an eighth at the given tempo (including IEEE-754 boundary)', () {
-      // At 120 BPM: quarter = 0.5 s, eighth = 0.25 s.
+    test('drops notes faster than 0.75 of an eighth at the given tempo (including IEEE-754 boundary)', () {
+      // At 120 BPM: quarter = 0.5 s, eighth = 0.25 s, threshold = 0.1875 s.
       final notes = [
-        _n(0.0, 0.10, 64), // 16th-ish -> dropped
-        _n(0.10, 0.35, 67), // exact 0.25 s (0.35 - 0.10 = 0.24999999999999997!) -> kept
-        _n(0.40, 0.64, 69), // 0.24 s < 0.25 s -> dropped
-        _n(0.70, 1.20, 71), // quarter 0.50 s -> kept
+        _n(0.00, 0.10, 64), // IOI 0.10 s (< 0.1875) -> dropped
+        _n(0.10, 0.2875, 67), // IOI 0.20 s, exact threshold dur (0.2875 - 0.10 = 0.18749999999999997) -> kept
+        _n(0.30, 0.45, 69), // IOI 0.16 s (< 0.1875) -> dropped at 120 BPM, kept at 180 BPM (thresh 0.125)
+        _n(0.46, 0.96, 71), // last note: quarter 0.50 s -> kept
       ];
 
       final simplified = TabMapper.simplify(notes, tempoBpm: 120.0);
       expect(simplified.map((n) => n.midi), [67, 71]);
 
-      // At 60 BPM (eighth = 0.50 s), only the 0.50 s note survives.
+      // At 60 BPM (eighth = 0.50 s, threshold = 0.375 s), only the 0.50 s note survives.
       final slow = TabMapper.simplify(notes, tempoBpm: 60.0);
       expect(slow.map((n) => n.midi), [71]);
 
-      // At 180 BPM (eighth = 0.1667 s), 0.24 s also survives.
+      // At 180 BPM (eighth = 0.1667 s, threshold = 0.125 s), 0.16 s IOI also survives.
       final fast = TabMapper.simplify(notes, tempoBpm: 180.0);
       expect(fast.map((n) => n.midi), [67, 69, 71]);
     });
@@ -644,6 +644,7 @@ Future<void> main() async {
       final exported = ChordPro.write(
         song,
         melody: melody,
+        melodyTranspose: 0,
         barStarts: const [0.0, 4.0, 5.0, 12.0],
       );
 
@@ -686,7 +687,7 @@ Future<void> main() async {
       );
       final song = Song(title: 'Acoustic');
       expect(ChordPro.writeSoloTabs(rhythmOnly), isEmpty);
-      expect(ChordPro.write(song, melody: rhythmOnly), equals(ChordPro.write(song)));
+      expect(ChordPro.write(song, melody: rhythmOnly, melodyTranspose: 0), equals(ChordPro.write(song)));
 
       final oorSolo = Melody(
         notes: [_n(0.0, 0.5, 20), _n(0.5, 1.0, 110)],
@@ -774,5 +775,230 @@ Future<void> main() async {
     expect(m.sections.first.isSolo, isFalse);
     expect(m.soloSections, hasLength(1));
     expect(Melody.fromJson(m.toJson()).sections.first.kind, MelodySectionKind.speech);
+  });
+
+  group('Review 1 regressions', () {
+    test('Finding 2: ChordPro.write requires melodyTranspose when melody is given and keeps tab in key', () {
+      final base = Song(
+        title: 'Key Sync',
+        key: MusicalKey.parse('C'),
+        sections: [
+          SongSection(
+            name: 'Verse',
+            kind: SectionKind.verse,
+            lines: [SongLine(chords: [ChordPlacement(offset: 0, chord: Chord.parse('C'))])],
+          ),
+        ],
+      );
+      final played = base.transpose(2); // now in D (capo 0)
+      final melody = Melody(
+        notes: [_n(0.0, 0.5, 64)], // E4 in original key C -> F#4 (66) in transposed key D
+        sections: [MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo)],
+      );
+
+      // Must NOT silently write tab in the old key when melodyTranspose is omitted.
+      expect(() => ChordPro.write(played, melody: melody), throwsArgumentError);
+      // Out-of-range melodyTranspose is rejected.
+      expect(() => ChordPro.write(played, melody: melody, melodyTranspose: 25), throwsRangeError);
+      expect(() => ChordPro.write(played, melody: melody, melodyTranspose: -25), throwsRangeError);
+
+      // Passing melodyTranspose: 2 puts the tab in D (F#4 = high e fret 2), matching [D] chords.
+      final exported = ChordPro.write(played, melody: melody, melodyTranspose: 2);
+      expect(exported, contains('{key: D}'));
+      expect(exported, contains('[D]'));
+      expect(exported, contains('e|-2-|'));
+
+      // With capo 2 on the transposed song (written shape C + {capo: 2}, sounding D),
+      // F#4 (66) is open high e at capo 2 (64 + 2 + 0 == 66).
+      final playedCapo2 = played.copyWith(capo: 2);
+      final exportedCapo2 = ChordPro.write(playedCapo2, melody: melody, melodyTranspose: 2);
+      expect(exportedCapo2, contains('{capo: 2}'));
+      expect(exportedCapo2, contains('e|-0-|'));
+    });
+    test('Finding 1: simplify uses inter-onset interval with 0.75 eighth tolerance', () {
+      // At 120 BPM: eighth = 0.25 s, 0.75 * eighth = 0.1875 s.
+      // Four slightly staccato eighths (0.24 s long, spaced every 0.25 s) must be kept/merged.
+      final staccatoRepeats = [
+        _n(0.00, 0.24, 60),
+        _n(0.25, 0.49, 60),
+        _n(0.50, 0.74, 60),
+        _n(0.75, 0.99, 60),
+      ];
+      final merged = TabMapper.simplify(staccatoRepeats, tempoBpm: 120.0);
+      expect(merged.length, 1);
+      expect(merged.single.midi, 60);
+      expect(merged.single.start, closeTo(0.0, 1e-9));
+      expect(merged.single.end, closeTo(0.99, 1e-9));
+
+      // Distinct pitches spaced every 0.25 s (0.20 s duration) all survive.
+      final staccatoLine = [
+        _n(0.00, 0.20, 60),
+        _n(0.25, 0.45, 62),
+        _n(0.50, 0.70, 64),
+        _n(0.75, 0.95, 65),
+      ];
+      final keptLine = TabMapper.simplify(staccatoLine, tempoBpm: 120.0);
+      expect(keptLine.map((n) => n.midi), [60, 62, 64, 65]);
+
+      // Very short staccato notes spaced every 0.25 s: first 3 survive by IOI, last judged by length.
+      final veryShort = [
+        _n(0.00, 0.10, 60),
+        _n(0.25, 0.35, 62),
+        _n(0.50, 0.60, 64),
+        _n(0.75, 0.85, 65), // last note: duration 0.10 < 0.1875 -> dropped
+      ];
+      expect(TabMapper.simplify(veryShort, tempoBpm: 120.0).map((n) => n.midi), [60, 62, 64]);
+
+      // True 16th-note run (IOI = 0.125 < 0.1875) is still dropped.
+      final sixteenths = [for (var i = 0; i < 8; i++) _n(i * 0.125, i * 0.125 + 0.12, 60 + (i % 4))];
+      expect(TabMapper.simplify(sixteenths, tempoBpm: 120.0), isEmpty);
+
+      // Overlapping sustained note is not dropped because of a small IOI to a second voice.
+      final overlap = [_n(0.0, 1.0, 64), _n(0.05, 1.0, 69)];
+      expect(TabMapper.simplify(overlap, tempoBpm: 120.0).map((n) => n.midi), [64, 69]);
+    });
+
+    test('Finding 4: overlapping notes are never placed on the same string when avoidable', () {
+      // Pairwise overlap: E4 (0..1 s) + A4 (0.1..1 s) must use distinct strings.
+      final pair = TabMapper.map([_n(0.0, 1.0, 64), _n(0.1, 1.0, 69)]);
+      expect(pair.length, 2);
+      expect(pair[0].isPlayable && pair[1].isPlayable, isTrue);
+      expect(pair[0].string, isNot(equals(pair[1].string)));
+      expect(pair[0].soundingMidi(), 64);
+      expect(pair[1].soundingMidi(), 69);
+
+      // Simultaneous double-stop at exact same start time.
+      final doubleStop = TabMapper.map([_n(0.0, 1.0, 64), _n(0.0, 1.0, 69)]);
+      expect(doubleStop[0].string, isNot(equals(doubleStop[1].string)));
+      expect(doubleStop[0].soundingMidi(), 64);
+      expect(doubleStop[1].soundingMidi(), 69);
+
+      // 3-note simultaneous overlap: E4 (0..1), B3 (0.1..1), A4 (0.2..1) -> 3 distinct strings.
+      final triad = TabMapper.map([_n(0.0, 1.0, 64), _n(0.1, 1.0, 59), _n(0.2, 1.0, 69)]);
+      expect(triad.every((n) => n.isPlayable), isTrue);
+      expect(triad.map((n) => n.string).toSet().length, 3, reason: 'triad strings collided: $triad');
+      expect(triad.map((n) => n.soundingMidi()), [64, 59, 69]);
+
+      // Unavoidable same-string overlap (low E2 + F2 only exist on string 0) does not crash or poison later notes.
+      final forced = TabMapper.map([
+        _n(0.0, 1.0, 40),
+        _n(0.1, 1.0, 41),
+        _n(1.5, 2.0, 64),
+        _n(2.0, 2.5, 67),
+      ]);
+      expect(forced.every((n) => n.isPlayable), isTrue);
+      expect(forced.map((n) => n.soundingMidi()), [40, 41, 64, 67]);
+      expect(forced[2].fret, 0); // subsequent notes still mapped cleanly in beginner open position
+    });
+
+    test('Finding 5b: out-of-range TabNote midi is bounded to -24..151 in constructor and fromJson', () {
+      // Exact boundaries (-24 and 151) succeed and round-trip.
+      final minOor = TabNote.outOfRange(start: 0.0, end: 0.5, midi: -24);
+      final maxOor = TabNote.outOfRange(start: 0.0, end: 0.5, midi: 151);
+      expect(TabNote.fromJson(minOor.toJson()), equals(minOor));
+      expect(TabNote.fromJson(maxOor.toJson()), equals(maxOor));
+
+      // Outside -24..151 rejected by constructor (RangeError) and fromJson (FormatException).
+      expect(() => TabNote.outOfRange(start: 0.0, end: 0.5, midi: -25), throwsRangeError);
+      expect(() => TabNote.outOfRange(start: 0.0, end: 0.5, midi: 152), throwsRangeError);
+      expect(
+        () => TabNote(start: 0.0, end: 0.5, string: -1, fret: -1, midi: 99999, outOfRange: true),
+        throwsRangeError,
+      );
+      expect(
+        () => TabNote.fromJson({
+          'start': 0.0,
+          'end': 0.5,
+          'string': -1,
+          'fret': -1,
+          'midi': -25,
+          'out_of_range': true,
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => TabNote.fromJson({
+          'start': 0.0,
+          'end': 0.5,
+          'string': -1,
+          'fret': -1,
+          'midi': 152,
+          'out_of_range': true,
+        }),
+        throwsFormatException,
+      );
+    });
+
+    test('Finding 5c: Eb and other flat tunings use flat spelling and lowercase top string', () {
+      // Eb standard tuning
+      expect(
+        TabMapper.stringLabels(tuning: const [39, 44, 49, 54, 58, 63]),
+        equals(['Eb', 'Ab', 'Db', 'Gb', 'Bb', 'eb']),
+      );
+      // Drop Db
+      expect(
+        TabMapper.stringLabels(tuning: const [37, 44, 49, 54, 58, 63]),
+        equals(['Db', 'Ab', 'Db', 'Gb', 'Bb', 'eb']),
+      );
+      // Bb standard (top string < 60, same pitch class as bottom string -> lowercase)
+      expect(
+        TabMapper.stringLabels(tuning: const [34, 39, 44, 49, 53, 58]),
+        equals(['Bb', 'Eb', 'Ab', 'Db', 'F', 'bb']),
+      );
+      // Open D retains sharp F#
+      expect(
+        TabMapper.stringLabels(tuning: const [38, 45, 50, 54, 57, 62]),
+        equals(['D', 'A', 'D', 'F#', 'A', 'd']),
+      );
+      // Standard and Drop D unchanged
+      expect(TabMapper.stringLabels(), equals(['E', 'A', 'D', 'G', 'B', 'e']));
+      expect(
+        TabMapper.stringLabels(tuning: const [38, 45, 50, 55, 59, 64]),
+        equals(['D', 'A', 'D', 'G', 'B', 'e']),
+      );
+      // Explicit preferFlat override works in both directions.
+      expect(
+        TabMapper.stringLabels(tuning: const [39, 44, 49, 54, 58, 63], preferFlat: false),
+        equals(['D#', 'G#', 'C#', 'F#', 'A#', 'd#']),
+      );
+      // Eb tab formatting aligns all 6 strings with eb on top and Eb on bottom.
+      final ebTab = ChordPro.formatTab(
+        TabMapper.map([_n(0.0, 0.5, 63), _n(0.5, 1.0, 39)], tuning: const [39, 44, 49, 54, 58, 63]),
+        tuning: const [39, 44, 49, 54, 58, 63],
+      );
+      final ebLines = ChordPro.parse(ebTab).sections.single.lines.map((l) => l.lyrics).toList();
+      expect(ebLines.first.startsWith('eb|-0-'), isTrue);
+      expect(ebLines.last.startsWith('Eb|---0-'), isTrue);
+      expect(ebLines.map((l) => l.length).toSet().length, 1);
+    });
+
+    test('Finding 5d: binary search bar lookup places bar lines accurately and scales to large bar lists', () {
+      // Notes before first bar, at exact bar start, duplicate bar starts, between bars, and after last bar.
+      final notes = [
+        _n(0.5, 0.9, 64), // before bar 1.0 -> bar 0
+        _n(1.0, 1.4, 65), // exact bar 1.0 (duplicated) -> bar 2 -> bar line before this note
+        _n(1.5, 1.9, 67), // still bar 2 -> no bar line
+        _n(2.0, 2.4, 69), // exact bar 2.0 -> bar 3 -> bar line before this note
+        _n(5.0, 5.4, 71), // after last bar 3.0 -> bar 4 -> bar line before this note
+      ];
+      final tab = TabMapper.map(notes);
+      final sec = ChordPro.tabSection(
+        tab,
+        barStarts: const [3.0, 1.0, 1.0, 2.0], // unsorted + duplicate
+        maxLineWidth: 72,
+      );
+      final topLine = sec.lines.first.lyrics;
+      // Expect prefix `e|-`, 3 internal bar lines `|-`, and trailing `|` => 5 `|` characters total.
+      expect('|'.allMatches(topLine).length, 5, reason: 'unexpected bar layout: $topLine');
+
+      // Large bar list (50,000 bars, 2,000 notes) completes quickly via O(log B) lookup.
+      final manyNotes = [for (var i = 0; i < 2000; i++) _n(i * 0.25, i * 0.25 + 0.2, 64 + (i % 7))];
+      final manyBars = [for (var i = 0; i < 50000; i++) i * 0.05];
+      final sw = Stopwatch()..start();
+      final bigTab = ChordPro.tabSection(TabMapper.map(manyNotes), barStarts: manyBars);
+      sw.stop();
+      expect(bigTab.lines, isNotEmpty);
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+    });
   });
 }

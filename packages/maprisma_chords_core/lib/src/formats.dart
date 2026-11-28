@@ -459,8 +459,11 @@ abstract final class ChordPro {
 
   /// Builds one [SectionKind.tab] [SongSection] per non-empty solo section in [melody].
   ///
-  /// When [simplifyTempoBpm] is provided, runs [TabMapper.simplify] before
-  /// [TabMapper.map]. Solo sections with no playable notes are omitted.
+  /// [transpose] shifts sounding pitches in semitones (`-24..24`) relative to
+  /// [melody] (pass the sheet's transpose offset when exporting alongside a
+  /// transposed [Song]). When [simplifyTempoBpm] is provided, runs
+  /// [TabMapper.simplify] before [TabMapper.map]. Solo sections with no playable
+  /// notes are omitted.
   static List<SongSection> soloTabSections(
     Melody melody, {
     List<int> tuning = standardGuitarTuning,
@@ -539,18 +542,38 @@ abstract final class ChordPro {
   ///
   /// When [melody] is provided, appends one `{start_of_tab}…{end_of_tab}` block
   /// per solo section using [capo] (defaults to `song.capo`).
+  ///
+  /// **Important — [melodyTranspose] is required whenever [melody] is non-null.**
+  /// [song] is often already transposed (for example, an exported `played` sheet
+  /// produced by `Song.transpose`), whereas `AnalysisResult.melody` stays in the
+  /// recording's original sounding key. Pass the sheet's transpose offset in
+  /// semitones (`-24..24`) — or `0` when [song] is in the recording's original
+  /// key — so the exported tab matches the exported chords. Passing [melody]
+  /// without [melodyTranspose] throws [ArgumentError] instead of silently
+  /// emitting out-of-key tab.
   static String write(
     Song song, {
     Melody? melody,
+    int? melodyTranspose,
     List<int> tuning = standardGuitarTuning,
     int? capo,
     int maxFret = 15,
     bool beginner = true,
-    int transpose = 0,
     double? simplifyTempoBpm,
     List<double> barStarts = const [],
     int maxLineWidth = 72,
   }) {
+    if (melody != null && melodyTranspose == null) {
+      throw ArgumentError.value(
+        null,
+        'melodyTranspose',
+        'must be provided when melody is non-null (pass the sheet transpose '
+            'semitone offset relative to melody, or 0 if song is untransposed)',
+      );
+    }
+    if (melodyTranspose != null && (melodyTranspose < -24 || melodyTranspose > 24)) {
+      throw RangeError.range(melodyTranspose, -24, 24, 'melodyTranspose');
+    }
     final extraTabSections = melody == null
         ? const <SongSection>[]
         : soloTabSections(
@@ -559,7 +582,7 @@ abstract final class ChordPro {
             capo: capo ?? song.capo,
             maxFret: maxFret,
             beginner: beginner,
-            transpose: transpose,
+            transpose: melodyTranspose!,
             simplifyTempoBpm: simplifyTempoBpm,
             barStarts: barStarts,
             maxLineWidth: maxLineWidth,
@@ -640,16 +663,18 @@ abstract final class ChordPro {
 
     final sortedBars = [for (final b in barStarts) if (b.isFinite && b >= 0) b]..sort();
     int barIndexFor(double t) {
-      if (sortedBars.isEmpty) return 0;
-      var idx = 0;
-      for (var i = 0; i < sortedBars.length; i++) {
-        if (sortedBars[i] <= t + 1e-6) {
-          idx = i + 1;
+      var lo = 0;
+      var hi = sortedBars.length;
+      final limit = t + 1e-6;
+      while (lo < hi) {
+        final mid = (lo + hi) >>> 1;
+        if (sortedBars[mid] <= limit) {
+          lo = mid + 1;
         } else {
-          break;
+          hi = mid;
         }
       }
-      return idx;
+      return lo;
     }
 
     // Build chronological tokens: either a bar line (`string == -1`) or a note column.

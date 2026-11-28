@@ -10,6 +10,16 @@ import 'theory.dart';
 /// Standard 6-string guitar open-string MIDI pitches, low E2 (string 0) to high E4 (string 5).
 const List<int> standardGuitarTuning = [40, 45, 50, 55, 59, 64];
 
+/// Minimum sounding MIDI accepted for an out-of-range [TabNote] (`0 - 24` max downward transpose).
+const int _minOutOfRangeMidi = -24;
+
+/// Maximum sounding MIDI accepted for an out-of-range [TabNote] (`127 + 24` max upward transpose).
+const int _maxOutOfRangeMidi = 151;
+
+/// Huge finite transition penalty forbidding two time-overlapping notes from
+/// landing on the same string whenever any distinct-string placement exists.
+const double _sameStringOverlapPenalty = 1e6;
+
 /// One melody note mapped to a 6-string guitar fretboard position (`string` `0..5`
 /// from low E to high e, `fret` relative to the capo), or flagged [outOfRange].
 final class TabNote {
@@ -32,6 +42,9 @@ final class TabNote {
       throw ArgumentError.value(confidence, 'confidence', 'must be finite and in 0..1');
     }
     if (outOfRange) {
+      if (midi < _minOutOfRangeMidi || midi > _maxOutOfRangeMidi) {
+        throw RangeError.range(midi, _minOutOfRangeMidi, _maxOutOfRangeMidi, 'midi');
+      }
       return TabNote._(
         start: start,
         end: end,
@@ -97,7 +110,8 @@ final class TabNote {
   /// Fret number relative to the capo (`0` = open string at capo), or `-1` when [outOfRange].
   final int fret;
 
-  /// Target sounding MIDI pitch.
+  /// Target sounding MIDI pitch (`0..127` when playable, or `-24..151` when
+  /// [outOfRange] due to transposition).
   final int midi;
 
   /// Detection confidence (`0..1`).
@@ -174,6 +188,11 @@ final class TabNote {
       if (rawString != -1 || rawFret != -1) {
         throw FormatException('Out-of-range TabNote must use string/fret -1: $json');
       }
+      if (rawMidi < _minOutOfRangeMidi || rawMidi > _maxOutOfRangeMidi) {
+        throw FormatException(
+          'Out-of-range TabNote midi outside $_minOutOfRangeMidi..$_maxOutOfRangeMidi: $json',
+        );
+      }
       return TabNote._(
         start: start,
         end: end,
@@ -230,20 +249,35 @@ final class _State {
 /// dynamic programming, and provides beginner melody simplification.
 abstract final class TabMapper {
   /// Returns 6 string display labels indexed `0..5` (low string to high string),
-  /// e.g. `['E', 'A', 'D', 'G', 'B', 'e']` for [standardGuitarTuning].
-  static List<String> stringLabels({List<int> tuning = standardGuitarTuning}) {
+  /// e.g. `['E', 'A', 'D', 'G', 'B', 'e']` for [standardGuitarTuning] and
+  /// `['Eb', 'Ab', 'Db', 'Gb', 'Bb', 'eb']` for half-step-down (Eb) tuning.
+  ///
+  /// When [preferFlat] is omitted, flat spelling is selected automatically for
+  /// flat tunings (tunings containing `Bb`, or `Eb` without `B` natural).
+  /// The top treble string (`index 5`) is lowercased when it is at or above C4
+  /// (`midi >= 60`) or shares a pitch class with the lowest string (`index 0`).
+  static List<String> stringLabels({
+    List<int> tuning = standardGuitarTuning,
+    bool? preferFlat,
+  }) {
     _validateTuning(tuning);
-    final raw = [for (final m in tuning) Note(m % 12).name];
-    // Conventionally lowercase the top treble string when it is a natural note
-    // (e.g. `e` in standard/Drop D, `d` in DADGAD/Open G).
-    if (raw[5].length == 1 && tuning[5] >= 60) {
+    final flat = preferFlat ??
+        tuning.any(
+          (m) => m % 12 == 10 || (m % 12 == 3 && !tuning.any((x) => x % 12 == 11)),
+        );
+    final raw = [for (final m in tuning) Note(m % 12, preferFlat: flat).name];
+    if (tuning[5] >= 60 || tuning[5] % 12 == tuning[0] % 12) {
       raw[5] = raw[5].toLowerCase();
     }
     return raw;
   }
 
-  /// Simplifies [notes] for beginners:
-  /// - Drops notes shorter than an eighth note (`30 / tempoBpm` seconds).
+  /// Simplifies [notes] for beginners and returns them in chronological order
+  /// (`start`, then `end`, stable on ties) without mutating [notes]:
+  /// - Drops notes whose inter-onset interval to the next strictly later note
+  ///   (or note duration for the final note, or `max(ioi, duration)` for
+  ///   overlapping sustained notes) is shorter than 75% of an eighth note
+  ///   (`0.75 * 30 / tempoBpm` seconds).
   /// - Merges consecutive notes of the same pitch separated by at most
   ///   [maxRepeatGap] seconds (defaults to half an eighth note).
   /// - Optionally shifts sounding pitches by [transpose] semitones (notes shifted
@@ -270,14 +304,27 @@ abstract final class TabMapper {
     if (notes.isEmpty) return const [];
 
     final eighthSeconds = 30.0 / tempoBpm;
+    final minSpan = eighthSeconds * 0.75;
     final repeatGap = maxRepeatGap ?? (eighthSeconds * 0.5);
 
     final sorted = _sortChronologically(notes);
     final kept = <MelodyNote>[];
+    var nextIdx = 0;
 
-    for (final note in sorted) {
-      // Allow a 1 ns epsilon so exact eighth-note subtractions survive IEEE-754 rounding.
-      if (note.duration + 1e-9 < eighthSeconds) continue;
+    for (var i = 0; i < sorted.length; i++) {
+      final note = sorted[i];
+      while (nextIdx < sorted.length && sorted[nextIdx].start <= note.start + 1e-9) {
+        nextIdx++;
+      }
+      final double span;
+      if (nextIdx < sorted.length) {
+        final ioi = sorted[nextIdx].start - note.start;
+        span = ioi > note.duration ? ioi : note.duration;
+      } else {
+        span = note.duration;
+      }
+      // Allow a 1 ns epsilon so exact threshold subtractions survive IEEE-754 rounding.
+      if (span + 1e-9 < minSpan) continue;
       final targetMidi = note.midi + transpose;
       if (targetMidi < 0 || targetMidi > 127) continue;
 
@@ -311,11 +358,16 @@ abstract final class TabMapper {
   /// Maps [notes] onto playable 6-string guitar `(string, fret)` positions using
   /// dynamic programming to minimise hand movement.
   ///
-  /// - Hand positions stay within a ≤ 4-fret span inside each phrase whenever
-  ///   physically possible; phrases are separated by rests of at least
-  ///   [phraseGapSeconds].
-  /// - In [beginner] mode, open strings (`fret == 0`) and low positions are
-  ///   strongly preferred.
+  /// - Results are returned in chronological order (`start`, then `end`, stable
+  ///   on ties) rather than input order; [notes] is never mutated.
+  /// - Within each phrase (separated by rests of at least [phraseGapSeconds]),
+  ///   hand-position shifts are heavily penalised so fretted notes stay within a
+  ///   4-fret hand window when a single position is economical. Long phrases that
+  ///   climb well out of low/open position — especially in [beginner] mode, where
+  ///   open strings (`fret == 0`) and low positions are strongly preferred — may
+  ///   still shift position mid-phrase.
+  /// - Time-overlapping notes (`later.start + 1e-9 < earlier.end`) are placed on
+  ///   distinct strings whenever a distinct-string fingering exists.
   /// - String jumps are penalised progressively (`|s1 - s0|`).
   /// - Notes with no playable position under [tuning], [capo], [maxFret], and
   ///   [transpose] are returned as flagged [TabNote.outOfRange] entries (or
@@ -409,7 +461,8 @@ abstract final class TabMapper {
       for (var k = 1; k < pCount; k++) {
         final prevNote = sorted[playableOrder[k - 1]];
         final currNote = sorted[playableOrder[k]];
-        final isPhraseBreak = (currNote.start - prevNote.end) >= phraseGapSeconds;
+        final isOverlapping = currNote.start + 1e-9 < prevNote.end;
+        final isPhraseBreak = !isOverlapping && (currNote.start - prevNote.end) >= phraseGapSeconds;
         final sameMidi = targetMidis[playableOrder[k]] == targetMidis[playableOrder[k - 1]];
 
         final currStates = playableStates[k];
@@ -429,6 +482,7 @@ abstract final class TabMapper {
                   prevStates[p],
                   cs,
                   sameMidi: sameMidi,
+                  isOverlapping: isOverlapping,
                   isPhraseBreak: isPhraseBreak,
                   beginner: beginner,
                 );
@@ -462,6 +516,18 @@ abstract final class TabMapper {
         chosen[playableOrder[k]] = playableStates[k][idx];
         if (k > 0) idx = backPointers[k][idx];
       }
+
+      // Resolve any remaining same-string collisions across 3+ simultaneously
+      // overlapping notes (adjacent overlapping pairs are already handled by DP).
+      _resolveMultiNoteOverlaps(
+        sorted: sorted,
+        playableOrder: playableOrder,
+        playableStates: playableStates,
+        targetMidis: targetMidis,
+        chosen: chosen,
+        phraseGapSeconds: phraseGapSeconds,
+        beginner: beginner,
+      );
     }
 
     final result = <TabNote>[];
@@ -497,7 +563,8 @@ abstract final class TabMapper {
     return result;
   }
 
-  /// Convenience helper combining [simplify] and [map] in one call.
+  /// Convenience helper combining [simplify] and [map] in one call (returns
+  /// notes in chronological order without mutating [notes]).
   static List<TabNote> mapSimplified(
     List<MelodyNote> notes, {
     required double tempoBpm,
@@ -546,6 +613,7 @@ abstract final class TabMapper {
     _State prev,
     _State curr, {
     required bool sameMidi,
+    required bool isOverlapping,
     required bool isPhraseBreak,
     required bool beginner,
   }) {
@@ -556,12 +624,152 @@ abstract final class TabMapper {
       return 0.15 * da + 0.1 * ds;
     }
 
+    final overlapPenalty =
+        (isOverlapping && prev.string == curr.string) ? _sameStringOverlapPenalty : 0.0;
     final shiftCost = da == 0 ? 0.0 : (beginner ? 22.0 : 18.0) + 3.5 * da;
     final stringCost = ds == 0 ? 0.0 : (ds == 1 ? 0.5 : 0.5 + 1.8 * (ds - 1));
     final fretMove = (prev.fret > 0 && curr.fret > 0) ? 0.2 * (curr.fret - prev.fret).abs() : 0.0;
     final repeatSwitch =
-        (sameMidi && (prev.string != curr.string || prev.fret != curr.fret)) ? 3.0 : 0.0;
-    return shiftCost + stringCost + fretMove + repeatSwitch;
+        (sameMidi && !isOverlapping && (prev.string != curr.string || prev.fret != curr.fret))
+        ? 3.0
+        : 0.0;
+    return overlapPenalty + shiftCost + stringCost + fretMove + repeatSwitch;
+  }
+
+  static void _resolveMultiNoteOverlaps({
+    required List<MelodyNote> sorted,
+    required List<int> playableOrder,
+    required List<List<_State>> playableStates,
+    required Int32List targetMidis,
+    required List<_State?> chosen,
+    required double phraseGapSeconds,
+    required bool beginner,
+  }) {
+    final pCount = playableOrder.length;
+    if (pCount < 3) return;
+
+    final active = <int>[];
+    var maxDuration = 0.0;
+
+    double localCost(int k, _State st) {
+      var cost = _unaryCost(st, beginner: beginner);
+      final note = sorted[playableOrder[k]];
+      if (k > 0) {
+        final prevNote = sorted[playableOrder[k - 1]];
+        final prevSt = chosen[playableOrder[k - 1]]!;
+        final ov = note.start + 1e-9 < prevNote.end;
+        final pb = !ov && (note.start - prevNote.end) >= phraseGapSeconds;
+        cost += _transitionCost(
+          prevSt,
+          st,
+          sameMidi: targetMidis[playableOrder[k]] == targetMidis[playableOrder[k - 1]],
+          isOverlapping: ov,
+          isPhraseBreak: pb,
+          beginner: beginner,
+        );
+      }
+      if (k + 1 < pCount) {
+        final nextNote = sorted[playableOrder[k + 1]];
+        final nextSt = chosen[playableOrder[k + 1]]!;
+        final ov = nextNote.start + 1e-9 < note.end;
+        final pb = !ov && (nextNote.start - note.end) >= phraseGapSeconds;
+        cost += _transitionCost(
+          st,
+          nextSt,
+          sameMidi: targetMidis[playableOrder[k + 1]] == targetMidis[playableOrder[k]],
+          isOverlapping: ov,
+          isPhraseBreak: pb,
+          beginner: beginner,
+        );
+      }
+      return cost;
+    }
+
+    int occupiedMaskFor(int targetK, {List<int>? knownActive, int extraMask = 0}) {
+      final targetNote = sorted[playableOrder[targetK]];
+      var mask = extraMask;
+      if (knownActive != null) {
+        for (final m in knownActive) {
+          if (m == targetK) continue;
+          final other = sorted[playableOrder[m]];
+          if (targetNote.start + 1e-9 < other.end && other.start + 1e-9 < targetNote.end) {
+            mask |= 1 << chosen[playableOrder[m]]!.string;
+          }
+        }
+      } else {
+        for (var m = targetK - 1; m >= 0; m--) {
+          final other = sorted[playableOrder[m]];
+          if (other.start + maxDuration <= targetNote.start + 1e-9) break;
+          if (other.end > targetNote.start + 1e-9 && other.start + 1e-9 < targetNote.end) {
+            mask |= 1 << chosen[playableOrder[m]]!.string;
+          }
+        }
+      }
+      for (var m = targetK + 1; m < pCount; m++) {
+        final other = sorted[playableOrder[m]];
+        if (other.start + 1e-9 >= targetNote.end) break;
+        mask |= 1 << chosen[playableOrder[m]]!.string;
+      }
+      return mask;
+    }
+
+    (_State, double)? bestFreeState(int targetK, int occupiedMask) {
+      _State? bestSt;
+      var bestCost = double.infinity;
+      for (final cand in playableStates[targetK]) {
+        if ((occupiedMask & (1 << cand.string)) != 0) continue;
+        final c = localCost(targetK, cand);
+        if (c < bestCost) {
+          bestCost = c;
+          bestSt = cand;
+        }
+      }
+      return bestSt == null ? null : (bestSt, bestCost);
+    }
+
+    for (var k = 0; k < pCount; k++) {
+      final noteIdx = playableOrder[k];
+      final note = sorted[noteIdx];
+      if (note.duration > maxDuration) maxDuration = note.duration;
+
+      active.removeWhere((m) => sorted[playableOrder[m]].end <= note.start + 1e-9);
+
+      if (active.isNotEmpty) {
+        final curSt = chosen[noteIdx]!;
+        final colliding = <int>[
+          for (final m in active)
+            if (chosen[playableOrder[m]]!.string == curSt.string) m,
+        ];
+        if (colliding.isNotEmpty) {
+          final maskK = occupiedMaskFor(k, knownActive: active);
+          final moveK = bestFreeState(k, maskK);
+
+          (_State, double)? movePrev;
+          int? prevK;
+          if (colliding.length == 1) {
+            prevK = colliding.single;
+            final maskPrev = occupiedMaskFor(prevK, extraMask: 1 << curSt.string);
+            movePrev = bestFreeState(prevK, maskPrev);
+          }
+
+          if (moveK != null && movePrev != null && prevK != null) {
+            final deltaK = moveK.$2 - localCost(k, curSt);
+            final deltaPrev = movePrev.$2 - localCost(prevK, chosen[playableOrder[prevK]]!);
+            if (deltaPrev < deltaK) {
+              chosen[playableOrder[prevK]] = movePrev.$1;
+            } else {
+              chosen[noteIdx] = moveK.$1;
+            }
+          } else if (moveK != null) {
+            chosen[noteIdx] = moveK.$1;
+          } else if (movePrev != null && prevK != null) {
+            chosen[playableOrder[prevK]] = movePrev.$1;
+          }
+        }
+      }
+
+      active.add(k);
+    }
   }
 
   static List<MelodyNote> _sortChronologically(List<MelodyNote> notes) {
