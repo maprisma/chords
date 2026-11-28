@@ -70,11 +70,11 @@ const ODD_MAX: f32 = 0.4;
 const PHRASE_GAP_S: f64 = 0.25;
 const SPEECH_CENTS: f32 = 8.0;
 const GLIDE_SEMITONES: f32 = 0.8;
-/// Neighbourhood for the speech context rule.
-const CONTEXT_S: f64 = 1.0;
 /// A note whose pitch line rises or falls faster than this (semitones / s)
 /// is gliding.
 const SLOPE_MIN: f32 = 4.0;
+/// Scatter (mean cents around the phrase's own mean) that is talking alone.
+const SCATTER_SPEECH: f32 = 18.0;
 /// A solo's median note is at least E3.
 const SOLO_MIN_MIDI: i32 = 52;
 
@@ -387,8 +387,6 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
         }
     }
 
-    // Drift of each voiced run: median pitch change over ±60 ms. Speech
-    // glides keep moving; a held note, also with vibrato, stays put.
     // Notes.
     struct Raw {
         a: usize,
@@ -468,7 +466,9 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
         cands.push(Cand {
             feat: NoteFeat {
                 cents: (med - midi) * 100.0,
-                glide: (tail - head).abs() >= GLIDE_SEMITONES,
+                // Only over ≥ 2 vibrato cycles (≥ 360 ms): within one cycle the
+                // start and end of a vibrato differ like a glide.
+                glide: rw.b - rw.a >= frames_for(360) && (tail - head).abs() >= GLIDE_SEMITONES,
                 frames: rw.b - rw.a,
                 midi: med,
                 drift: note_drift(&pitch[rw.a..rw.b]),
@@ -504,7 +504,6 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
         start: f64,
         end: f64,
         speech: bool,
-        cues: usize,
     }
     let mut phrases: Vec<Phrase> = Vec::new();
     let mut i = 0;
@@ -514,54 +513,13 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
             j += 1;
         }
         let ph = &cands[i..j];
-        let (speech, cues) = speech_cues(&ph.iter().map(|c| c.feat).collect::<Vec<_>>());
-        phrases.push(Phrase { a: i, b: j, start: ph[0].note.start, end: ph[ph.len() - 1].note.end, speech, cues });
+        let speech = is_speech(&ph.iter().map(|c| c.feat).collect::<Vec<_>>());
+        phrases.push(Phrase { a: i, b: j, start: ph[0].note.start, end: ph[ph.len() - 1].note.end, speech });
         i = j;
     }
-    // Context: next to talking (≤ 1 s), a phrase with its own cues (2 with
-    // talking on both sides, 3 with talking on one side), and a tiny phrase
-    // (≤ 2 notes, < 0.6 s) with no clear music (≥ 3 notes, < 2 cues) as
-    // close, are talking too — syllables can sound like in-tune notes.
-    let near = |p: &Phrase, q: &Phrase| q.start - p.end < CONTEXT_S && p.start - q.end < CONTEXT_S;
-    // Clearly music: ≥ 3 notes and fewer than 2 speech cues.
-    let music = |q: &Phrase| q.b - q.a >= 3 && q.cues < 2;
-    // Two passes (a phrase found to be talking in pass 1 counts as talking
-    // in pass 2) — bounded, so it cannot cascade through a whole song.
-    let mut flags: Vec<bool> = phrases.iter().map(|p| p.speech).collect();
-    for _ in 0..2 {
-        let prev = flags.clone();
-        flags = phrases
-            .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                if prev[k] {
-                    return true;
-                }
-                // Talking on both sides (≤ 1 s each) and two cues of its own,
-                // or on one side and three.
-                let before = (0..k).any(|o| prev[o] && p.start - phrases[o].end < CONTEXT_S);
-                let after = (k + 1..phrases.len()).any(|o| prev[o] && phrases[o].start - p.end < CONTEXT_S);
-                if (before && after && p.cues >= 2) || ((before || after) && p.cues >= 3) {
-                    return true;
-                }
-                // A tiny phrase next to talking with no clear music as close.
-                if p.b - p.a > 2 || p.end - p.start >= 0.6 {
-                    return false;
-                }
-                let around = (0..phrases.len()).filter(|&o| o != k && near(p, &phrases[o]));
-                let (mut talk, mut musical) = (false, false);
-                for o in around {
-                    if prev[o] {
-                        talk = true;
-                    } else if music(&phrases[o]) {
-                        musical = true;
-                    }
-                }
-                talk && !musical
-            })
-            .collect();
-    }
-    let ctx = flags;
+    // A phrase is talking only on its own cues (no context rule: a missed
+    // solo is worse than a few stray notes while someone talks).
+    let ctx: Vec<bool> = phrases.iter().map(|p| p.speech).collect();
     let mut notes: Vec<Note> = Vec::new();
     let mut speech: Vec<(f64, f64)> = Vec::new();
     for (p, is_talk) in phrases.iter().zip(ctx) {
@@ -611,6 +569,10 @@ fn smooth_note(p: &[f32]) -> Vec<f32> {
 /// short to measure): speech keeps gliding, a held note — also with
 /// vibrato — stays put.
 fn note_drift(p: &[f32]) -> f32 {
+    // Only over ≥ 2 vibrato cycles (≥ 360 ms), like the glide test.
+    if p.len() < frames_for(360) {
+        return 0.0;
+    }
     let k = frames_for(60);
     let s = smooth_note(p);
     let mut d: Vec<f32> = (k..s.len().saturating_sub(k)).map(|t| (s[t + k] - s[t - k]).abs()).collect();
@@ -618,10 +580,10 @@ fn note_drift(p: &[f32]) -> f32 {
 }
 
 /// |Slope| (semitones / s) of a least-squares line through a note's raw
-/// pitch: the pieces of a speaking voice's glide slope, a played note is
-/// flat, a vibrato over a whole note averages out.
+/// pitch, for notes ≥ 300 ms that really follow a line (R² ≥ 0.6): a
+/// speaking voice glides, a played note is flat, a vibrato is no line.
 fn note_slope(p: &[f32]) -> f32 {
-    if p.len() < 4 {
+    if p.len() < frames_for(300) {
         return 0.0;
     }
     let n = p.len() as f32;
@@ -632,6 +594,11 @@ fn note_slope(p: &[f32]) -> f32 {
         let dx = i as f32 - mx;
         sxy += dx * (v - my);
         sxx += dx * dx;
+    }
+    // Only a straight glide counts (R² ≥ 0.6): a vibrato is no line.
+    let syy: f32 = p.iter().map(|v| (v - my) * (v - my)).sum();
+    if syy <= 1e-9 || sxy * sxy / (sxx * syy) < 0.6 {
+        return 0.0;
     }
     (sxy / sxx / FRAME_S).abs()
 }
@@ -649,7 +616,7 @@ fn note_grid(p: &[f32]) -> f32 {
 /// A single note one or two octaves away from both neighbours (each ≤ 0.6 s
 /// away; ≥ 10 semitones from each, within 4 of each after ±12 / ±24)
 /// belongs to their register — a classic octave error inside one line.
-/// Not when the same pitch comes back two notes away (an octave riff).
+/// Not when its register comes back two notes away (an octave riff).
 pub fn octave_continuity(ph: &mut [Note]) {
     // Decide on the original pitches (no left-to-right cascade).
     let orig: Vec<i32> = ph.iter().map(|n| n.midi).collect();
@@ -660,8 +627,10 @@ pub fn octave_continuity(ph: &mut [Note]) {
         }
         let (a, b) = (orig[i - 1], orig[i + 1]);
         let m = orig[i];
-        // The same pitch again two notes away: an octave riff, not an error.
-        if (i >= 2 && orig[i - 2] == m) || orig.get(i + 2) == Some(&m) {
+        // Its register again two notes away (within 4 semitones): an octave
+        // riff, also a moving one, not an error.
+        let near = |o: Option<&i32>| o.is_some_and(|x| (x - m).abs() <= 4);
+        if (i >= 2 && near(orig.get(i - 2))) || near(orig.get(i + 2)) {
             continue;
         }
         if (m - a).abs() < 10 || (m - b).abs() < 10 {
@@ -682,7 +651,8 @@ pub fn octave_continuity(ph: &mut [Note]) {
 pub struct NoteFeat {
     /// Offset of the note's median pitch from the tuning grid.
     pub cents: f32,
-    /// Pitch at the end differs from the start by ≥ 0.8 semitone.
+    /// Pitch at the end differs from the start by ≥ 0.8 semitone (notes
+    /// ≥ 360 ms only).
     pub glide: bool,
     pub frames: usize,
     /// Median pitch (MIDI, fractional).
@@ -695,42 +665,31 @@ pub struct NoteFeat {
     pub swell: bool,
     /// Share of the note's smoothed pitch on the semitone grid (±30 cents).
     pub grid: f32,
-    /// |Slope| of a straight line through the note's raw pitch
-    /// (semitones per second; 0 for notes under 4 frames).
+    /// |Slope| of a straight line through the note's raw pitch (semitones
+    /// per second; 0 for notes under 300 ms or not following a line).
     pub slope: f32,
 }
 
-/// A phrase sounds like talking when at least 3 of 7 cues agree, two of
-/// them about the pitch behaviour and one of those a moving pitch (drift,
-/// sloped notes or glides): notes scattered off
-/// the tuning grid (3+ notes: scattered > 8 cents around their own mean;
-/// 1–2 notes: mean |cents| > 25), short "notes" (median < 200 ms),
-/// low register (median below G3, where a speaking voice sits), unsteady
-/// pitch (smoothed pitch inside a note drifts > 0.6 semitone over ±60 ms,
-/// or the notes' pitch lines slope > 4 semitones/s), many glides
-/// (≥ 30 %) and
-/// notes that swell instead of starting with an attack (≥ 50 %), and runs
-/// whose smoothed pitch spends < 75 % of the time on the semitone grid.
-/// All measured per note: smoothing across note changes would make a fast
-/// legato run look like a gliding voice.
-/// Tiny phrases next to talking are talking too (see the context rule).
-/// Vibrato alone is only one cue; a sung or played line in tune is none.
-/// A phrase of one or two notes needs only 2 cues (1 about the pitch, a
-/// moving one).
-#[cfg(test)]
+/// A phrase is talking only when it clearly is (a missed solo is worse
+/// than a few stray notes while someone talks):
+/// - 3+ notes scattered all over the grid (> 18 cents around their own
+///   mean offset); or
+/// - ≥ 3 of 7 cues including a moving pitch: notes scattered > 8 cents
+///   (1–2 notes: |cents| > 25), short notes (median < 200 ms), low register
+///   (median below G3), moving pitch (drift of the smoothed pitch, or ≥ 2
+///   long notes on a sloping line — only over ≥ 2 vibrato cycles), glides
+///   (≥ 30 %, notes ≥ 360 ms), swelling notes (≥ 50 %), smoothed pitch
+///   < 75 % on the grid. Two cues must be about the pitch; 1–2-note
+///   phrases need 2 cues.
 pub fn is_speech(v: &[NoteFeat]) -> bool {
-    speech_cues(v).0
-}
-
-/// [`is_speech`] plus the number of cues that fired.
-pub fn speech_cues(v: &[NoteFeat]) -> (bool, usize) {
     if v.is_empty() {
-        return (false, 0);
+        return false;
     }
     let n = v.len() as f32;
     // Off the grid: in a phrase of 3+ notes, the notes scatter around their
     // own mean offset (a tuning error or a bias moves them all together);
     // one or two notes must be far off the grid.
+    let mut scatter = 0.0f32;
     let off = if v.len() >= 3 {
         let (s, c) = v.iter().fold((0.0f32, 0.0f32), |acc, x| {
             let a = x.cents / 100.0 * std::f32::consts::TAU;
@@ -745,6 +704,7 @@ pub fn speech_cues(v: &[NoteFeat]) -> (bool, usize) {
             })
             .sum::<f32>()
             / n;
+        scatter = spread;
         spread > SPEECH_CENTS
     } else {
         v.iter().map(|x| x.cents.abs()).sum::<f32>() / n > 25.0
@@ -762,16 +722,20 @@ pub fn speech_cues(v: &[NoteFeat]) -> (bool, usize) {
     let need = if v.len() <= 2 { 2 } else { 3 };
     // Register, length, envelope and even a loose intonation also fit a
     // (soul) singer: at least two cues must come from the pitch behaviour.
-    let measured: Vec<f32> = v.iter().filter(|x| x.frames >= 4).map(|x| x.slope).collect();
-    let sloped = !measured.is_empty() && median(&mut measured.clone()) > SLOPE_MIN;
+    let mut measured: Vec<f32> = v.iter().filter(|x| x.frames >= frames_for(300)).map(|x| x.slope).collect();
+    // At least two long notes must slope (one merged step looks like a ramp).
+    let sloped = measured.len() >= 2 && median(&mut measured) > SLOPE_MIN;
     let pitch_cues = [off, unsteady || sloped, glides, wobbly].iter().filter(|b| **b).count();
     // Tiny phrases: one pitch cue is enough.
     let need_pitch = if v.len() <= 2 { 1 } else { 2 };
     // … and one of them must be a moving pitch (drift or glides): loose
     // intonation alone (off-grid, wobbly) also fits a soul singer.
     let moving = unsteady || glides || sloped;
-    let count = [off, short, low, unsteady, glides, swells, wobbly].iter().filter(|b| **b).count();
-    (moving && pitch_cues >= need_pitch && count >= need, count)
+    let count = [off, short, low, unsteady || sloped, glides, swells, wobbly].iter().filter(|b| **b).count();
+    // Clearly talking on its own: 3+ notes whose pitches scatter all over
+    // the semitone grid (random syllable pitches average ~25 cents off
+    // their mean; played or sung notes stay within ~10).
+    (v.len() >= 3 && scatter > SCATTER_SPEECH) || (moving && pitch_cues >= need_pitch && count >= need)
 }
 
 /// Contiguous sections over 0…duration.
@@ -934,14 +898,24 @@ mod tests {
     }
 
     #[test]
-    fn speech_like_signal_has_no_notes() {
+    fn speech_like_signal_is_no_solo() {
+        // Priority (guitar app): a missed solo is worse than a few stray
+        // notes while someone talks. Talking must never become a solo, is
+        // mostly found as speech, and leaves only a few stray notes.
+        let (mut with_speech, mut stray) = (0, 0);
         for seed in [777, 1234, 4242, 99, 31337] {
             let x = synth::speech_like(6.0, RATE, seed);
             let m = run(&x);
-            assert!(m.notes.is_empty(), "seed {seed}: {:?}", m.notes);
-            assert!(m.sections.iter().any(|s| s.kind == "speech"), "seed {seed}: {:?}", m.sections);
+            assert!(m.sections.iter().all(|s| s.kind != "solo"), "seed {seed}: {:?}", m.sections);
+            if m.sections.iter().any(|s| s.kind == "speech") {
+                with_speech += 1;
+            }
+            stray += m.notes.len();
         }
+        assert!(with_speech >= 4, "speech found in {with_speech} of 5");
+        assert!(stray <= 5 * 15, "{stray} stray notes in 5 × 6 s");
     }
+
 
     #[test]
     fn solo_section_found_and_sections_cover_the_track() {
@@ -1230,5 +1204,63 @@ mod tests {
         let mut r = riff.clone();
         octave_continuity(&mut r);
         assert_eq!(r.iter().map(|n| n.midi).collect::<Vec<_>>(), riff.iter().map(|n| n.midi).collect::<Vec<_>>());
+    }
+
+    /// Regression (review 6, finding 1): a riff or solo played right after /
+    /// between talking (0.5 s gaps) survives as notes, and a solo stays a solo.
+    #[test]
+    fn riff_and_solo_next_to_talking_survive() {
+        let warm = [1.0f32, 0.5, 0.3, 0.2];
+        let riff: Vec<i32> = [45, 47, 48, 50, 52, 50, 48, 47].repeat(8);
+        let solo: Vec<i32> = [64, 67, 69, 71, 74, 71, 69, 67].repeat(6);
+        for (ms, want_solo) in [(&riff, false), (&solo, true)] {
+            let gap = vec![0.0f32; RATE as usize / 2];
+            let mut x = synth::speech_like(3.0, RATE, 777);
+            x.extend(&gap);
+            let start = x.len() as f64 / RATE as f64;
+            x.extend(sequence(ms, 0.15, &warm, 1.0));
+            let end = x.len() as f64 / RATE as f64;
+            x.extend(&gap);
+            x.extend(synth::speech_like(3.0, RATE, 1234));
+            let mel = run(&x);
+            let inside = mel.notes.iter().filter(|n| n.start >= start - 0.05 && n.start < end).count();
+            assert!(inside as f32 >= 0.9 * ms.len() as f32, "{} of {} notes", inside, ms.len());
+            if want_solo {
+                assert!(mel.sections.iter().any(|s| s.kind == "solo" && s.start < start + 1.0 && s.end > end - 1.0), "{:?}", mel.sections);
+            }
+            assert!(mel.sections.iter().all(|s| s.kind != "speech" || s.end <= start + 0.05 || s.start >= end - 0.05), "{:?}", mel.sections);
+        }
+    }
+
+    /// Regression (review 6, finding 2): runs with ~1 cycle of vibrato per
+    /// note (140–200 ms at 5–6 Hz) stay music.
+    #[test]
+    fn one_cycle_vibrato_runs_stay_music() {
+        for (base, len) in [(45.0f32, 0.18f32), (52.0, 0.18), (64.0, 0.16), (45.0, 0.15)] {
+            let steps = [0.0f32, 2.0, 3.0, 5.0, 7.0, 5.0, 3.0, 2.0];
+            let mut x = Vec::new();
+            for k in 0..16 {
+                let m = base + steps[k % 8];
+                x.extend(synth::harmonic_tone(move |t| m + 0.45 * (2.0 * std::f32::consts::PI * 5.5 * t).sin(), len, RATE, 0.5));
+            }
+            let mel = run(&x);
+            assert!(mel.sections.iter().all(|s| s.kind != "speech"), "{base} {len}: {:?}", mel.sections);
+            assert!(mel.notes.len() >= 13, "{base} {len}: {} notes", mel.notes.len());
+        }
+    }
+
+    /// Regression (review 6, finding 4): moving octave riffs survive.
+    #[test]
+    fn moving_octave_riffs_survive() {
+        for ms in [[52, 64, 54, 66, 55, 67, 57, 69], [45, 57, 45, 57, 48, 60, 50, 62]] {
+            let notes: Vec<Note> = ms.iter().enumerate().map(|(i, m)| Note { midi: *m, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.15) }).collect();
+            let mut r = notes.clone();
+            octave_continuity(&mut r);
+            assert_eq!(r.iter().map(|n| n.midi).collect::<Vec<_>>(), ms.to_vec());
+        }
+        // An isolated octave error is still fixed.
+        let mut r: Vec<Note> = [64, 67, 57, 71, 74].iter().enumerate().map(|(i, m)| Note { midi: *m, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.15) }).collect();
+        octave_continuity(&mut r);
+        assert_eq!(r[2].midi, 69);
     }
 }
