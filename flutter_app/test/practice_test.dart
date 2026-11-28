@@ -108,6 +108,26 @@ void main() {
     expect(w.state(tester).home.currentState!.section, Section.sheet);
   });
 
+  testWidgets('starting Play shows a loading bar and Starting… indicator until audio begins', (tester) async {
+    late String id;
+    final engine = TestEngine(loadSteps: 6, stepTime: const Duration(milliseconds: 80));
+    final w = await openWindow(tester, engine: engine, before: (w) => id = addAudioSong(w));
+    await openPractice(tester, w, id);
+    expect(find.byKey(const ValueKey('practice-loading')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('practice-play')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(w.state(tester).model.practice!.loading, isTrue);
+    expect(find.byKey(const ValueKey('practice-loading')), findsOneWidget);
+    expect(find.text('Starting…'), findsWidgets);
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(w.state(tester).model.practice!.loading, isFalse);
+    expect(w.state(tester).model.practice!.playing, isTrue);
+    expect(find.byKey(const ValueKey('practice-loading')), findsNothing);
+    expect(find.text('Pause'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('practice-play')));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('reduced motion: no pop and no flash, the chord just changes', (tester) async {
     late String id;
     final w = await openWindow(tester, before: (w) => id = addSheet(w, text: '{title: Calm}\n{tempo: 120}\n[G]a [C]b\n'));

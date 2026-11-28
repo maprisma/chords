@@ -148,7 +148,7 @@ class ChordsSettingsPage extends StatelessWidget {
               SettingsSection(
                 title: tr('About'),
                 children: [
-                  SettingsItem(title: tr('Maprisma Chords'), description: tr('Turns a guitar song into an easy chord sheet for beginners, in the Maprisma family.')),
+                  SettingsItem(title: tr('Maprisma Guitar Chords'), description: tr('Turns a guitar song into an easy chord sheet for beginners, in the Maprisma family.')),
                   SettingsItem(
                     title: tr('Your data'),
                     description: tr('Songs: ~/.local/share/maprisma-chords/library (only you can read it); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI, your request goes to the AI helper you chose in Maprisma Settings.'),

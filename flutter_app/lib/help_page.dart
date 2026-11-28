@@ -75,8 +75,8 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       _FeatureCardData(
         keyId: 'help-timeline',
         icon: Icons.view_timeline_outlined,
-        title: tr('Chords, solo tab and real notation'),
-        body: tr('Synced collapsible cards for chords, 6-string solo tab, real treble notation, plus bass and drums when a band plays. Stack them or split side by side.'),
+        title: tr('Guitar chords, solo tab and notation'),
+        body: tr('Synced guitar chord diagrams, 6-string solo tab and treble notation scroll under the play line, with optional bass and drums cards. Stack or split side by side.'),
         painter: (t) => _TimelineDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
       _FeatureCardData(
@@ -119,7 +119,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       children: [
         WindowHeader(
           title: tr('Help'),
-          subtitle: tr('Interactive tour of Maprisma Chords’ features and shortcuts.'),
+          subtitle: tr('Interactive tour of Maprisma Guitar Chords’ features and shortcuts.'),
           tr: tr,
           backKey: const ValueKey('help-back'),
           onBack: widget.onBack,

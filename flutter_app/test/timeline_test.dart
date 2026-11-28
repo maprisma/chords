@@ -702,6 +702,24 @@ void main() {
     expect(lane, paints..something((m, args) => m == #drawRRect && fill(args[1], dim)), reason: 'its chip is dimmed');
     expect(lane, isNot(paints..something((m, args) => m == #drawRRect && fill(args[1], scheme.primary.toARGB32()))), reason: 'no lit chip');
   });
+
+  testWidgets('Timeline shows live guitar chord dock (current + next diagrams) and updates on seek', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    await openTimeline(tester, w, id);
+    expect(find.byKey(const ValueKey('timeline-guitar-dock')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-guitar-current')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-guitar-next')), findsOneWidget);
+    // At t=0: G is current, Em is next
+    expect(find.descendant(of: find.byKey(const ValueKey('timeline-guitar-current')), matching: find.text('G')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('timeline-guitar-next')), matching: find.text('Em')), findsOneWidget);
+    // Seek to 2.2 s -> Em is current, C is next
+    await w.state(tester).model.practice!.seek(2.2);
+    await tester.pump();
+    expect(find.descendant(of: find.byKey(const ValueKey('timeline-guitar-current')), matching: find.text('Em')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('timeline-guitar-next')), matching: find.text('C')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// An engine whose play() sends no position (the lanes run on by themselves).

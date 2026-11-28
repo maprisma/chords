@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 (2026-11-28)
+
+Maprisma Guitar Chords: guitar-pictured Timeline, collapsible Sheet with interactive guitar handling previews, Play startup indicator, and Maprisma-style Ask AI guitar coach.
+
+- **Rebranded to Maprisma Guitar Chords (guitar-first focus):** updated window titles, desktop
+  entries, AppStream metadata, tray/applet titles, Help, Settings, PDF export and all 8 languages
+  while keeping existing library/config paths and binaries compatible; Band Bass & Drums lanes
+  start collapsed by default so guitar chords, solo tab and treble notation lead the Practice view.
+- **Guitar-pictured Chords Timeline:** added a live **Guitar chords** dock alongside the timeline
+  showing the current chord as a large diagram (finger numbers 1–4, barre, root ring, `x`/`o`, fret
+  readout) and the next chord inside a live 60 fps countdown ring, plus larger inline guitar chord
+  diagrams with finger numbers directly inside the scrolling chord blocks.
+- **Collapsible Sheet & Guitar Handling Previews:** Guitar chords, the Chords listing and Solo tabs
+  on the Sheet page are now collapsible (persisted in settings); clicking any chord opens a
+  non-blocking bottom guitar handling preview with Open/Barre voicing switch, string-by-string
+  fret & finger guide, legend and Esc-to-close.
+- **Ask AI guitar coach (Maprisma-style):** dedicated **Ask AI** sidebar page with category chips
+  (Songs, Chords & fingering, Strumming & rhythm, Practice coach), prompt help cards with clickable
+  example prompts that fill the composer before sending, dictation, open-song context, and direct
+  Ask AI links from the Sheet chord preview.
+- **Play startup indicator:** starting Play in Practice now shows a thin progress bar, `Starting…`
+  status, and an active cancellable spinner while audio loads.
+
 ## 0.2.0 (2026-11-28)
 
 Timeline, solo transcription, real notation, band separation, cleaner Library and animated Help.

@@ -171,4 +171,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(w.state(tester).home.currentState!.section, Section.library);
   });
+
+  testWidgets('Sheet chords listing and diagrams collapse cleanly and clicking a chord shows guitar handling preview', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w));
+    await openSheet(tester, w, id);
+
+    // Collapsible cards are open by default
+    expect(find.byKey(const ValueKey('sheet-diagrams-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('sheet-chords-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('lead-sheet')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chord-preview-panel')), findsNothing);
+
+    // Click a chord in the lead-sheet listing -> opens guitar handling preview
+    final firstChord = find.descendant(of: find.byKey(const ValueKey('bar-0')), matching: find.byType(InkWell)).first;
+    await tester.tap(firstChord);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chord-preview-panel')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chord-preview-diagram')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chord-preview-guide')), findsOneWidget);
+    expect(find.textContaining('1 Index'), findsOneWidget);
+
+    // Esc closes the preview panel first without leaving Sheet
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chord-preview-panel')), findsNothing);
+    expect(find.byKey(const ValueKey('sheet-page')), findsOneWidget);
+
+    // Collapse the chords listing and verify persistence
+    await tester.tap(find.byKey(const ValueKey('toggle-sheet-chords')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('lead-sheet')), findsNothing);
+    expect(w.services.settings.read()['sheet_chords'], isFalse);
+
+    // Collapse guitar chord diagrams card too
+    await tester.tap(find.byKey(const ValueKey('toggle-sheet-diagrams')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('diagram-row')), findsNothing);
+    expect(w.services.settings.read()['sheet_diagrams'], isFalse);
+    expect(tester.takeException(), isNull);
+  });
 }

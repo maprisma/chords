@@ -1,0 +1,489 @@
+// Ask AI page: Maprisma-style interactive prompt composer with guitar categories,
+// prompt help cards, clickable example suggestions (clicking fills the box; only Ask sends),
+// open-song context, dictation, and bounded answers.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:maprisma_ui/voice.dart';
+
+import 'app_look.dart';
+import 'core_bridge.dart';
+import 'labels.dart';
+import 'model.dart';
+import 'theme.dart';
+
+/// Categories of Ask AI in Maprisma Guitar Chords (modeled after Maprisma's Ask AI).
+const askAiCategories = <(String, IconData, String)>[
+  ('songs', Icons.library_music_outlined, 'Songs'),
+  ('chords', Icons.grid_on_outlined, 'Chords & fingering'),
+  ('rhythm', Icons.music_note_outlined, 'Strumming & rhythm'),
+  ('practice', Icons.school_outlined, 'Practice coach'),
+];
+
+class AskAiPage extends StatefulWidget {
+  const AskAiPage({
+    super.key,
+    required this.model,
+    required this.settings,
+    required this.onBack,
+    required this.onOpenSheet,
+    this.initialPrompt,
+    this.initialCategory,
+    this.promptTrigger = 0,
+  });
+
+  final ChordsModel model;
+  final Map<String, dynamic> settings;
+  final VoidCallback onBack;
+  final VoidCallback onOpenSheet;
+  final String? initialPrompt;
+  final String? initialCategory;
+  final int promptTrigger;
+
+  @override
+  State<AskAiPage> createState() => _AskAiPageState();
+}
+
+class _AskAiPageState extends State<AskAiPage> {
+  final _prompt = TextEditingController();
+  final _focus = FocusNode(debugLabel: 'ask-ai-prompt');
+  late String _category = _validCategory(widget.initialCategory) ?? (widget.model.hasSong ? 'chords' : 'songs');
+
+  static String? _validCategory(String? c) => askAiCategories.any((e) => e.$1 == c) ? c : null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialPrompt != null && widget.initialPrompt!.isNotEmpty) {
+      _prompt.text = widget.initialPrompt!;
+      _prompt.selection = TextSelection.collapsed(offset: _prompt.text.length);
+    }
+    widget.model.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(AskAiPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.promptTrigger != oldWidget.promptTrigger && widget.promptTrigger > 0) {
+      final cat = _validCategory(widget.initialCategory);
+      if (cat != null) _category = cat;
+      if (widget.initialPrompt != null && widget.initialPrompt!.isNotEmpty) {
+        _prompt.text = widget.initialPrompt!;
+        _prompt.selection = TextSelection.collapsed(offset: _prompt.text.length);
+      }
+      _focus.requestFocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.model.removeListener(_changed);
+    _prompt.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  String _about(String cat) => switch (cat) {
+    'songs' => tr('Look up guitar chords and song structure by title and artist (never lyrics).'),
+    'chords' => tr('Ask for easier guitar grips, barre alternatives, capo tricks or chord transitions.'),
+    'rhythm' => tr('Get beginner strumming patterns, picking grooves and timing tips.'),
+    _ => tr('Build a short practice routine, fix buzzing strings or master tricky bars.'),
+  };
+
+  String _hint(String cat) => switch (cat) {
+    'songs' => tr('Title and artist, e.g. “Knockin’ on Heaven’s Door – Bob Dylan”'),
+    'chords' => tr('Ask about guitar chord shapes, fingerings or transitions…'),
+    'rhythm' => tr('Ask for a strumming pattern or rhythm feel…'),
+    _ => tr('Ask your guitar practice coach…'),
+  };
+
+  List<(IconData, String)> _examples(String cat) => switch (cat) {
+    'songs' => const [
+      (Icons.library_music_outlined, 'Knockin’ on Heaven’s Door – Bob Dylan'),
+      (Icons.library_music_outlined, 'Stand By Me – Ben E. King'),
+      (Icons.library_music_outlined, 'Wonderwall – Oasis'),
+      (Icons.library_music_outlined, 'Wish You Were Here – Pink Floyd'),
+    ],
+    'chords' => [
+      (Icons.grid_on_outlined, tr('How do I play F#m without a full barre?')),
+      (Icons.auto_fix_high, tr('Easier beginner fingerings for this song’s chords')),
+      (Icons.swap_horiz, tr('How do I switch smoothly between G, Em, C and D?')),
+      (Icons.tune, tr('Best capo position to play this song with open chords')),
+    ],
+    'rhythm' => [
+      (Icons.music_note_outlined, tr('Easy strumming pattern for this song')),
+      (Icons.graphic_eq, tr('Campfire strumming patterns in 4/4 for beginners')),
+      (Icons.waves, tr('Simple fingerpicking pattern for slow ballads')),
+      (Icons.timer_outlined, tr('How to keep steady rhythm during chord changes')),
+    ],
+    _ => [
+      (Icons.school_outlined, tr('Give me a 10-minute practice plan for this song')),
+      (Icons.build_outlined, tr('Why do my barre chords buzz and how do I fix it?')),
+      (Icons.repeat, tr('How to practise a fast chord change with an A–B loop')),
+      (Icons.fitness_center_outlined, tr('Warm-up finger exercises before playing chords')),
+    ],
+  };
+
+  void _fillExample(String text) {
+    _prompt.text = text;
+    _prompt.selection = TextSelection.collapsed(offset: text.length);
+    _focus.requestFocus();
+  }
+
+  Future<void> _send() async {
+    final text = _prompt.text.trim();
+    if (text.isEmpty) return;
+    final m = widget.model;
+    if (_category == 'songs') {
+      if (m.busy) return;
+      await m.askAiForSong(text);
+      return;
+    }
+    final lang = widget.settings['language'] as String?;
+    await m.askGuitarCoach(text, category: _category, language: lang);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.model;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final r = cornerSizes(context).control;
+    final running = _category == 'songs' ? (m.job?.stage == 'ai') : m.askingCoach;
+    final noteNames = namingOf(widget.settings['note_names'] as String?);
+    final catEntry = askAiCategories.firstWhere((e) => e.$1 == _category, orElse: () => askAiCategories.first);
+    final examples = _examples(_category);
+
+    return Column(
+      key: const ValueKey('ask-ai-page'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        WindowHeader(
+          title: tr('Ask AI'),
+          subtitle: tr('Guitar coach, song lookup, fingering and rhythm help.'),
+          tr: tr,
+          backKey: const ValueKey('ask-ai-back'),
+          onBack: widget.onBack,
+        ),
+        if (running) const LinearProgressIndicator(key: ValueKey('ask-ai-loading'), minHeight: 3),
+        Expanded(
+          child: ListView(
+            key: const ValueKey('ask-ai-scroll'),
+            padding: const EdgeInsets.all(AppSpace.lg),
+            children: [
+              // 1. Category selector (exact Maprisma Ask AI pattern)
+              Wrap(
+                key: const ValueKey('ask-categories'),
+                spacing: AppSpace.sm,
+                runSpacing: AppSpace.sm,
+                children: [
+                  for (final (id, icon, label) in askAiCategories)
+                    ChoiceChip(
+                      key: ValueKey('ask-category-$id'),
+                      selected: _category == id,
+                      avatar: Icon(icon, size: 16),
+                      label: Text(tr(label)),
+                      onSelected: (_) {
+                        setState(() => _category = id);
+                        _focus.requestFocus();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.sm),
+
+              // 2. Category prompt help & clickable examples card
+              Container(
+                key: ValueKey('ask-category-card-$_category'),
+                padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.md, AppSpace.md),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(r),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(catEntry.$2, size: 16, color: scheme.primary),
+                        const SizedBox(width: AppSpace.sm),
+                        Expanded(
+                          child: Text(
+                            tr(catEntry.$3),
+                            style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${_about(_category)} ${tr('Only Ask sends the question.')}',
+                      style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: AppSpace.sm),
+                    Wrap(
+                      key: ValueKey('ask-presets-$_category'),
+                      spacing: AppSpace.xs,
+                      runSpacing: AppSpace.xs,
+                      children: [
+                        for (var i = 0; i < examples.length; i++)
+                          ActionChip(
+                            key: ValueKey('ask-example-$_category-$i'),
+                            avatar: Icon(examples[i].$1, size: 15, color: scheme.primary),
+                            label: Text(examples[i].$2, style: text.bodySmall),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: running ? null : () => _fillExample(examples[i].$2),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppSpace.md),
+
+              // 3. Open song context card (when a song is loaded)
+              if (m.hasSong && m.sheet != null) ...[
+                _songContextCard(context, m, noteNames, r),
+                const SizedBox(height: AppSpace.md),
+              ],
+
+              // 4. Prompt composer (with MicButton dictation + Ask / Cancel)
+              Container(
+                padding: const EdgeInsets.all(AppSpace.md),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(r),
+                  border: Border.all(color: running ? scheme.primary.withValues(alpha: .55) : scheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      key: const ValueKey('ask-ai-field'),
+                      controller: _prompt,
+                      focusNode: _focus,
+                      enabled: !running,
+                      minLines: 1,
+                      maxLines: 3,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => unawaited(_send()),
+                      decoration: InputDecoration(
+                        hintText: _hint(_category),
+                        prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                        suffixIcon: MicButton(
+                          appId: 'com.maprisma.Chords',
+                          tr: tr,
+                          controller: _prompt,
+                          focusNode: _focus,
+                          enabled: !running,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpace.sm),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tr('Uses the AI helper chosen in Maprisma Settings › AI. Never returns lyrics.'),
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                        const SizedBox(width: AppSpace.sm),
+                        if (running)
+                          OutlinedButton(
+                            key: const ValueKey('ask-ai-cancel'),
+                            onPressed: () {
+                              if (_category == 'songs') {
+                                unawaited(m.cancelImport());
+                              } else {
+                                m.cancelCoach();
+                              }
+                            },
+                            child: Text(tr('Cancel')),
+                          ),
+                        const SizedBox(width: AppSpace.xs),
+                        FilledButton.icon(
+                          key: const ValueKey('ask-ai-send'),
+                          onPressed: running ? null : () => unawaited(_send()),
+                          icon: running
+                              ? SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onPrimary),
+                                )
+                              : const Icon(Icons.auto_awesome_outlined, size: 18),
+                          label: Text(running ? tr('Asking the AI…') : tr('Ask')),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              // 5. Error or Answer card
+              if (m.coachError != null) ...[
+                const SizedBox(height: AppSpace.md),
+                Container(
+                  key: const ValueKey('ask-ai-error'),
+                  padding: const EdgeInsets.all(AppSpace.md),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer.withValues(alpha: .35),
+                    borderRadius: BorderRadius.circular(r),
+                    border: Border.all(color: scheme.error.withValues(alpha: .5)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.error_outline, size: 18, color: scheme.error),
+                      const SizedBox(width: AppSpace.sm),
+                      Expanded(child: Text(m.coachError!, style: text.bodyMedium)),
+                    ],
+                  ),
+                ),
+              ],
+              if (m.coachAnswer != null) ...[
+                const SizedBox(height: AppSpace.md),
+                _answerCard(context, m, r),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _songContextCard(BuildContext context, ChordsModel m, NoteNaming noteNames, double r) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final b = m.base!;
+    final s = m.sheet!;
+    final chords = [for (final c in s.played.distinctChords.take(8)) chordName(c, noteNames)].join(', ');
+    final summary = [
+      b.title.isNotEmpty ? b.title : (m.current?.title ?? tr('Untitled')),
+      if (s.soundingKey != null) trf('Key {0}', [keyName(s.soundingKey, noteNames)]),
+      if (s.capo > 0) trf('Capo {0}', [s.capo]),
+      if (chords.isNotEmpty) chords,
+    ].join(' · ');
+
+    return Container(
+      key: const ValueKey('ask-song-context'),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(r),
+        border: Border.all(color: scheme.primary.withValues(alpha: .32)),
+      ),
+      child: Wrap(
+        spacing: AppSpace.sm,
+        runSpacing: AppSpace.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Icon(Icons.article_outlined, size: 16, color: scheme.primary),
+          Text(
+            trf('Current song: {0}', [summary]),
+            style: text.bodySmall?.copyWith(color: scheme.onSurface, fontWeight: FontWeight.w500),
+          ),
+          TextButton.icon(
+            key: const ValueKey('ask-quick-tips'),
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            onPressed: m.askingAi
+                ? null
+                : () {
+                    widget.onOpenSheet();
+                    unawaited(m.askTips());
+                  },
+            icon: const Icon(Icons.tips_and_updates_outlined, size: 15),
+            label: Text(tr('Beginner tips and strumming')),
+          ),
+          if (m.hasDetection)
+            TextButton.icon(
+              key: const ValueKey('ask-quick-check'),
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              onPressed: m.askingAi
+                  ? null
+                  : () {
+                      widget.onOpenSheet();
+                      unawaited(m.askCheck());
+                    },
+              icon: const Icon(Icons.fact_check_outlined, size: 15),
+              label: Text(tr('Check the detected chords')),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _answerCard(BuildContext context, ChordsModel m, double r) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final res = m.coachAnswer!;
+    final copyText = [
+      res.answer,
+      for (final tip in res.tips) '• $tip',
+    ].join('\n');
+
+    return Container(
+      key: const ValueKey('ask-ai-answer'),
+      padding: const EdgeInsets.all(AppSpace.md),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(r),
+        border: Border.all(color: scheme.primary.withValues(alpha: .45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome, size: 16, color: scheme.primary),
+              const SizedBox(width: AppSpace.sm),
+              Expanded(
+                child: Text(
+                  m.coachQuestion ?? tr('Ask AI'),
+                  style: text.titleSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('ask-ai-copy'),
+                tooltip: tr('Copy'),
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.copy_outlined, size: 17),
+                onPressed: () {
+                  unawaited(Clipboard.setData(ClipboardData(text: copyText)));
+                  m.notice(tr('Copied to clipboard.'));
+                },
+              ),
+              IconButton(
+                key: const ValueKey('ask-ai-clear'),
+                tooltip: tr('Clear'),
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 17),
+                onPressed: m.clearCoach,
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpace.sm),
+          SelectableText(res.answer, style: text.bodyMedium?.copyWith(height: 1.45)),
+          if (res.tips.isNotEmpty) ...[
+            const SizedBox(height: AppSpace.md),
+            for (final tip in res.tips)
+              Padding(
+                padding: const EdgeInsets.only(bottom: AppSpace.xs),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('• ', style: text.bodyMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+                    Expanded(child: SelectableText(tip, style: text.bodySmall?.copyWith(height: 1.4))),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}

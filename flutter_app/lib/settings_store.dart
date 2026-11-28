@@ -23,9 +23,12 @@ const settingDefaults = <String, Object?>{
   'timeline_chords': true,
   'timeline_solo': true,
   'timeline_notation': true,
-  'timeline_bass': true,
-  'timeline_drums': true,
+  'timeline_bass': false,
+  'timeline_drums': false,
   'timeline_split': false,
+  'sheet_diagrams': true,
+  'sheet_chords': true,
+  'sheet_solo': true,
 };
 
 final class SettingsStore {
@@ -65,7 +68,10 @@ final class SettingsStore {
         'timeline_notation' ||
         'timeline_bass' ||
         'timeline_drums' ||
-        'timeline_split' => v is bool,
+        'timeline_split' ||
+        'sheet_diagrams' ||
+        'sheet_chords' ||
+        'sheet_solo' => v is bool,
     'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
     'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
     _ => true,

@@ -154,9 +154,12 @@ class ChordsModel extends ChangeNotifier {
     showChordsLane = s['timeline_chords'] != false;
     showSoloLane = s['timeline_solo'] != false;
     showNotationLane = s['timeline_notation'] != false;
-    showBassLane = s['timeline_bass'] != false;
-    showDrumsLane = s['timeline_drums'] != false;
+    showBassLane = s['timeline_bass'] == true;
+    showDrumsLane = s['timeline_drums'] == true;
     timelineSplit = s['timeline_split'] == true;
+    showSheetDiagrams = s['sheet_diagrams'] != false;
+    showSheetChords = s['sheet_chords'] != false;
+    showSheetSolo = s['sheet_solo'] != false;
     try {
       library.emptyTrash();
     } on Object {
@@ -708,6 +711,7 @@ class ChordsModel extends ChangeNotifier {
   PracticeState practiceState = const PracticeState();
   SheetOptions options = const SheetOptions();
   bool editing = false;
+  Chord? previewChord;
   BeginnerTipsResult? tips;
   CheckDetectionResult? corrections;
 
@@ -726,6 +730,7 @@ class ChordsModel extends ChangeNotifier {
     tips = null;
     corrections = null;
     editing = false;
+    previewChord = null;
     notifyListeners();
     // Songs analysed before melody/band detection existed get their solo & band filled in
     // automatically without touching the chords or sheet.
@@ -797,6 +802,7 @@ class ChordsModel extends ChangeNotifier {
     base = null;
     analysis = null;
     editing = false;
+    previewChord = null;
     notifyListeners();
   }
 
@@ -847,6 +853,35 @@ class ChordsModel extends ChangeNotifier {
 
   /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).
   late bool showChordsLane, showSoloLane, showNotationLane, showBassLane, showDrumsLane, timelineSplit;
+
+  /// Which collapsible Sheet sections are expanded (persisted).
+  late bool showSheetDiagrams, showSheetChords, showSheetSolo;
+
+  void toggleSheetSection(String section) {
+    final bool next;
+    switch (section) {
+      case 'diagrams':
+        next = showSheetDiagrams = !showSheetDiagrams;
+      case 'chords':
+        next = showSheetChords = !showSheetChords;
+      case 'solo':
+        next = showSheetSolo = !showSheetSolo;
+      default:
+        return;
+    }
+    try {
+      services.settings.set('sheet_$section', next);
+    } on Object {
+      // kept for this session
+    }
+    notifyListeners();
+  }
+
+  void setPreviewChord(Chord? chord) {
+    if (previewChord == chord) return;
+    previewChord = chord;
+    notifyListeners();
+  }
 
   void toggleLane(String lane) {
     final bool next;
@@ -1004,6 +1039,7 @@ class ChordsModel extends ChangeNotifier {
 
   void setEditing(bool on) {
     editing = on;
+    if (on) previewChord = null;
     notifyListeners();
   }
 
@@ -1025,8 +1061,58 @@ class ChordsModel extends ChangeNotifier {
     return true;
   }
 
-  // --- AI on the sheet ----------------------------------------------------------------------------
+  // --- AI on the sheet & interactive Guitar Coach -------------------------------------------------
   bool askingAi = false;
+  bool askingCoach = false;
+  String? coachQuestion;
+  GuitarCoachResult? coachAnswer;
+  String? coachError;
+
+  Future<void> askGuitarCoach(String question, {String category = 'chords', String? language}) async {
+    final q = question.trim();
+    if (q.isEmpty || askingCoach) return;
+    askingCoach = true;
+    coachQuestion = q;
+    coachError = null;
+    notifyListeners();
+    try {
+      final s = sheet;
+      final b = base;
+      final res = await services.ai.guitarCoach(
+        question: q,
+        category: category,
+        songTitle: b?.title,
+        artist: b?.artist,
+        chords: s?.played.distinctChords ?? const [],
+        key: s?.soundingKey,
+        capo: s?.capo ?? 0,
+        tempoBpm: shownTempo,
+        language: language,
+      );
+      if (_disposed) return;
+      coachAnswer = res;
+    } on Object catch (e) {
+      if (_disposed) return;
+      coachError = errorText(e);
+    } finally {
+      askingCoach = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void cancelCoach() {
+    if (!askingCoach) return;
+    services.ai.cancel();
+    askingCoach = false;
+    notifyListeners();
+  }
+
+  void clearCoach() {
+    coachQuestion = null;
+    coachAnswer = null;
+    coachError = null;
+    notifyListeners();
+  }
 
   String get strum => practiceState.strum ?? tips?.strumming ?? defaultStrum;
   static const defaultStrum = 'D DU UDU';

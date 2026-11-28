@@ -126,6 +126,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     final sheet = m.sheet;
     if (p == null || sheet == null) return const SizedBox.shrink();
     final subtitle = [
+      if (p.loading) tr('Starting…'),
       if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
       if (!p.hasAudio) trf('No audio: a clock plays the chords at {0} BPM', [(m.shownTempo ?? 90).round()]),
       if (p.hasAudio && m.options.transpose != 0) tr('Transposed: the recording still sounds in its own key'),
@@ -382,7 +383,12 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Divider(height: 1),
+            if (p.loading)
+              _reduced
+                  ? Container(key: const ValueKey('practice-loading'), height: 3, color: Theme.of(context).colorScheme.primary)
+                  : const LinearProgressIndicator(key: ValueKey('practice-loading'), minHeight: 3)
+            else
+              const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, AppSpace.md),
               child: Column(
@@ -413,9 +419,17 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                       IconButton(key: const ValueKey('practice-prev'), tooltip: tr('Chord back (←)'), onPressed: () => unawaited(p.step(-1)), icon: const Icon(Icons.skip_previous)),
                       FilledButton.icon(
                         key: const ValueKey('practice-play'),
-                        onPressed: p.loading ? null : () => unawaited(p.toggle()),
-                        icon: p.loading ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : Icon(p.playing ? Icons.pause : Icons.play_arrow),
-                        label: Text(p.playing ? tr('Pause') : tr('Play')),
+                        onPressed: () => unawaited(p.toggle()),
+                        icon: p.loading
+                            ? SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Theme.of(context).colorScheme.onPrimary,
+                                ),
+                              )
+                            : Icon(p.playing ? Icons.pause : Icons.play_arrow),
+                        label: Text(p.loading ? tr('Starting…') : (p.playing ? tr('Pause') : tr('Play'))),
                       ),
                       IconButton(key: const ValueKey('practice-next'), tooltip: tr('Chord on (→)'), onPressed: () => unawaited(p.step(1)), icon: const Icon(Icons.skip_next)),
                       const SizedBox(width: AppSpace.md),

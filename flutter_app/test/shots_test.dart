@@ -42,6 +42,13 @@ void main() {
       await tester.tap(find.byKey(ValueKey('song-$id')));
       await tester.pumpAndSettle();
       await saveShot(tester, '$name-2-sheet');
+      if (name == 'dark') {
+        await tester.tap(find.descendant(of: find.byKey(const ValueKey('sheet-text')), matching: find.byType(InkWell)).first);
+        await tester.pumpAndSettle();
+        await saveShot(tester, '$name-2b-sheet-preview');
+        await tester.tap(find.byKey(const ValueKey('chord-preview-close')));
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.byKey(const ValueKey('sheet-easy')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('sheet-edit')));

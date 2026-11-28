@@ -1,14 +1,14 @@
 [Desktop Entry]
 Type=Application
-Name=Maprisma Chords
-GenericName=Chord sheets for beginners
-GenericName[de]=Akkorde für Einsteiger
-GenericName[fr]=Grilles d’accords pour débutants
-GenericName[es]=Acordes para principiantes
-GenericName[it]=Accordi per principianti
-GenericName[pt]=Acordes para principiantes
-GenericName[nl]=Akkoorden voor beginners
-GenericName[pl]=Akordy dla początkujących
+Name=Maprisma Guitar Chords
+GenericName=Guitar chord sheets for beginners
+GenericName[de]=Gitarrenakkorde für Einsteiger
+GenericName[fr]=Accords de guitare pour débutants
+GenericName[es]=Acordes de guitarra para principiantes
+GenericName[it]=Accordi di chitarra per principianti
+GenericName[pt]=Acordes de guitarra para principiantes
+GenericName[nl]=Gitaarakkoorden voor beginners
+GenericName[pl]=Akordy gitarowe dla początkujących
 Comment=Turn a guitar song into an easy chord sheet with diagrams and practise along
 Comment[de]=Einen Gitarrensong in ein einfaches Akkordblatt mit Griffbildern verwandeln und mitspielen
 Comment[fr]=Transformer une chanson à la guitare en grille d’accords facile avec diagrammes, et jouer avec

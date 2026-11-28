@@ -260,10 +260,10 @@ static void my_application_activate(GApplication* application) {
   }
   GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
   gtk_widget_show(GTK_WIDGET(header_bar));
-  gtk_header_bar_set_title(header_bar, "Maprisma Chords");
+  gtk_header_bar_set_title(header_bar, "Maprisma Guitar Chords");
   gtk_header_bar_set_show_close_button(header_bar, TRUE);
   gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
-  gtk_window_set_title(window, "Maprisma Chords");
+  gtk_window_set_title(window, "Maprisma Guitar Chords");
   gtk_window_set_default_size(window, 1180, 760);
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
   g_signal_connect(window, "map", G_CALLBACK(window_mapped_cb), nullptr);

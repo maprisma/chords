@@ -232,6 +232,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('band-badge')), findsOneWidget);
+      // Guitar-first focus: Bass and Drums cards appear collapsed by default and expand on click.
+      expect(find.byKey(const ValueKey('card-bass')), findsOneWidget);
+      expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
+      expect(find.byKey(const ValueKey('timeline-bass')), findsNothing);
+      expect(find.byKey(const ValueKey('timeline-drums')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('toggle-lane-bass')));
+      await tester.tap(find.byKey(const ValueKey('toggle-lane-drums')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('timeline-bass')), findsOneWidget);
       expect(find.byKey(const ValueKey('timeline-drums')), findsOneWidget);
 
@@ -243,7 +252,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.view_column_outlined));
       await tester.pumpAndSettle();
       expect(w.services.settings.read()['timeline_split'], isTrue);
-      // Chords (left column) and Notation/Drums (right column) sit side-by-side horizontally!
+      // Chords (left column) and Bass/Drums (right column) sit side-by-side horizontally!
       final chordsBox = tester.getRect(find.byKey(const ValueKey('card-chords')));
       final bassBox = tester.getRect(find.byKey(const ValueKey('card-bass')));
       expect(bassBox.left, greaterThan(chordsBox.right - 1));

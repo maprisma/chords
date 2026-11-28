@@ -15,10 +15,11 @@ import 'theme.dart';
 /// makes it easier (Easy, Capo, Transpose, Reduce); Edit opens the ChordPro text beside a live
 /// preview; Ask AI checks the detection or gives tips; Export PDF; Practice.
 class SheetPage extends StatefulWidget {
-  const SheetPage({super.key, required this.model, required this.settings, required this.onBack, required this.onPractice});
+  const SheetPage({super.key, required this.model, required this.settings, required this.onBack, required this.onPractice, this.onAskAi});
   final ChordsModel model;
   final Map<String, dynamic> settings;
   final VoidCallback onBack, onPractice;
+  final void Function({String? prompt, String? category})? onAskAi;
   @override
   State<SheetPage> createState() => _SheetPageState();
 }
@@ -139,6 +140,21 @@ class _SheetPageState extends State<SheetPage> {
         _toolbar(context, sheet, o),
         const Divider(height: 1),
         Expanded(child: model.editing ? _editorView(context) : _sheetView(context, sheet.played)),
+        if (!model.editing && model.previewChord != null)
+          _GuitarHandlingPreview(
+            key: const ValueKey('chord-preview-panel'),
+            chord: model.previewChord!,
+            noteNames: noteNames,
+            leftHanded: leftHanded,
+            capo: sheet.capo,
+            onClose: () => model.setPreviewChord(null),
+            onAskAi: widget.onAskAi == null
+                ? null
+                : (name) => widget.onAskAi!(
+                    category: 'chords',
+                    prompt: trf('How do I play {0} easily on guitar and switch to it smoothly?', [name]),
+                  ),
+          ),
       ],
     );
   }
@@ -154,6 +170,8 @@ class _SheetPageState extends State<SheetPage> {
     menuChildren: [
       MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.askTips, child: Text(tr('Beginner tips and strumming'))),
       MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: (b.timeline ?? const []).isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
+      if (widget.onAskAi != null)
+        MenuItemButton(key: const ValueKey('ai-coach'), leadingIcon: const Icon(Icons.auto_awesome), onPressed: () => widget.onAskAi!(category: 'chords'), child: Text(tr('Open Ask AI…'))),
     ],
   );
 
@@ -224,39 +242,94 @@ class _SheetPageState extends State<SheetPage> {
     );
   }
 
-  Widget _diagramRow(BuildContext context, Song played) {
+  void _togglePreview(Chord chord) {
+    model.setPreviewChord(model.previewChord == chord ? null : chord);
+  }
+
+  Widget _diagramRow(BuildContext context, Song played, {bool interactive = false}) {
     final chords = played.distinctChords;
     if (chords.isEmpty) return const SizedBox.shrink();
     // the names and the "without the bass" line grow with the desktop's text size
     final lines = MediaQuery.textScalerOf(context).scale(16) * 1.5;
+    final scheme = Theme.of(context).colorScheme;
+    final r = cornerSizes(context).small;
     return LayoutBuilder(
       builder: (context, box) {
         final width = diagramWidth(box.maxWidth);
         return SizedBox(
           key: const ValueKey('diagram-row'),
-          height: width * 1.15 + lines * 2 + AppSpace.xs,
+          height: width * 1.15 + lines * 2 + AppSpace.sm + (interactive ? 12 : 0),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: chords.length,
-            separatorBuilder: (_, _) => const SizedBox(width: AppSpace.lg),
-            itemBuilder: (context, i) => ChordDiagram(key: ValueKey('diagram-${chords[i]}'), chord: chords[i], label: chordName(chords[i], noteNames), width: width, leftHanded: leftHanded),
+            separatorBuilder: (_, _) => const SizedBox(width: AppSpace.md),
+            itemBuilder: (context, i) {
+              final c = chords[i];
+              final selected = interactive && model.previewChord == c;
+              final diagram = ChordDiagram(
+                key: ValueKey('diagram-$c'),
+                chord: c,
+                label: chordName(c, noteNames),
+                width: width,
+                leftHanded: leftHanded,
+                highlight: selected,
+              );
+              if (!interactive) return diagram;
+              return Material(
+                color: selected ? scheme.primary.withValues(alpha: .12) : Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(r),
+                  side: BorderSide(color: selected ? scheme.primary : Colors.transparent, width: 1.5),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => _togglePreview(c),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: AppSpace.xs, vertical: 4),
+                    child: diagram,
+                  ),
+                ),
+              );
+            },
           ),
         );
       },
     );
   }
 
-  Widget _sheetView(BuildContext context, Song played) => ListView(
-    key: const ValueKey('sheet-scroll'),
-    padding: const EdgeInsets.all(AppSpace.lg),
-    children: [
-      _diagramRow(context, played),
-      ..._aiCards(context),
-      const SizedBox(height: AppSpace.lg),
-      SheetText(song: played, noteNames: noteNames),
-      SoloTabsView(model: model),
-    ],
-  );
+  Widget _sheetView(BuildContext context, Song played) {
+    final distinct = played.distinctChords;
+    return ListView(
+      key: const ValueKey('sheet-scroll'),
+      padding: const EdgeInsets.all(AppSpace.lg),
+      children: [
+        if (distinct.isNotEmpty)
+          _SheetCard(
+            key: const ValueKey('sheet-diagrams-card'),
+            toggleKey: const ValueKey('toggle-sheet-diagrams'),
+            icon: Icons.grid_on_outlined,
+            title: tr('Guitar chords'),
+            badge: '${distinct.length}',
+            open: model.showSheetDiagrams,
+            onToggle: () => model.toggleSheetSection('diagrams'),
+            child: _diagramRow(context, played, interactive: true),
+          ),
+        ..._aiCards(context),
+        const SizedBox(height: AppSpace.md),
+        _SheetCard(
+          key: const ValueKey('sheet-chords-card'),
+          toggleKey: const ValueKey('toggle-sheet-chords'),
+          icon: Icons.music_note_outlined,
+          title: tr('Chords'),
+          badge: tr('Click a chord for guitar fingering'),
+          open: model.showSheetChords,
+          onToggle: () => model.toggleSheetSection('chords'),
+          child: SheetText(song: played, noteNames: noteNames, selected: model.previewChord, onSelectChord: _togglePreview),
+        ),
+        SoloTabsView(model: model),
+      ],
+    );
+  }
 
   List<Widget> _aiCards(BuildContext context) {
     final text = Theme.of(context).textTheme;
@@ -344,12 +417,42 @@ class _SheetPageState extends State<SheetPage> {
 
 /// Chords over the lyrics, section by section; lines without words as bars.
 class SheetText extends StatelessWidget {
-  const SheetText({super.key, required this.song, required this.noteNames, this.current});
+  const SheetText({super.key, required this.song, required this.noteNames, this.current, this.selected, this.onSelectChord});
   final Song song;
   final NoteNaming noteNames;
 
   /// A chord to highlight (Practice).
   final Chord? current;
+
+  /// A chord currently shown in the guitar handling preview.
+  final Chord? selected;
+
+  /// Called when the user clicks a chord to inspect its guitar fingering.
+  final ValueChanged<Chord>? onSelectChord;
+
+  Widget _chordPill(BuildContext context, Chord chord, TextStyle? style) {
+    final label = chordName(chord, noteNames);
+    if (onSelectChord == null) return Text(label, style: style);
+    final scheme = Theme.of(context).colorScheme;
+    final active = selected == chord;
+    final r = cornerSizes(context).small;
+    return Material(
+      color: active ? scheme.primary.withValues(alpha: .18) : Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(r),
+        side: BorderSide(color: active ? scheme.primary : Colors.transparent),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => onSelectChord!(chord),
+        hoverColor: scheme.primary.withValues(alpha: .10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+          child: Text(label, style: style),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -410,8 +513,9 @@ class SheetText extends StatelessWidget {
                                     border: Border(left: line, right: i == bars.length - 1 || i == r + perRow - 1 ? line : BorderSide.none),
                                   ),
                                   child: Wrap(
-                                    spacing: AppSpace.md,
-                                    children: [for (final c in bars[i]) Text(chordName(c, noteNames), style: chordStyle)],
+                                    spacing: AppSpace.sm,
+                                    runSpacing: 2,
+                                    children: [for (final c in bars[i]) _chordPill(context, c, chordStyle)],
                                   ),
                                 ),
                         ),
@@ -441,17 +545,17 @@ class SheetText extends StatelessWidget {
               constraints: const BoxConstraints(minWidth: 72),
               padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: AppSpace.xs),
               decoration: BoxDecoration(border: Border(left: BorderSide(color: scheme.outlineVariant, width: 2))),
-              child: Text(chordName(c.chord, noteNames), style: chordStyle),
+              child: _chordPill(context, c.chord, chordStyle),
             ),
           Container(width: 2, height: 24, color: scheme.outlineVariant),
         ],
       );
     }
     // words with the chord that starts on them above
-    final pieces = <(String?, String)>[];
+    final pieces = <(Chord?, String)>[];
     final chords = [...l.chords]..sort((a, b) => a.offset - b.offset);
     var at = 0;
-    void words(String part, String? chord) {
+    void words(String part, Chord? chord) {
       final ws = RegExp(r'\S*\s*').allMatches(part).map((m) => m[0]!).where((w) => w.isNotEmpty).toList();
       if (ws.isEmpty) {
         if (chord != null) pieces.add((chord, ' '));
@@ -467,7 +571,7 @@ class SheetText extends StatelessWidget {
       final from = chords[i].offset.clamp(0, l.lyrics.length);
       final to = i + 1 < chords.length ? chords[i + 1].offset.clamp(from, l.lyrics.length) : l.lyrics.length;
       at = to;
-      words(l.lyrics.substring(from, to), chordName(chords[i].chord, noteNames));
+      words(l.lyrics.substring(from, to), chords[i].chord);
     }
     if (at < l.lyrics.length && chords.isNotEmpty) words(l.lyrics.substring(at), null);
     return Wrap(
@@ -477,7 +581,10 @@ class SheetText extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Padding(padding: const EdgeInsets.only(right: AppSpace.xs), child: Text(chord ?? ' ', style: chordStyle)),
+              Padding(
+                padding: const EdgeInsets.only(right: AppSpace.xs),
+                child: chord == null ? Text(' ', style: chordStyle) : _chordPill(context, chord, chordStyle),
+              ),
               Text(word, style: text.bodyLarge),
             ],
           ),
@@ -568,26 +675,360 @@ class SoloTabsView extends StatelessWidget {
         final width = (box.maxWidth / char).floor().clamp(24, 160);
         final tabs = model.soloTabsFor(width: width);
         if (tabs.isEmpty) return const SizedBox.shrink();
-        return Column(
-          key: const ValueKey('solo-tabs'),
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (var i = 0; i < tabs.length; i++) ...[
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpace.md, bottom: AppSpace.xs),
-                child: Text(
-                  '${tabs.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1])} · ${durationLabel(tabs[i].start)}–${durationLabel(tabs[i].end)}',
-                  style: text.titleSmall?.copyWith(color: scheme.primary),
-                ),
-              ),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SelectableText(tabs[i].lines.join('\n'), key: ValueKey('solo-tab-$i'), style: style),
-              ),
-            ],
-          ],
+        return Padding(
+          padding: const EdgeInsets.only(top: AppSpace.md),
+          child: _SheetCard(
+            key: const ValueKey('sheet-solo-card'),
+            toggleKey: const ValueKey('toggle-sheet-solo'),
+            icon: Icons.graphic_eq,
+            title: tr('Solo'),
+            badge: '${tabs.length}',
+            open: model.showSheetSolo,
+            onToggle: () => model.toggleSheetSection('solo'),
+            child: Column(
+              key: const ValueKey('solo-tabs'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < tabs.length; i++) ...[
+                  Padding(
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : AppSpace.md, bottom: AppSpace.xs),
+                    child: Text(
+                      '${tabs.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1])} · ${durationLabel(tabs[i].start)}–${durationLabel(tabs[i].end)}',
+                      style: text.titleSmall?.copyWith(color: scheme.primary),
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SelectableText(tabs[i].lines.join('\n'), key: ValueKey('solo-tab-$i'), style: style),
+                  ),
+                ],
+              ],
+            ),
+          ),
         );
       },
+    );
+  }
+}
+
+/// Collapsible card used on the Sheet page (matching the collapsible Timeline cards).
+class _SheetCard extends StatelessWidget {
+  const _SheetCard({
+    super.key,
+    required this.toggleKey,
+    required this.icon,
+    required this.title,
+    required this.open,
+    required this.onToggle,
+    required this.child,
+    this.badge,
+  });
+
+  final Key toggleKey;
+  final IconData icon;
+  final String title;
+  final String? badge;
+  final bool open;
+  final VoidCallback onToggle;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final r = cornerSizes(context).control;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(r),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            button: true,
+            expanded: open,
+            label: title,
+            child: InkWell(
+              key: toggleKey,
+              onTap: onToggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+                child: LayoutBuilder(
+                  builder: (context, box) => Row(
+                    children: [
+                      Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: scheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpace.xs),
+                      Icon(icon, size: 16, color: open ? scheme.primary : scheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpace.xs),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.titleSmall?.copyWith(color: open ? scheme.onSurface : scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (badge != null && badge!.isNotEmpty) ...[
+                        const SizedBox(width: AppSpace.sm),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: box.maxWidth * 0.55),
+                          child: Text(
+                            badge!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (open) ...[
+            Divider(height: 1, color: scheme.outlineVariant),
+            Padding(padding: const EdgeInsets.all(AppSpace.md), child: child),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Pinned guitar handling / fingering preview shown when clicking any chord on the Sheet page.
+class _GuitarHandlingPreview extends StatefulWidget {
+  const _GuitarHandlingPreview({
+    super.key,
+    required this.chord,
+    required this.noteNames,
+    required this.leftHanded,
+    required this.capo,
+    required this.onClose,
+    this.onAskAi,
+  });
+
+  final Chord chord;
+  final NoteNaming noteNames;
+  final bool leftHanded;
+  final int capo;
+  final VoidCallback onClose;
+  final ValueChanged<String>? onAskAi;
+
+  @override
+  State<_GuitarHandlingPreview> createState() => _GuitarHandlingPreviewState();
+}
+
+class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
+  bool _preferOpen = true;
+
+  @override
+  void didUpdateWidget(_GuitarHandlingPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chord != widget.chord) _preferOpen = true;
+  }
+
+  static const _stringNames = ['E', 'A', 'D', 'G', 'B', 'e'];
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final r = cornerSizes(context).control;
+    final openShape = GuitarShapes.shapeFor(widget.chord, preferOpen: true);
+    final barreShape = GuitarShapes.shapeFor(widget.chord, preferOpen: false);
+    final hasAlt = openShape != null && barreShape != null && openShape != barreShape;
+    final shape = _preferOpen ? openShape : (barreShape ?? openShape);
+    final name = chordName(widget.chord, widget.noteNames);
+    final order = widget.leftHanded ? const [5, 4, 3, 2, 1, 0] : const [0, 1, 2, 3, 4, 5];
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height * .36).clamp(160.0, 260.0)),
+      child: Material(
+        color: scheme.surfaceContainer,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Divider(height: 1, color: scheme.primary.withValues(alpha: .45)),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.md),
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final narrow = box.maxWidth < 520;
+                    final diagram = ChordDiagram(
+                      key: const ValueKey('chord-preview-diagram'),
+                      chord: widget.chord,
+                      label: name,
+                      width: narrow ? 88 : 108,
+                      leftHanded: widget.leftHanded,
+                      highlight: true,
+                      shapeOf: (_) => shape,
+                    );
+                    final details = Column(
+                      key: const ValueKey('chord-preview-guide'),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: AppSpace.sm,
+                                runSpacing: AppSpace.xs,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(name, style: text.titleLarge?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+                                  if (shape != null)
+                                    _badge(
+                                      context,
+                                      shape.barre != null ? tr('Barre chord') : tr('Open chord'),
+                                      accent: shape.barre == null,
+                                    ),
+                                  if (shape != null && shape.baseFret > 1) _badge(context, trf('fret {0}', [shape.baseFret])),
+                                  if (widget.capo > 0) _badge(context, trf('Capo {0}', [widget.capo])),
+                                  if (hasAlt)
+                                    SegmentedButton<bool>(
+                                      key: const ValueKey('preview-voicing-toggle'),
+                                      showSelectedIcon: false,
+                                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                                      segments: [
+                                        ButtonSegment(value: true, label: Text(tr('Open'))),
+                                        ButtonSegment(value: false, label: Text(tr('Barre'))),
+                                      ],
+                                      selected: {_preferOpen},
+                                      onSelectionChanged: (v) => setState(() => _preferOpen = v.first),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (widget.onAskAi != null)
+                              TextButton.icon(
+                                key: const ValueKey('chord-preview-ask'),
+                                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                                onPressed: () => widget.onAskAi!(name),
+                                icon: const Icon(Icons.auto_awesome_outlined, size: 16),
+                                label: Text(tr('Ask AI')),
+                              ),
+                            IconButton(
+                              key: const ValueKey('chord-preview-close'),
+                              tooltip: tr('Dismiss'),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: widget.onClose,
+                              icon: const Icon(Icons.close, size: 18),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpace.sm),
+                        if (shape == null)
+                          Text(tr('No diagram for this chord'), style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant))
+                        else ...[
+                          Wrap(
+                            spacing: AppSpace.sm,
+                            runSpacing: AppSpace.xs,
+                            children: [
+                              for (final s in order) _stringCell(context, _stringNames[s], shape.frets[s], shape.fingers[s], r),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpace.sm),
+                          Text(
+                            [
+                              if (shape.barre != null) trf('Barre fret {0} (finger {1})', [shape.barre!.fret, shape.barre!.finger]),
+                              tr('1 Index · 2 Middle · 3 Ring · 4 Pinky'),
+                            ].join(' · '),
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ],
+                    );
+                    if (narrow) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          details,
+                          const SizedBox(height: AppSpace.sm),
+                          Center(child: diagram),
+                        ],
+                      );
+                    }
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        diagram,
+                        const SizedBox(width: AppSpace.xl),
+                        Expanded(child: details),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _badge(BuildContext context, String label, {bool accent = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: accent ? scheme.primary.withValues(alpha: .14) : scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: accent ? scheme.primary.withValues(alpha: .45) : scheme.outlineVariant),
+      ),
+      child: Text(label, style: text.labelSmall?.copyWith(color: accent ? scheme.primary : scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
+    );
+  }
+
+  Widget _stringCell(BuildContext context, String stringName, int fret, int finger, double r) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final muted = fret < 0;
+    final open = fret == 0;
+    return Container(
+      constraints: const BoxConstraints(minWidth: 52),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: muted ? scheme.surfaceContainerLow : scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(r),
+        border: Border.all(color: fret > 0 ? scheme.primary.withValues(alpha: .45) : scheme.outlineVariant),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(stringName, style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 2),
+          Text(
+            muted ? '×' : (open ? 'O' : '$fret'),
+            style: text.titleSmall?.copyWith(
+              color: muted ? scheme.onSurfaceVariant : (open ? scheme.onSurface : scheme.primary),
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (finger > 0) ...[
+            const SizedBox(height: 2),
+            Container(
+              width: 18,
+              height: 18,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle),
+              child: Text(
+                '$finger',
+                style: text.labelSmall?.copyWith(color: scheme.onPrimary, fontWeight: FontWeight.w700, height: 1),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

@@ -1,6 +1,6 @@
-# Maprisma Chords
+# Maprisma Guitar Chords
 
-Turn a guitar song into an easy chord sheet for beginners, and practise along with it.
+Turn a guitar song into an easy guitar chord sheet for beginners, and practise along with it.
 
 - **Bring a song in** any way you like: drop an audio file (WAV, FLAC, MP3, OGG, M4A), paste a
   YouTube link, press **Listen** and play the song anywhere on your desktop (e.g. in the browser),
@@ -30,7 +30,7 @@ The [user manual](docs/manual/manual.md) shows every page.
 
 ## No external programs
 
-Maprisma Chords never runs ffmpeg, yt-dlp or any other program to do its work. Decoding,
+Maprisma Guitar Chords never runs ffmpeg, yt-dlp or any other program to do its work. Decoding,
 resampling, chord and beat detection, the YouTube download, the desktop recording and the
 slowed-down playback are its own code and Rust libraries linked into one binary,
 `maprisma-chords-engine` (see [engine/README.md](engine/README.md) for its JSON-lines protocol).

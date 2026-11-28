@@ -103,7 +103,7 @@ async fn the_tray_end_to_end() {
     let item = watcher.items.lock().unwrap()[0].clone();
     let sni = zbus::Proxy::new(&client, item.as_str(), "/StatusNotifierItem", "org.kde.StatusNotifierItem").await.unwrap();
     assert_eq!(sni.get_property::<String>("Id").await.unwrap(), "maprisma-chords");
-    assert_eq!(sni.get_property::<String>("Title").await.unwrap(), "Maprisma Chords");
+    assert_eq!(sni.get_property::<String>("Title").await.unwrap(), "Maprisma Guitar Chords");
     assert_eq!(sni.get_property::<String>("IconName").await.unwrap(), "io.github.ubruckhaus.CosmicMaprismaChords-symbolic");
 
     // hidden: the click toggles right away (the window starts)

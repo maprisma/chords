@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'app_look.dart';
 import 'appearance.dart';
+import 'ask_ai_page.dart';
 import 'core_bridge.dart';
 import 'help_page.dart';
 import 'library_page.dart';
@@ -18,7 +19,7 @@ import 'sheet_page.dart';
 import 'theme.dart';
 
 /// The window's pages, in the sidebar's order.
-enum Section { library, sheet, practice, help, settings }
+enum Section { library, sheet, practice, askAi, help, settings }
 
 /// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
 /// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
@@ -36,16 +37,23 @@ class ChordsHomeState extends State<ChordsHome> {
   bool dragging = false;
   StreamSubscription<Notice>? _notices;
   final askField = TextEditingController();
+  String? _askPrompt;
+  String? _askCategory;
+  int _askTrigger = 0;
 
   ChordsModel get model => widget.model;
 
   /// Esc's side page: anything but the library.
   bool get hasSidePage => section != Section.library;
 
-  /// Esc / Back: the editor closes first, then back to the library.
+  /// Esc / Back: the editor closes first, then a chord preview, then back to the library.
   void back() => setState(() {
     if (section == Section.sheet && model.editing) {
       model.setEditing(false);
+      return;
+    }
+    if (section == Section.sheet && model.previewChord != null) {
+      model.setPreviewChord(null);
       return;
     }
     if (section == Section.practice) unawaited(model.practice?.pause());
@@ -65,6 +73,16 @@ class ChordsHomeState extends State<ChordsHome> {
     setState(() {
       if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
       section = s;
+    });
+  }
+
+  void openAskAi({String? prompt, String? category}) {
+    setState(() {
+      if (section == Section.practice) unawaited(model.practice?.pause());
+      _askPrompt = prompt;
+      _askCategory = category;
+      _askTrigger++;
+      section = Section.askAi;
     });
   }
 
@@ -283,8 +301,25 @@ class ChordsHomeState extends State<ChordsHome> {
       onSetting: widget.onSetting,
       onHelp: () => open(Section.help),
     ),
-    Section.sheet => SheetPage(key: const ValueKey('sheet-page'), model: model, settings: widget.settings, onBack: back, onPractice: () => open(Section.practice)),
+    Section.sheet => SheetPage(
+      key: const ValueKey('sheet-page'),
+      model: model,
+      settings: widget.settings,
+      onBack: back,
+      onPractice: () => open(Section.practice),
+      onAskAi: openAskAi,
+    ),
     Section.practice => PracticePage(key: const ValueKey('practice-page'), model: model, settings: widget.settings, onBack: back),
+    Section.askAi => AskAiPage(
+      key: const ValueKey('ask-ai-page-view'),
+      model: model,
+      settings: widget.settings,
+      onBack: back,
+      onOpenSheet: () => open(Section.sheet),
+      initialPrompt: _askPrompt,
+      initialCategory: _askCategory,
+      promptTrigger: _askTrigger,
+    ),
     Section.help => HelpPage(onBack: back, onGoLibrary: () => open(Section.library)),
     Section.settings => ChordsSettingsPage(key: const ValueKey('settings-page'), settings: widget.settings, onSetting: widget.onSetting, onBack: back),
   };
@@ -422,6 +457,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.library => on ? Icons.library_music : Icons.library_music_outlined,
     Section.sheet => on ? Icons.article : Icons.article_outlined,
     Section.practice => on ? Icons.play_circle : Icons.play_circle_outline,
+    Section.askAi => on ? Icons.auto_awesome : Icons.auto_awesome_outlined,
     Section.help => on ? Icons.help : Icons.help_outline,
     Section.settings => on ? Icons.settings : Icons.settings_outlined,
   };
@@ -430,6 +466,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.library => tr('Library'),
     Section.sheet => tr('Sheet'),
     Section.practice => tr('Practice'),
+    Section.askAi => tr('Ask AI'),
     Section.help => tr('Help'),
     Section.settings => tr('Settings'),
   };
@@ -474,6 +511,7 @@ class ChordsSidebar extends StatelessWidget {
                   nav(Section.library, busy: busy ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)) : null),
                   nav(Section.sheet, enabled: hasSong, detail: hasSong ? songTitle : null),
                   nav(Section.practice, enabled: hasSong),
+                  nav(Section.askAi),
                 ],
               ),
             ),

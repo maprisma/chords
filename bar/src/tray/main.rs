@@ -49,7 +49,7 @@ fn menu() -> Item {
     let mut separator = item(5, String::new(), None);
     separator.separator = true;
     let mut root = item(0, String::new(), None);
-    root.children = vec![item(1, tr("Open Maprisma Chords"), Some(Action::Open)), item(4, tr("Settings…"), Some(Action::Settings)), separator, item(6, tr("Quit tray"), Some(Action::Quit))];
+    root.children = vec![item(1, tr("Open Maprisma Guitar Chords"), Some(Action::Open)), item(4, tr("Settings…"), Some(Action::Settings)), separator, item(6, tr("Quit tray"), Some(Action::Quit))];
     root
 }
 
@@ -186,7 +186,7 @@ impl Tray {
     /// Starts with "Maprisma" in every language: the KDE "Maprisma Icons" widget picks it up.
     #[zbus(property)]
     fn title(&self) -> String {
-        tr("Maprisma Chords")
+        tr("Maprisma Guitar Chords")
     }
     #[zbus(property)]
     fn status(&self) -> &str {
@@ -231,7 +231,7 @@ impl Tray {
     #[zbus(property)]
     async fn tool_tip(&self) -> (String, Pixmaps, String, String) {
         let shown = self.state.lock().await.shown;
-        (state::icon(state::look(shown)).into(), vec![], tr("Maprisma Chords"), state::status_line(shown))
+        (state::icon(state::look(shown)).into(), vec![], tr("Maprisma Guitar Chords"), state::status_line(shown))
     }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
@@ -349,14 +349,14 @@ mod tests {
         chords_bar::i18n::set_language("en");
         let m = menu();
         let labels: Vec<&str> = m.children.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Open Maprisma Chords", "Settings…", "", "Quit tray"]);
+        assert_eq!(labels, ["Open Maprisma Guitar Chords", "Settings…", "", "Quit tray"]);
         assert_eq!(m.find(1).unwrap().action, Some(Action::Open));
         assert_eq!(m.find(4).unwrap().action, Some(Action::Settings));
         assert!(m.find(5).unwrap().separator);
         assert_eq!(m.find(6).unwrap().action, Some(Action::Quit));
         assert!(m.find(99).is_none());
         chords_bar::i18n::set_language("de");
-        assert_eq!(menu().find(1).unwrap().label, "Maprisma Chords öffnen");
+        assert_eq!(menu().find(1).unwrap().label, "Maprisma Guitar Chords öffnen");
         chords_bar::i18n::set_language("en");
     }
 

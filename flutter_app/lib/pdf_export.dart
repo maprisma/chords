@@ -120,7 +120,7 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
   String name(Chord c) => chordName(c, noteNames);
   final facts = pdfFacts(sheet, base, tempo: tempo, noteNames: noteNames);
   const ink = PdfColor.fromInt(0xff1c1c1c), soft = PdfColor.fromInt(0xff6b6b6b), accent = PdfColor.fromInt(0xff1f5fbf);
-  final doc = pw.Document(title: clean(played.title), author: clean(played.artist), creator: 'Maprisma Chords', compress: compress);
+  final doc = pw.Document(title: clean(played.title), author: clean(played.artist), creator: 'Maprisma Guitar Chords', compress: compress);
   final tabStyle = pw.TextStyle(font: mono, fontSize: 9, color: ink);
   final chordStyle = pw.TextStyle(font: monoBold, fontSize: 10.5, color: accent);
   final lyricStyle = pw.TextStyle(font: mono, fontSize: 10.5, color: ink);
@@ -186,7 +186,7 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
           ),
       ],
       pw.SizedBox(height: 18),
-      pw.Text(clean(tr('Made with Maprisma Chords')), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
+      pw.Text(clean(tr('Made with Maprisma Guitar Chords')), style: pw.TextStyle(font: sans, fontSize: 7, color: soft)),
     ],
   ));
   return doc.save();

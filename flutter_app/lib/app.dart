@@ -256,7 +256,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
 
   Widget _app(BuildContext context, double radius, double alpha) {
     return MaterialApp(
-      title: tr('Maprisma Chords'),
+      title: tr('Maprisma Guitar Chords'),
       navigatorKey: _navigator,
       scaffoldMessengerKey: _messenger,
       navigatorObservers: [esc],

@@ -327,11 +327,47 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
               ],
             ),
           );
-          final (lanes, fits) = _lanes(context, box.maxWidth, box.maxHeight - controlsH - AppSpace.sm, seconds, names, muted, radius, fontFamily);
+          final availH = max(0.0, box.maxHeight - controlsH - AppSpace.sm);
+          final wideDock = box.maxWidth >= 760 * scaler.scale(1) && availH >= 240;
+          final dockW = wideDock ? (box.maxWidth * .19).clamp(164.0, 196.0) : 0.0;
+          final lanesW = wideDock ? max(220.0, box.maxWidth - dockW - AppSpace.sm) : box.maxWidth;
+          final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
+          final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm);
+          final (lanes, fits) = _lanes(context, lanesW, lanesAvailH, seconds, names, muted, radius, fontFamily);
+          final dock = _GuitarChordDock(
+            key: const ValueKey('timeline-guitar-dock'),
+            clock: clock,
+            noteNames: widget.noteNames,
+            leftHanded: widget.leftHanded,
+            vertical: wideDock,
+          );
+          if (wideDock) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                controls,
+                const SizedBox(height: AppSpace.sm),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: fits ? lanes : SingleChildScrollView(key: const ValueKey('timeline-scroll'), child: lanes),
+                      ),
+                      const SizedBox(width: AppSpace.sm),
+                      SizedBox(width: dockW, child: dock),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          }
           final body = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               controls,
+              const SizedBox(height: AppSpace.sm),
+              SizedBox(height: compactDockH, child: dock),
               const SizedBox(height: AppSpace.sm),
               lanes,
             ],
@@ -579,7 +615,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       child: MouseRegion(cursor: SystemMouseCursors.grab, child: child),
     );
 
-    final chordsMin = scaler.scale(14) * 1.4 + scaler.scale(12) * 1.6 + 44;
+    final chordsMin = scaler.scale(14) * 1.4 + scaler.scale(12) * 1.6 + 76;
     final soloMin = SoloLanePainter.minHeight(scaler);
     final notationMin = NotationLanePainter.minHeight(scaler);
     final bassMin = BassLanePainter.minHeight(scaler);
@@ -604,8 +640,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         badge: null,
         open: showChords,
         minH: chordsMin,
-        weight: 1.0,
-        maxH: 190.0,
+        weight: 1.25,
+        maxH: 220.0,
         onToggle: () => m.toggleLane('chords'),
         buildBody: (w) => scrubbable(
           w,
@@ -924,7 +960,7 @@ class ChordsLanePainter extends CustomPainter {
   final bool leftHanded;
   final String? fontFamily;
   final _Texts _texts;
-  final _diagrams = <(Chord, bool), ChordDiagramPainter?>{};
+  final _diagrams = <(Chord, bool, bool), ChordDiagramPainter?>{};
 
   PracticeController get p => clock.p;
 
@@ -945,27 +981,27 @@ class ChordsLanePainter extends CustomPainter {
 
   double rulerHeight() => scaler.scale(labelStyle.fontSize ?? 11) * 1.5 + 6;
 
-  ChordDiagramPainter? _diagram(Chord c, bool lit) => _diagrams.putIfAbsent((c, lit), () {
+  ChordDiagramPainter? _diagram(Chord c, bool lit, bool showFingers) => _diagrams.putIfAbsent((c, lit, showFingers), () {
     final shape = GuitarShapes.shapeFor(c);
     if (shape == null) return null;
     final colors = lit
         ? ChordDiagramColors(
-            grid: scheme.onPrimary.withValues(alpha: .7),
+            grid: scheme.onPrimary.withValues(alpha: .72),
             dot: scheme.onPrimary,
             onDot: scheme.primary,
-            muted: scheme.onPrimary.withValues(alpha: .75),
+            muted: scheme.onPrimary.withValues(alpha: .8),
             label: scheme.onPrimary,
             root: scheme.onPrimary,
           )
         : ChordDiagramColors(
-            grid: scheme.onSurface.withValues(alpha: .55),
+            grid: scheme.onSurface.withValues(alpha: .58),
             dot: scheme.onSurface,
             onDot: scheme.surface,
             muted: scheme.onSurfaceVariant,
             label: scheme.onSurfaceVariant,
             root: scheme.primary,
           );
-    return ChordDiagramPainter(shape: shape, colors: colors, root: c.root.pitchClass, leftHanded: leftHanded, showFingers: false, fontFamily: fontFamily);
+    return ChordDiagramPainter(shape: shape, colors: colors, root: c.root.pitchClass, leftHanded: leftHanded, showFingers: showFingers, fontFamily: fontFamily);
   });
 
   @override
@@ -1014,18 +1050,36 @@ class ChordsLanePainter extends CustomPainter {
       if (block.width < 20) continue;
       final tp = _texts.get(names[i], nameStyle.copyWith(color: now ? scheme.onPrimary : (past ? scheme.onSurfaceVariant : scheme.onSurface)), maxWidth: max(0, block.width - 12));
       final lx = max(block.left + 6, min(6.0, block.right - tp.width - 6));
-      tp.paint(canvas, Offset(lx, block.top + 4));
-      // the small diagram under the name when there is room
-      final dh = block.height - tp.height - 12;
-      final dw = dh / 1.15;
-      if (dh >= 34 && block.width >= dw + 12) {
-        final d = _diagram(c.chord!, now);
-        if (d != null) {
-          final dx = max(block.left + 6, min(6.0, block.right - dw - 6));
-          canvas.save();
-          canvas.translate(dx, block.top + tp.height + 8);
-          d.paint(canvas, Size(dw, dh));
-          canvas.restore();
+      final availBelow = block.height - tp.height - 10;
+      if (availBelow >= 34) {
+        // Vertical layout: chord name above a clear guitar fretboard diagram (with finger numbers when wide enough).
+        tp.paint(canvas, Offset(lx, block.top + 4));
+        final dw = min(availBelow / 1.15, block.width - 10);
+        final dh = min(availBelow, dw * 1.15);
+        if (dw >= 24 && dh >= 28) {
+          final d = _diagram(c.chord!, now, dw >= 40);
+          if (d != null) {
+            final dx = max(block.left + 5, min(6.0, block.right - dw - 5));
+            canvas.save();
+            canvas.translate(dx, block.top + tp.height + 6 + (availBelow - dh) / 2);
+            d.paint(canvas, Size(dw, dh));
+            canvas.restore();
+          }
+        }
+      } else {
+        // Compact block: chord name on the left and mini guitar diagram beside it so it is never text-only.
+        tp.paint(canvas, Offset(lx, block.center.dy - tp.height / 2));
+        final dh = block.height - 6;
+        final dw = dh / 1.15;
+        final rightRoom = block.right - (lx + tp.width + 6) - 4;
+        if (dh >= 24 && rightRoom >= dw && dw >= 20) {
+          final d = _diagram(c.chord!, now, dw >= 40);
+          if (d != null) {
+            canvas.save();
+            canvas.translate(lx + tp.width + 6, block.top + 3);
+            d.paint(canvas, Size(dw, dh));
+            canvas.restore();
+          }
         }
       }
     }
@@ -1195,4 +1249,295 @@ int firstNoteFrom(List<TabNote> tab, double t) {
     }
   }
   return lo;
+}
+
+/// Live guitar chord dock for Timeline: shows the current chord as a crisp guitar fingering
+/// diagram (with finger numbers, barre, root ring, x/o and fret readout) and the next chord
+/// inside a live countdown ring, matching v0.1.0's Big chord clarity while staying synced to
+/// [clock] without rebuilding the lanes per frame.
+class _GuitarChordDock extends StatefulWidget {
+  const _GuitarChordDock({
+    super.key,
+    required this.clock,
+    required this.noteNames,
+    required this.leftHanded,
+    required this.vertical,
+  });
+
+  final TimelineClock clock;
+  final NoteNaming noteNames;
+  final bool leftHanded;
+  final bool vertical;
+
+  @override
+  State<_GuitarChordDock> createState() => _GuitarChordDockState();
+}
+
+class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerProviderStateMixin {
+  late final AnimationController _flash = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
+  int _curIdx = -2;
+  int _nextIdx = -1;
+  int _beatsLeft = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.clock.addListener(_onTick);
+    _sync(animate: false);
+  }
+
+  @override
+  void didUpdateWidget(_GuitarChordDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clock != widget.clock) {
+      oldWidget.clock.removeListener(_onTick);
+      widget.clock.addListener(_onTick);
+      _curIdx = -2;
+      _sync(animate: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.clock.removeListener(_onTick);
+    _flash.dispose();
+    super.dispose();
+  }
+
+  (int, int, int) _snapshot() {
+    final p = widget.clock.p;
+    final t = widget.clock.highlight;
+    final i = p.indexAt(t);
+    final n = i + 1 < p.timeline.length ? i + 1 : -1;
+    final beatsLeft = n < 0 ? 0 : (max(0.0, p.timeline[n].start - t) / max(.05, p.beatLength)).ceil();
+    return (i, n, beatsLeft);
+  }
+
+  void _sync({required bool animate}) {
+    final (i, n, beatsLeft) = _snapshot();
+    if (i == _curIdx && n == _nextIdx && beatsLeft == _beatsLeft) return;
+    final chordChanged = i != _curIdx && _curIdx != -2;
+    _curIdx = i;
+    _nextIdx = n;
+    _beatsLeft = beatsLeft;
+    if (animate && chordChanged && !widget.clock.reduced && widget.clock.p.playing) {
+      _flash.forward(from: 0);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onTick() => _sync(animate: true);
+
+  String _fretReadout(Chord chord) {
+    final shape = GuitarShapes.shapeFor(chord);
+    if (shape == null) return '';
+    final order = widget.leftHanded ? const [5, 4, 3, 2, 1, 0] : const [0, 1, 2, 3, 4, 5];
+    return [for (final s in order) shape.frets[s] < 0 ? '×' : '${shape.frets[s]}'].join(' ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final r = cornerSizes(context).control;
+    final p = widget.clock.p;
+    final cur = _curIdx >= 0 && _curIdx < p.timeline.length ? p.timeline[_curIdx] : null;
+    final next = _nextIdx >= 0 && _nextIdx < p.timeline.length ? p.timeline[_nextIdx] : null;
+    final reduced = widget.clock.reduced;
+
+    Widget currentDiagram(double width) => AnimatedBuilder(
+      animation: _flash,
+      builder: (context, child) {
+        final glow = reduced ? 0.0 : (1 - Curves.easeOut.transform(_flash.value)) * (_flash.isAnimating ? 1 : 0);
+        return Container(
+          key: const ValueKey('timeline-guitar-current'),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: AppSpace.xs),
+          decoration: BoxDecoration(
+            color: Color.lerp(scheme.surfaceContainerHigh.withValues(alpha: .45), scheme.primary.withValues(alpha: .22), glow),
+            borderRadius: BorderRadius.circular(max(6.0, r - 2)),
+            border: Border.all(color: Color.lerp(scheme.outlineVariant, scheme.primary, max(glow, cur?.chord == null ? 0 : .45))!, width: 1.25),
+          ),
+          child: child,
+        );
+      },
+      child: cur?.chord == null
+          ? SizedBox(
+              width: width,
+              height: width * 1.15,
+              child: Center(
+                child: Text(
+                  _curIdx < 0 ? tr('Get ready…') : tr('No chord'),
+                  textAlign: TextAlign.center,
+                  style: text.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ChordDiagram(
+                  chord: cur!.chord!,
+                  label: chordName(cur.chord!, widget.noteNames),
+                  width: width,
+                  leftHanded: widget.leftHanded,
+                  highlight: true,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _fretReadout(cur.chord!),
+                  style: text.labelSmall?.copyWith(
+                    fontFamily: monoFont(context),
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+    );
+
+    Widget nextWidget(double ringSize) => Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(tr('Next'), style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        SizedBox(
+          key: const ValueKey('timeline-guitar-next'),
+          width: ringSize,
+          height: ringSize,
+          child: CustomPaint(
+            painter: _ClockCountdownRingPainter(
+              clock: widget.clock,
+              color: scheme.primary,
+              track: scheme.outlineVariant,
+              urgent: markColors(context).fresh,
+            ),
+            child: Center(
+              child: next?.chord == null
+                  ? Text('—', style: text.titleMedium?.copyWith(color: scheme.onSurfaceVariant))
+                  : Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: ChordDiagram(
+                          chord: next!.chord!,
+                          label: chordName(next.chord!, widget.noteNames),
+                          width: ringSize * .52,
+                          leftHanded: widget.leftHanded,
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          next == null ? tr('Last chord') : (_beatsLeft == 1 ? tr('in 1 beat') : trf('in {0} beats', [_beatsLeft])),
+          style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()]),
+        ),
+      ],
+    );
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(r),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpace.sm),
+        child: widget.vertical
+            ? LayoutBuilder(
+                builder: (context, box) {
+                  final diagW = (box.maxWidth - 20).clamp(92.0, 134.0);
+                  final ringSize = (box.maxWidth - 24).clamp(84.0, 122.0);
+                  return Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.grid_on_outlined, size: 14, color: scheme.primary),
+                              const SizedBox(width: 4),
+                              Text(tr('Guitar chords'), style: text.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpace.sm),
+                          currentDiagram(diagW),
+                          const SizedBox(height: AppSpace.md),
+                          nextWidget(ringSize),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              )
+            : Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      currentDiagram(72),
+                      const SizedBox(width: AppSpace.md),
+                      Icon(Icons.arrow_forward, size: 18, color: scheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpace.md),
+                      nextWidget(78),
+                    ],
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+/// Smooth countdown ring painted directly from [TimelineClock] so no widgets rebuild per frame.
+class _ClockCountdownRingPainter extends CustomPainter {
+  _ClockCountdownRingPainter({required this.clock, required this.color, required this.track, required this.urgent}) : super(repaint: clock);
+
+  final TimelineClock clock;
+  final Color color, track, urgent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = clock.p;
+    final t = clock.highlight;
+    final i = p.indexAt(t);
+    final cur = i >= 0 && i < p.timeline.length ? p.timeline[i] : null;
+    final next = i + 1 < p.timeline.length ? p.timeline[i + 1] : null;
+    final progress = (cur == null || next == null) ? 0.0 : ((t - cur.start) / max(.001, cur.duration)).clamp(0.0, 1.0);
+    final untilNext = next == null ? 0.0 : max(0.0, next.start - t);
+    final isUrgent = next != null && untilNext <= p.beatLength;
+
+    final r = min(size.width, size.height) / 2 - 4;
+    final center = size.center(Offset.zero);
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..color = track
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4,
+    );
+    if (progress <= 0) return;
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: r),
+      -pi / 2,
+      2 * pi * progress,
+      false,
+      Paint()
+        ..color = isUrgent ? urgent : color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ClockCountdownRingPainter old) => old.clock != clock || old.color != color || old.track != track || old.urgent != urgent;
 }
