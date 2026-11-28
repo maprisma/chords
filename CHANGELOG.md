@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 (2026-11-28)
+
+Complete the rename to **Maprisma Guitar Chords** everywhere: export folder
+(`~/Documents/Maprisma Guitar Chords`), screenshot folder (`~/Pictures/Maprisma Guitar Chords`),
+AppImage name (`Maprisma-Guitar-Chords-0.3.1-x86_64.AppImage`), manual, README, installer messages,
+and all 7 translation catalogs.
+
 ## 0.3.0 (2026-11-28)
 
 Maprisma Guitar Chords: guitar-pictured Timeline, collapsible Sheet with interactive guitar handling previews, Play startup indicator, and Maprisma-style Ask AI guitar coach.

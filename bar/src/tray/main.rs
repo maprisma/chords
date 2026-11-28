@@ -1,6 +1,6 @@
 //! maprisma-chords-tray: Chords's icon in the KDE Plasma tray and Maprisma Shell's on Hyprland
 //! (COSMIC has the applet). Left click toggles the window (`maprisma-chords --toggle`, src/toggle.rs);
-//! middle click opens it; the menu: Open Maprisma Chords, Settings…, Quit tray. The icon is in the
+//! middle click opens it; the menu: Open Maprisma Guitar Chords, Settings…, Quit tray. The icon is in the
 //! accent while the window is shown (src/state.rs).
 use chords_bar::i18n::tr;
 use chords_bar::paths::Paths;

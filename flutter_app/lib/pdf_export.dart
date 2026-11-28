@@ -247,7 +247,7 @@ void _diagram(PdfGraphics canvas, PdfPoint size, Chord chord, bool leftHanded) {
   }
 }
 
-/// Builds the PDF of the open song, saves it with the .cho in ~/Documents/Maprisma Chords and
+/// Builds the PDF of the open song, saves it with the .cho in ~/Documents/Maprisma Guitar Chords and
 /// says where.
 Future<String?> exportSheet(BuildContext context, ChordsModel model, Map<String, dynamic> settings) async {
   final sheet = model.sheet, base = model.base;

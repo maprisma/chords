@@ -1,4 +1,4 @@
-/// AI prompts and strict bounded JSON parsers for Maprisma Chords:
+/// AI prompts and strict bounded JSON parsers for Maprisma Guitar Chords:
 ///
 /// 1. **Song lookup**: title & artist -> chords and section structure ONLY (never lyrics).
 /// 2. **Check detection**: detected chord timeline + key -> suggested corrections with reasons.
@@ -654,7 +654,7 @@ GuitarCoachResult parseGuitarCoachAnswer(String raw) {
 // High-level AI facade using Maprisma's shared helper settings
 // ---------------------------------------------------------------------------
 
-/// Runs the three Maprisma Chords AI prompts through the user's shared AI helper
+/// Runs the Maprisma Guitar Chords AI prompts through the user's shared AI helper
 /// configured in `~/.config/maprisma-ai/settings.json`.
 final class ChordsAi {
   ChordsAi({

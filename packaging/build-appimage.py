@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The Maprisma Chords AppImage (after Maprisma Launcher's packaging/build-appimage.py), made from the release tarball (tools/build-release.py):
-dist/Maprisma-Chords-<version>-x86_64.AppImage and its SHA-256.
+"""The Maprisma Guitar Chords AppImage (after Maprisma Launcher's packaging/build-appimage.py), made from the release tarball (tools/build-release.py):
+dist/Maprisma-Guitar-Chords-<version>-x86_64.AppImage and its SHA-256.
 
 The AppDir holds the tarball's app/ as usr/lib/maprisma-chords, its share/ files as usr/share, and at the
 top the desktop entry, the icon and an AppRun that starts usr/lib/maprisma-chords/maprisma-chords. appimagetool and
@@ -54,7 +54,7 @@ def main():
     archive = dist / f'maprisma-chords-{ver}-x86_64.tar.gz'
     if not archive.is_file():
         sys.exit(f'{archive} is missing: tools/build-release.py first')
-    out = dist / f'Maprisma-Chords-{ver}-x86_64.AppImage'
+    out = dist / f'Maprisma-Guitar-Chords-{ver}-x86_64.AppImage'
     with tempfile.TemporaryDirectory(prefix='appimage-', dir=dist) as temp:
         with tarfile.open(archive) as tar:
             tar.extractall(temp, filter='data')

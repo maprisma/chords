@@ -1,6 +1,6 @@
 # maprisma-chords-engine
 
-Audio engine of Maprisma Chords. A long-running child process of the window. It speaks
+Audio engine of Maprisma Guitar Chords. A long-running child process of the window. It speaks
 JSON lines on stdin and stdout, decodes audio files, fetches YouTube audio, records what the
 desktop plays ("Listen"), finds chords, beats, tempo and key, and plays the song with
 slow-down (pitch kept) and an A–B loop.

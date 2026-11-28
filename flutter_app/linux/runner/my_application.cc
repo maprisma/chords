@@ -8,8 +8,8 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
-// Maprisma Chords's window: one instance (com.maprisma.Chords; a second start shows
-// the first window), a header bar titled "Maprisma Chords", and the
+// Maprisma Guitar Chords' window: one instance (com.maprisma.Chords; a second start shows
+// the first window), a header bar titled "Maprisma Guitar Chords", and the
 // "maprisma-chords/window" channel: "titlebar" (dark or light, as the desktop's palette)
 // and, to Dart, "open" with a second start's words. `--toggle` (the bar icon, Maprisma Shell,
 // the Launcher) hides the window when it is shown (in front or not) and shows it otherwise.

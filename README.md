@@ -24,7 +24,7 @@ diagrams, note names (C D E, Do Re Mi, German H), default practice speed, paper 
 screenshots. It is a [Maprisma](https://github.com/maprisma) app for COSMIC, KDE Plasma and
 Hyprland, with a bar icon that opens and closes the window.
 
-![Maprisma Chords: the sheet](docs/manual/images/dark-sheet.png)
+![Maprisma Guitar Chords: the sheet](docs/manual/images/dark-sheet.png)
 
 The [user manual](docs/manual/manual.md) shows every page.
 
@@ -53,8 +53,8 @@ A pasted YouTube link is downloaded as audio (AAC, at most 15 minutes / 60 MB) i
 library folder and kept, so it works offline afterwards. This is meant for **personal practice**
 with songs you are allowed to listen to; respect the rights of the people who made them.
 YouTube changes how it hands out audio from time to time, and the download may then stop working
-until Maprisma Chords is updated. **Listen** always works as a fallback: start the video in your
-browser and Maprisma Chords records what the desktop plays (PipeWire), stopping by itself when
+until Maprisma Guitar Chords is updated. **Listen** always works as a fallback: start the video in your
+browser and Maprisma Guitar Chords records what the desktop plays (PipeWire), stopping by itself when
 the song is over.
 
 ## Ask AI
@@ -73,8 +73,8 @@ Everything stays on this computer, private to your user (folders 0700, files 060
 |---|---|
 | Settings | `~/.config/maprisma-chords/settings.json` |
 | Song library (audio, analysis, sheet, practice state per song; deleted songs in `.trash`) | `~/.local/share/maprisma-chords/library/` |
-| PDF and ChordPro exports | `~/Documents/Maprisma Chords/` |
-| F12 screenshots and notes | `~/Pictures/Maprisma Chords/` |
+| PDF and ChordPro exports | `~/Documents/Maprisma Guitar Chords/` |
+| F12 screenshots and notes | `~/Pictures/Maprisma Guitar Chords/` |
 
 What leaves the computer: a YouTube link you paste is fetched from YouTube, and with Ask AI your
 request (title and artist, or the detected chords) goes to the AI helper you chose. Nothing else;
@@ -82,7 +82,7 @@ no telemetry.
 
 ## Install
 
-With [Maprisma Settings](https://github.com/maprisma/settings): **Install** on Maprisma Chords
+With [Maprisma Settings](https://github.com/maprisma/settings): **Install** on Maprisma Guitar Chords
 (it also places the bar icon).
 
 From the source, for your user only (no root):
@@ -110,7 +110,7 @@ window (a second start toggles it, or imports what it was given).
 `tools/build-release.py` builds `dist/maprisma-chords-<version>-x86_64.tar.gz` (+ `.sha256`) from
 a clean copy of the committed files: the bundle with the engine, core CLI, tray and applet,
 desktop entries, autostart entry, AppStream metainfo and icons.
-`packaging/build-appimage.py` makes `dist/Maprisma-Chords-<version>-x86_64.AppImage` from it with
+`packaging/build-appimage.py` makes `dist/Maprisma-Guitar-Chords-<version>-x86_64.AppImage` from it with
 the pinned appimagetool 1.9.1 and runtime 20251108 in `~/Applications` (checked by SHA-256). The
 AppImage is the window only; the bar icon comes with the installed version.
 

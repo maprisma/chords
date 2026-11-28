@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and install Maprisma Chords for this user (no sudo):
+# Build and install Maprisma Guitar Chords for this user (no sudo):
 #
 #   tools/install-local [--no-build]
 #   tools/install-local --stage <dir>    build into <dir> only, nothing installed (tools/build-release.py)
@@ -82,7 +82,7 @@ if [[ -n $stage ]]; then
   install -m644 "$root/packaging/"*.desktop "$root/packaging/"*.svg "$stage/packaging/"
   [[ -f $root/packaging/com.maprisma.Chords.metainfo.xml ]] && install -m644 "$root/packaging/com.maprisma.Chords.metainfo.xml" "$stage/packaging/"
   install -m644 "$root/packaging/bar/"* "$stage/packaging/bar/"
-  echo "Staged Maprisma Chords in $stage"
+  echo "Staged Maprisma Guitar Chords in $stage"
   exit 0
 fi
 
@@ -140,4 +140,4 @@ entry "$root/packaging/bar/$bar_id.desktop" "$data/applications/$bar_id.desktop"
 entry "$root/packaging/bar/$bar_id.Tray.desktop" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$bar_id.Tray.desktop" maprisma-chords-tray
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" >/dev/null 2>&1 || true
-echo "Installed Maprisma Chords into $lib"
+echo "Installed Maprisma Guitar Chords into $lib"

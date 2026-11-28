@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every interface text of Maprisma Chords: tr('…') / trf('…') literals in the window (and, once
+"""Every interface text of Maprisma Guitar Chords: tr('…') / trf('…') literals in the window (and, once
 they exist, the core package and the bar icon: bar/src, Rust tr("…") / trf("…")).
   tools/i18n-keys            print the keys (one JSON list)
   tools/i18n-keys --check    exit 1 when a catalog misses a key (and list them)

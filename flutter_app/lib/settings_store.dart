@@ -1,4 +1,4 @@
-// Maprisma Chords' settings (~/.config/maprisma-chords/settings.json): written atomically,
+// Maprisma Guitar Chords' settings (~/.config/maprisma-chords/settings.json): written atomically,
 // unknown keys kept, broken values fall back to their defaults.
 import 'dart:convert';
 import 'dart:io';

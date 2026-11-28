@@ -1,7 +1,7 @@
 name: maprisma_chords
 description: "Maprisma Guitar Chords: turn a guitar song into an easy chord sheet for beginners."
 publish_to: 'none'
-version: 0.3.0+3
+version: 0.3.1+4
 
 environment:
   sdk: ^3.13.5

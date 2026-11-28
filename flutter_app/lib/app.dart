@@ -22,7 +22,7 @@ import 'window.dart';
 /// The whole window, dialogs included, for F12's picture (MaterialApp.builder).
 final windowShot = GlobalKey(debugLabel: 'window');
 
-/// Maprisma Chords' window in the desktop's colours and corners (re-read while it runs),
+/// Maprisma Guitar Chords' window in the desktop's colours and corners (re-read while it runs),
 /// with the family's Esc, F12, Language, Corners, Appearance and remembered size.
 class ChordsApp extends StatefulWidget {
   const ChordsApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const []});
@@ -36,7 +36,7 @@ class ChordsApp extends StatefulWidget {
   /// How often the look is read again; null: only on focus and a light/dark change.
   final Duration? relook;
 
-  /// Where F12 saves its pictures (tests); null: ~/Pictures/Maprisma Chords.
+  /// Where F12 saves its pictures (tests); null: ~/Pictures/Maprisma Guitar Chords.
   final String? screenshots;
   @override
   State<ChordsApp> createState() => ChordsAppState();
@@ -222,7 +222,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       }
       if (png == null) throw StateError(tr('The window drew nothing.'));
       path = saveScreenshot(
-        widget.screenshots ?? screenshotFolder(appName: 'Maprisma Chords'),
+        widget.screenshots ?? screenshotFolder(appName: 'Maprisma Guitar Chords'),
         png.buffer.asUint8List(),
         filePrefix: 'maprisma-chords',
       );

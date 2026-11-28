@@ -1,4 +1,4 @@
-//! Maprisma Chords's bar icon, shared by the COSMIC applet (`maprisma-chords-applet`) and the SNI
+//! Maprisma Guitar Chords' bar icon, shared by the COSMIC applet (`maprisma-chords-applet`) and the SNI
 //! tray for KDE Plasma and Hyprland (`maprisma-chords-tray`):
 //!
 //! - [state]: whether the window is shown (the pid file the window writes while it is shown);
