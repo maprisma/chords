@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -63,7 +64,11 @@ void main() {
 
   testWidgets('switching the view on a song not practised yet keeps the default speed', (tester) async {
     late String id;
-    final w = await openWindow(tester, settings: {'default_speed': 75}, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    final w = await openWindow(
+      tester,
+      settings: {'default_speed': 75},
+      before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
+    );
     await openTimeline(tester, w, id);
     expect(w.state(tester).model.practice!.speed, .75);
     await tester.tap(find.byKey(const ValueKey('view-big')));
@@ -158,11 +163,15 @@ void main() {
       final h = tester.getSize(find.byKey(ValueKey(lane))).height;
       final top = lane == 'timeline-chords' ? chordsPainter(tester).rulerHeight() : 0.0;
       final want = Rect.fromLTRB(g.xOf(2), top, g.xOf(6), h);
-      expect(tester.renderObject(find.byKey(ValueKey(lane))), paints..something((m, args) {
-        if (m != #drawRect || (args[1] as Paint).color.toARGB32() != shade.toARGB32()) return false;
-        final r = args[0] as Rect;
-        return (r.left - want.left).abs() < .01 && (r.right - want.right).abs() < .01 && (r.top - want.top).abs() < .01 && (r.bottom - want.bottom).abs() < .01;
-      }), reason: lane);
+      expect(
+        tester.renderObject(find.byKey(ValueKey(lane))),
+        paints..something((m, args) {
+          if (m != #drawRect || (args[1] as Paint).color.toARGB32() != shade.toARGB32()) return false;
+          final r = args[0] as Rect;
+          return (r.left - want.left).abs() < .01 && (r.right - want.right).abs() < .01 && (r.top - want.top).abs() < .01 && (r.bottom - want.bottom).abs() < .01;
+        }),
+        reason: lane,
+      );
     }
   });
 
@@ -233,7 +242,11 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     for (final size in const [Size(1280, 860), Size(820, 600), Size(640, 480)]) {
       late String id;
-      final w = await openWindow(tester, size: size, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+      final w = await openWindow(
+        tester,
+        size: size,
+        before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
+      );
       expect(MediaQuery.textScalerOf(tester.element(find.byType(Scaffold).first)).scale(10), 15);
       await openTimeline(tester, w, id);
       expect(find.byKey(const ValueKey('timeline-view')), findsOneWidget, reason: '$size');
@@ -314,10 +327,13 @@ void main() {
 
   testWidgets('--song <id> opens a library song (with --page practice: Practice), at its saved loop', (tester) async {
     late String id;
-    final w = await openWindow(tester, before: (w) {
-      id = addAudioSong(w, analysis: melodyAnalysis());
-      w.library.writePractice(id, const PracticeState(loopStart: 8, loopEnd: 12));
-    });
+    final w = await openWindow(
+      tester,
+      before: (w) {
+        id = addAudioSong(w, analysis: melodyAnalysis());
+        w.library.writePractice(id, const PracticeState(loopStart: 8, loopEnd: 12));
+      },
+    );
     w.state(tester).openWords(['--page', 'practice', '--song', id]);
     await tester.pumpAndSettle();
     expect(w.state(tester).home.currentState!.section, Section.practice);
@@ -344,5 +360,232 @@ void main() {
         expect(standardGuitarTuning[n.string] + capo + n.fret, recorded[n.start]! + o.transpose, reason: '${o.transpose}/${o.capo}/${o.easy} at ${n.start}');
       }
     }
+  });
+
+  group('review 1', () {
+    testWidgets('1: applying the AI’s chord corrections keeps the melody', (tester) async {
+      late String id;
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+      await openTimeline(tester, w, id);
+      final m = w.state(tester).model;
+      m.corrections = CheckDetectionResult(
+        corrections: [DetectionCorrection(start: 2.0, chord: Chord.parse('Am'), reason: '')],
+      );
+      m.applyCorrections();
+      await tester.pumpAndSettle();
+      expect(w.library.readAnalysis(id)!.chords[1].chord.toString(), 'Am');
+      expect(w.library.readAnalysis(id)!.melody, melodyAnalysis().melody);
+      expect(m.analysis!.melody, melodyAnalysis().melody);
+      expect(m.practice!.tab, isNotEmpty);
+    });
+
+    test('2: the lanes never ask for more height than there is', () {
+      for (final scale in [1.0, 1.5, 2.0, 3.0]) {
+        final scaler = TextScaler.linear(scale);
+        for (var h = 100.0; h <= 1000; h += 0.5) {
+          final (chords, solo, fits) = TimelineViewState.laneHeights(h, scaler);
+          expect(solo, greaterThanOrEqualTo(SoloLanePainter.minHeight(scaler) - 1e-9));
+          if (fits) expect(chords + solo + scaler.scale(14) * 1.6 * 2 + 8, lessThanOrEqualTo(h + 1e-9), reason: '$h × $scale');
+        }
+      }
+    });
+
+    testWidgets('2: 1280×860 at 2× text: no overflow', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      late String id;
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+      await openTimeline(tester, w, id);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('3: a scrub still on its way doesn’t move the next song; a closed song’s player does nothing', (tester) async {
+      late String a, b;
+      final w = await openWindow(
+        tester,
+        before: (w) {
+          a = addAudioSong(w, title: 'A', analysis: melodyAnalysis());
+          b = addAudioSong(w, title: 'B', analysis: melodyAnalysis());
+        },
+      );
+      await openTimeline(tester, w, a);
+      final m = w.state(tester).model;
+      // play once so the engine holds A's audio, then a slow engine
+      await tester.tap(find.byKey(const ValueKey('practice-play')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const ValueKey('practice-play')));
+      await tester.pumpAndSettle();
+      w.engine.seekDelay = const Duration(milliseconds: 300);
+      final old = m.practice!;
+      final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('timeline-chords'))));
+      for (var i = 0; i < 6; i++) {
+        await g.moveBy(const Offset(-40, 0));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      await g.up();
+      await m.open(b);
+      w.state(tester).home.currentState!.open(Section.practice);
+      await tester.pump();
+      final now = m.practice!;
+      expect(now, isNot(old));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(now.position.value, 0, reason: 'B stays where it starts');
+      // the old player is disposed: its controls do nothing and throw nothing
+      await old.seek(3);
+      await old.play();
+      await old.step(1);
+      await old.setSpeed(.5);
+      await old.markLoop();
+      await old.clearLoop();
+      await old.pause();
+      expect(tester.takeException(), isNull);
+      // and scrubbing works again on B
+      w.engine.seekDelay = Duration.zero;
+      await tester.timedDrag(find.byKey(const ValueKey('timeline-chords')), const Offset(-100, 0), const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(now.position.value, greaterThan(0));
+    });
+
+    testWidgets('4: --song while an import runs is refused; it keeps the open song and page', (tester) async {
+      late String a, b;
+      final engine = TestEngine(analysis: melodyAnalysis(), loadSteps: 10, stepTime: const Duration(milliseconds: 100));
+      final w = await openWindow(
+        tester,
+        engine: engine,
+        before: (w) {
+          a = addAudioSong(w, title: 'A', analysis: melodyAnalysis());
+          b = addAudioSong(w, title: 'B', analysis: melodyAnalysis());
+        },
+      );
+      await openTimeline(tester, w, a);
+      final m = w.state(tester).model;
+      final file = File('${w.dir.path}/new.wav')..writeAsBytesSync(List.filled(64, 1));
+      unawaited(m.importFile(file.path));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(m.busy, isTrue);
+      w.state(tester).openWords(['--page', 'sheet', '--song', b]);
+      await tester.pump();
+      expect(m.currentId, a);
+      expect(w.state(tester).home.currentState!.section, Section.practice);
+      expect(find.text('An import is running; wait for it or cancel it.'), findsOneWidget);
+      await m.cancelImport();
+      await tester.pumpAndSettle();
+      // not busy: --song opens it on the page asked for
+      w.state(tester).openWords(['--page', 'practice', '--song', b]);
+      await tester.pumpAndSettle();
+      expect(m.currentId, b);
+      expect(w.state(tester).home.currentState!.section, Section.practice);
+    });
+
+    testWidgets('5: narrow windows and large text: the controls wrap, nothing overflows', (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final (size, scale) in const [(Size(480, 480), 1.0), (Size(480, 760), 1.5), (Size(560, 480), 1.5), (Size(640, 480), 2.0), (Size(700, 420), 1.5)]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        late String id;
+        final w = await openWindow(
+          tester,
+          size: size,
+          before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
+        );
+        await openTimeline(tester, w, id);
+        expect(tester.takeException(), isNull, reason: '$size × $scale');
+        expect(find.byKey(const ValueKey('practice-view')), findsOneWidget);
+      }
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+
+    testWidgets('6: chips on the top and bottom strings stay inside the lane', (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final scale in [1.0, 1.5, 2.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        late String id;
+        final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+        await openTimeline(tester, w, id);
+        final painter = soloPainter(tester);
+        for (final h in [SoloLanePainter.minHeight(painter.scaler), 160.0, 300.0]) {
+          final size = Size(800, h);
+          final chip = painter.chipHeight(size);
+          expect(painter.stringY(5, size) - chip / 2, greaterThanOrEqualTo(0), reason: 'e at $h × $scale');
+          expect(painter.stringY(0, size) + chip / 2, lessThanOrEqualTo(h), reason: 'E at $h × $scale');
+        }
+      }
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+
+    testWidgets('7a: reduced motion: ½× moves the shown beat at once', (tester) async {
+      late String id;
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await openTimeline(tester, w, id);
+      final m = w.state(tester).model, p = m.practice!;
+      final state = tester.state<TimelineViewState>(find.byKey(const ValueKey('timeline-view')));
+      await p.seek(9.7);
+      await tester.pump();
+      expect(state.clock.t, 9.5);
+      m.setTempoFactor(.5);
+      await tester.pump();
+      expect(state.clock.t, p.beats[p.beatAt(9.7)]);
+      expect(state.clock.t, 9.0);
+    });
+
+    testWidgets('7b/c: a slower speed doesn’t jump back; what is lit is what is under the play line', (tester) async {
+      late String id;
+      // position reports only every 200 ms: the lanes run on between them
+      final engine = TestEngine(analysis: melodyAnalysis(), tick: const Duration(milliseconds: 400));
+      final w = await openWindow(
+        tester,
+        engine: engine,
+        before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
+      );
+      await openTimeline(tester, w, id);
+      final p = w.state(tester).model.practice!;
+      final state = tester.state<TimelineViewState>(find.byKey(const ValueKey('timeline-view')));
+      await p.seek(7.9);
+      await tester.tap(find.byKey(const ValueKey('practice-play')));
+      await tester.pump();
+      for (var i = 0; i < 16; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final t = state.clock.t;
+      expect(t, greaterThan(state.clock.now), reason: 'ahead of the last report');
+      expect(chordsPainter(tester).current, p.indexAt(t));
+      expect(soloPainter(tester).current, p.noteAt(t));
+      expect(t, greaterThan(8.0));
+      expect(chordsPainter(tester).current, 4, reason: 'G starts at 8 s; the last report said 7.9');
+      unawaited(p.setSpeed(.5));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(state.clock.t, greaterThanOrEqualTo(t));
+      await tester.tap(find.byKey(const ValueKey('practice-play')));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('8: the .cho is the core’s export with the sheet’s transpose and capo', (tester) async {
+      late String id;
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+      final m = w.state(tester).model;
+      await m.open(id);
+      m.setOptions(const SheetOptions(transpose: 2, capo: 1));
+      final pdf = m.export([37, 80, 68, 70]);
+      final cho = File(pdf.replaceAll(RegExp(r'\.pdf$'), '.cho')).readAsStringSync();
+      final s = m.sheet!;
+      expect(cho, ChordPro.write(s.played, melody: m.analysis!.melody, melodyTranspose: 2, capo: s.capo, barStarts: m.analysis!.downbeats));
+      expect(cho, contains('{start_of_tab'));
+    });
+
+    testWidgets('9: the solo label follows the language', (tester) async {
+      late String id;
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+      await openTimeline(tester, w, id);
+      final p = w.state(tester).model.practice!;
+      expect(p.spans.single.label, 'Solo');
+      addTearDown(() => configureLanguage('en'));
+      configureLanguage('it');
+      expect(p.spans.single.label, 'Assolo');
+      configureLanguage('fr');
+      expect(tr('Talking'), 'Parlé');
+      configureLanguage('en');
+    });
   });
 }

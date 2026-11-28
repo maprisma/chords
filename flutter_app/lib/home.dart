@@ -74,6 +74,7 @@ class ChordsHomeState extends State<ChordsHome> {
   /// The words of a start: `--page <name>`, `--song <library id>`, a file or a YouTube link.
   void openWords(List<String> words) {
     Section? page;
+    String? song;
     final imports = <Future<void> Function()>[];
     for (var i = 0; i < words.length; i++) {
       final w = words[i];
@@ -82,14 +83,8 @@ class ChordsHomeState extends State<ChordsHome> {
         i++;
       } else if (w == '--song' && i + 1 < words.length) {
         // a song of the library (an id it doesn't know does nothing)
-        final id = words[i + 1];
+        song = model.library.get(words[i + 1]) == null ? song : words[i + 1];
         i++;
-        if (model.library.get(id) != null) {
-          imports.add(() async {
-            await model.open(id);
-            model.onOpenPage?.call('sheet');
-          });
-        }
       } else if (extractYouTubeVideoId(w) != null) {
         imports.add(() => model.importUrl(w));
       } else if (!w.startsWith('-') && File(w).existsSync()) {
@@ -98,6 +93,20 @@ class ChordsHomeState extends State<ChordsHome> {
       }
     }
     if (imports.isEmpty) {
+      if (song != null) {
+        // not while an import runs: it opens its own song when it ends
+        if (model.busy) {
+          model.notice(tr('An import is running; wait for it or cancel it.'));
+          return;
+        }
+        final id = song, to = page ?? Section.sheet;
+        unawaited(
+          model.open(id).then((_) {
+            if (mounted && model.currentId == id) open(to);
+          }),
+        );
+        return;
+      }
       if (page != null) open(page);
       return;
     }
@@ -112,9 +121,11 @@ class ChordsHomeState extends State<ChordsHome> {
     // (also failed or cancelled) its page is no longer waiting, unless a later start set one
     final launch = ++_launches;
     pendingPage = page == Section.sheet || page == Section.practice ? page : null;
-    unawaited(imports.first().whenComplete(() {
-      if (_launches == launch) pendingPage = null;
-    }));
+    unawaited(
+      imports.first().whenComplete(() {
+        if (_launches == launch) pendingPage = null;
+      }),
+    );
   }
 
   @override
@@ -151,11 +162,13 @@ class ChordsHomeState extends State<ChordsHome> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(n.text),
-        duration: n.action == null ? const Duration(seconds: 4) : const Duration(seconds: 12),
-        action: n.action == null ? null : SnackBarAction(label: n.action!, onPressed: n.onAction ?? () {}),
-      ));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(n.text),
+          duration: n.action == null ? const Duration(seconds: 4) : const Duration(seconds: 12),
+          action: n.action == null ? null : SnackBarAction(label: n.action!, onPressed: n.onAction ?? () {}),
+        ),
+      );
   }
 
   static bool _typing() {
@@ -205,7 +218,10 @@ class ChordsHomeState extends State<ChordsHome> {
     }
     final t = text.trim();
     if (extractYouTubeVideoId(t) != null) return model.importUrl(t);
-    final lines = [for (final l in t.split('\n')) if (l.trim().isNotEmpty) l.trim()];
+    final lines = [
+      for (final l in t.split('\n'))
+        if (l.trim().isNotEmpty) l.trim(),
+    ];
     if (lines.isNotEmpty && lines.every((l) => l.startsWith('file:'))) {
       final paths = [for (final l in lines) ?filePath(l)];
       if (paths.isEmpty) {
@@ -230,8 +246,14 @@ class ChordsHomeState extends State<ChordsHome> {
     setState(() => dragging = false);
     // desktop_drop puts http(s) URIs of a text/uri-list drop into files too
     final isWeb = RegExp(r'^https?://', caseSensitive: false);
-    final web = [for (final f in d.files) if (isWeb.hasMatch(f.path)) f.path];
-    final local = [for (final f in d.files) if (!isWeb.hasMatch(f.path)) f.path];
+    final web = [
+      for (final f in d.files)
+        if (isWeb.hasMatch(f.path)) f.path,
+    ];
+    final local = [
+      for (final f in d.files)
+        if (!isWeb.hasMatch(f.path)) f.path,
+    ];
     if (local.isEmpty && web.isNotEmpty) {
       unawaited(takeText(web.first));
       return;
@@ -325,8 +347,10 @@ class ChordsHomeState extends State<ChordsHome> {
 }
 
 /// A small dialog asking for one line of text (tags); null: cancelled.
-Future<String?> askText(BuildContext context, {required String title, required String label, String initial = '', String? hint}) =>
-    showDialog<String>(context: context, builder: (_) => TextDialog(title: title, label: label, initial: initial, hint: hint));
+Future<String?> askText(BuildContext context, {required String title, required String label, String initial = '', String? hint}) => showDialog<String>(
+  context: context,
+  builder: (_) => TextDialog(title: title, label: label, initial: initial, hint: hint),
+);
 
 class TextDialog extends StatefulWidget {
   const TextDialog({super.key, required this.title, required this.label, this.initial = '', this.hint});
@@ -414,8 +438,15 @@ class ChordsSidebar extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: gap),
       child: SidebarEntry(key: ValueKey(key), icon: icon, label: label, detail: detail, on: on, radius: pill, rail: collapsed, onTap: onTap, busy: busy, onLongPress: onLongPress),
     );
-    Widget nav(Section s, {String? detail, bool enabled = true, Widget? busy}) =>
-        entry('nav-${s.name}', icon(s, on: section == s), name(s), section == s, enabled ? () => onOpen(s) : null, detail: detail, busy: busy);
+    Widget nav(Section s, {String? detail, bool enabled = true, Widget? busy}) => entry(
+      'nav-${s.name}',
+      icon(s, on: section == s),
+      name(s),
+      section == s,
+      enabled ? () => onOpen(s) : null,
+      detail: detail,
+      busy: busy,
+    );
     final divider = Divider(height: AppSpace.md, color: scheme.outlineVariant.withValues(alpha: .6));
     return AnimatedContainer(
       key: const ValueKey('sidebar'),
@@ -480,7 +511,13 @@ class SidebarEntry extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final entry = LayoutBuilder(builder: (context, box) => _entry(context, rail || box.maxWidth < 120, color, text));
     final tip = rail ? label : '';
-    return Semantics(selected: on, button: true, enabled: enabled, label: label, child: Tooltip(message: tip, waitDuration: const Duration(milliseconds: 600), child: entry));
+    return Semantics(
+      selected: on,
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: Tooltip(message: tip, waitDuration: const Duration(milliseconds: 600), child: entry),
+    );
   }
 
   Widget _entry(BuildContext context, bool rail, Color color, TextTheme text) {
@@ -505,11 +542,21 @@ class SidebarEntry extends StatelessWidget {
                       busy ?? Icon(icon, size: 16, color: color),
                       const SizedBox(width: AppSpace.sm),
                       Expanded(
-                        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(color: color, fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodyMedium?.copyWith(color: color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
+                        ),
                       ),
                       if (detail != null && detail!.isNotEmpty)
                         Flexible(
-                          child: Text(detail!, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+                          child: Text(
+                            detail!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
                         ),
                     ],
                   ),

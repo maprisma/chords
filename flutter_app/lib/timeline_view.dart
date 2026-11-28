@@ -59,8 +59,12 @@ class TimelineClock extends ChangeNotifier {
   /// What the lanes show now.
   double t = 0;
 
-  /// The player's own position (what is highlighted).
+  /// The player's own position.
   double get now => p.position.value;
+
+  /// What is lit: what is under the play line ([t]); in reduced motion, where the lanes move a
+  /// beat at a time, the player's own position.
+  double get highlight => _reduced ? now : t;
 
   bool _reduced = false;
   bool get reduced => _reduced;
@@ -80,15 +84,26 @@ class TimelineClock extends ChangeNotifier {
     _set(_shown(_anchor));
   }
 
+  double _speed = 1;
+
   void _state() {
     final run = p.playing && !_reduced;
     if (run && !_ticker.isActive) {
       _elapsed = Duration.zero;
       _anchorAt = Duration.zero;
       _anchor = now;
+      _speed = p.speed;
       _ticker.start();
-    } else if (!run && _ticker.isActive) {
-      _ticker.stop();
+    } else if (run) {
+      // another speed: run on from where the lanes are now, not from the last report
+      if (p.speed != _speed) {
+        _anchor = t;
+        _anchorAt = _elapsed;
+        _speed = p.speed;
+      }
+    } else {
+      if (_ticker.isActive) _ticker.stop();
+      // stopped, or the beat grid changed (½× / 2×): shown from the position again
       _set(_shown(now));
     }
   }
@@ -96,7 +111,7 @@ class TimelineClock extends ChangeNotifier {
   void _tick(Duration elapsed) {
     _elapsed = elapsed;
     // run on from the last report at the playing speed; never more than a quarter second ahead
-    final ahead = min(.25, (elapsed - _anchorAt).inMicroseconds / 1e6 * p.speed);
+    final ahead = min(.25, (elapsed - _anchorAt).inMicroseconds / 1e6 * _speed);
     var x = _anchor + ahead;
     final b = p.loopB;
     if (b != null && _anchor < b && x > b) x = b;
@@ -146,6 +161,10 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     if (oldWidget.controller != widget.controller) {
       clock.dispose();
       clock = TimelineClock(widget.controller, this);
+      // a scrub of the old song ends with it
+      _dragFrom = null;
+      _dragDx = 0;
+      _pendingSeek = null;
     }
   }
 
@@ -163,19 +182,25 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
 
   /// One seek at a time; the last wish wins (the engine answers each one).
   void _seek(double to) {
-    _pendingSeek = to;
+    if (!to.isFinite) return;
+    _pendingSeek = to.clamp(0, max(p.duration, 0)).toDouble();
     if (_seeking) return;
     unawaited(_run());
   }
 
   Future<void> _run() async {
     _seeking = true;
-    while (_pendingSeek != null && mounted) {
-      final to = _pendingSeek!;
-      _pendingSeek = null;
-      await p.seek(to);
+    // seeks belong to the player they were made for (another song may open meanwhile)
+    final player = p;
+    try {
+      while (_pendingSeek != null && mounted && player == p) {
+        final to = _pendingSeek!;
+        _pendingSeek = null;
+        await player.seek(to);
+      }
+    } finally {
+      _seeking = false;
     }
-    _seeking = false;
   }
 
   @override
@@ -183,143 +208,194 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     clock.reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final scaler = MediaQuery.textScalerOf(context);
     final m = widget.model;
     final seconds = m.timelineSeconds;
     final radius = cornerSizes(context).control;
     final names = [for (final x in p.timeline) x.chord == null ? '' : chordName(x.chord!, widget.noteNames)];
     final muted = text.labelLarge?.copyWith(color: scheme.onSurfaceVariant);
     final fontFamily = text.bodyMedium?.fontFamily;
+    // the hint and the zoom: they wrap under each other in a narrow window
+    final zoom = Tooltip(
+      message: tr('Seconds shown'),
+      child: SegmentedButton<double>(
+        key: const ValueKey('timeline-zoom'),
+        showSelectedIcon: false,
+        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+        segments: [
+          for (final z in ChordsModel.timelineZooms) ButtonSegment(value: z, label: Text(trf('{0} s', [z.round()]))),
+        ],
+        selected: {seconds},
+        onSelectionChanged: (v) => m.setTimelineSeconds(v.first),
+      ),
+    );
+    final scaler = MediaQuery.textScalerOf(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
       child: LayoutBuilder(
         builder: (context, box) {
-          final fret = scaler.scale(12);
-          final labelH = scaler.scale(14) * 1.6;
-          // the solo lane needs room for six strings at the text size, the chords lane for a name
-          final soloMin = 6 * fret * 1.55 + AppSpace.md * 2;
-          final chordsMin = scaler.scale(14) * 1.4 + scaler.scale(12) * 1.6 + 52;
-          final controlsH = max(40.0, scaler.scale(14) * 2.4);
-          final fixed = controlsH + labelH * 2 + AppSpace.sm * 3;
-          final room = box.maxHeight - fixed;
-          final fits = room >= soloMin + chordsMin;
-          final chordsH = fits ? (room * .42).clamp(chordsMin, max(chordsMin, 200.0)).toDouble() : chordsMin;
-          final soloH = fits ? max(soloMin, room - chordsH) : soloMin;
-          final lanes = GestureDetector(
-            key: const ValueKey('timeline-lanes'),
-            behavior: HitTestBehavior.opaque,
-            // the drag counts from where the finger went down (the slop is not lost)
-            dragStartBehavior: DragStartBehavior.down,
-            onHorizontalDragStart: (_) {
-              _dragFrom = p.position.value;
-              _dragDx = 0;
-            },
-            onHorizontalDragUpdate: (d) {
-              final from = _dragFrom;
-              if (from == null) return;
-              _dragDx += d.delta.dx;
-              // dragging the music to the left goes on in time
-              _seek(from - _dragDx / (box.maxWidth / seconds));
-            },
-            onHorizontalDragEnd: (_) => _dragFrom = null,
-            onTapUp: (d) => _seek(TimelineGeometry(box.maxWidth, seconds, clock.t).timeAt(d.localPosition.dx).clamp(0, p.duration).toDouble()),
-            child: MouseRegion(
-              cursor: SystemMouseCursors.grab,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(height: labelH, child: Align(alignment: Alignment.bottomLeft, child: Text(tr('Chords'), style: muted))),
-                  SizedBox(
-                    height: chordsH,
-                    child: CustomPaint(
-                      key: const ValueKey('timeline-chords'),
-                      size: Size.infinite,
-                      painter: ChordsLanePainter(
-                        clock: clock,
-                        seconds: seconds,
-                        names: names,
-                        scheme: scheme,
-                        radius: radius,
-                        scaler: scaler,
-                        nameStyle: text.titleSmall!.copyWith(fontWeight: FontWeight.w700),
-                        labelStyle: text.labelSmall!.copyWith(fontWeight: FontWeight.w600),
-                        leftHanded: widget.leftHanded,
-                        fontFamily: fontFamily,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: AppSpace.sm),
-                  SizedBox(height: labelH, child: Align(alignment: Alignment.bottomLeft, child: Text(tr('Solo'), style: muted))),
-                  SizedBox(
-                    height: soloH,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        CustomPaint(
-                          key: const ValueKey('timeline-solo'),
-                          size: Size.infinite,
-                          painter: SoloLanePainter(
-                            clock: clock,
-                            seconds: seconds,
-                            scheme: scheme,
-                            radius: radius,
-                            scaler: scaler,
-                            fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
-                            labelStyle: text.labelSmall!,
-                            talking: tr('Talking'),
-                          ),
-                        ),
-                        if (p.tab.isEmpty)
-                          Center(
-                            child: Text(
-                              key: const ValueKey('no-solo'),
-                              tr('No solo detected'),
-                              style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
+          // one row of a known height: the hint (only where there is room) and the zoom, which
+          // shrinks rather than overflowing a narrow window
+          final controlsH = controlsHeight(scaler);
+          final wide = box.maxWidth >= 560 * scaler.scale(1);
           final controls = SizedBox(
             height: controlsH,
             child: Row(
               children: [
-                Expanded(
-                  child: Text(
-                    tr('Drag the lanes to move through the song.'),
-                    style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                if (wide) ...[
+                  Expanded(
+                    child: Text(
+                      tr('Drag the lanes to move through the song.'),
+                      style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                const SizedBox(width: AppSpace.sm),
-                Tooltip(
-                  message: tr('Seconds shown'),
-                  child: SegmentedButton<double>(
-                    key: const ValueKey('timeline-zoom'),
-                    showSelectedIcon: false,
-                    style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                    segments: [for (final z in ChordsModel.timelineZooms) ButtonSegment(value: z, label: Text(trf('{0} s', [z.round()])))],
-                    selected: {seconds},
-                    onSelectionChanged: (v) => m.setTimelineSeconds(v.first),
+                  const SizedBox(width: AppSpace.sm),
+                ],
+                Flexible(
+                  flex: wide ? 0 : 1,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(fit: BoxFit.scaleDown, child: zoom),
                   ),
                 ),
               ],
             ),
           );
+          final (lanes, fits) = _lanes(context, box.maxWidth, box.maxHeight - controlsH - AppSpace.sm, seconds, names, muted, radius, fontFamily);
           final body = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [controls, const SizedBox(height: AppSpace.sm), lanes],
+            children: [
+              controls,
+              const SizedBox(height: AppSpace.sm),
+              lanes,
+            ],
           );
-          // a low window or a large text size: the lanes keep their room and scroll
+          // a low window or a large text size: the lanes keep their room and everything scrolls
           return fits ? body : SingleChildScrollView(key: const ValueKey('timeline-scroll'), child: body);
         },
       ),
     );
+  }
+
+  /// The zoom row's height at the text size.
+  static double controlsHeight(TextScaler scaler) => max(40.0, scaler.scale(14) * 2.6);
+
+  /// The heights of the two lanes in [height]: (chords, solo, fits). Each gets at least its
+  /// minimum; when both minimums don't fit, the lanes scroll.
+  static (double, double, bool) laneHeights(double height, TextScaler scaler) {
+    final labelH = scaler.scale(14) * 1.6;
+    final room = height - labelH * 2 - AppSpace.sm;
+    final soloMin = SoloLanePainter.minHeight(scaler);
+    final chordsMin = scaler.scale(14) * 1.4 + scaler.scale(12) * 1.6 + 52;
+    final fits = room >= soloMin + chordsMin;
+    if (!fits) return (chordsMin, soloMin, false);
+    // the chords lane up to 42 % (at most 200 px), never taking the solo lane's minimum
+    final chordsH = (room * .42).clamp(chordsMin, max(chordsMin, min(200.0, room - soloMin))).toDouble();
+    return (chordsH, room - chordsH, true);
+  }
+
+  (Widget, bool) _lanes(BuildContext context, double width, double height, double seconds, List<String> names, TextStyle? muted, double radius, String? fontFamily) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final scaler = MediaQuery.textScalerOf(context);
+    final labelH = scaler.scale(14) * 1.6;
+    final (chordsH, soloH, fits) = laneHeights(height, scaler);
+    final lanes = GestureDetector(
+      key: const ValueKey('timeline-lanes'),
+      behavior: HitTestBehavior.opaque,
+      // the drag counts from where the finger went down (the slop is not lost)
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (_) {
+        _dragFrom = p.position.value;
+        _dragDx = 0;
+      },
+      onHorizontalDragUpdate: (d) {
+        final from = _dragFrom;
+        if (from == null || width <= 0) return;
+        _dragDx += d.delta.dx;
+        // dragging the music to the left goes on in time
+        _seek(from - _dragDx / (width / seconds));
+      },
+      onHorizontalDragEnd: (_) => _dragFrom = null,
+      onTapUp: (d) {
+        if (width <= 0) return;
+        _seek(TimelineGeometry(width, seconds, clock.t).timeAt(d.localPosition.dx));
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.grab,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: labelH,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: Text(tr('Chords'), style: muted),
+              ),
+            ),
+            SizedBox(
+              height: chordsH,
+              child: CustomPaint(
+                key: const ValueKey('timeline-chords'),
+                size: Size.infinite,
+                painter: ChordsLanePainter(
+                  clock: clock,
+                  seconds: seconds,
+                  names: names,
+                  scheme: scheme,
+                  radius: radius,
+                  scaler: scaler,
+                  nameStyle: text.titleSmall!.copyWith(fontWeight: FontWeight.w700),
+                  labelStyle: text.labelSmall!.copyWith(fontWeight: FontWeight.w600),
+                  leftHanded: widget.leftHanded,
+                  fontFamily: fontFamily,
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpace.sm),
+            SizedBox(
+              height: labelH,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: Text(tr('Solo'), style: muted),
+              ),
+            ),
+            SizedBox(
+              height: soloH,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CustomPaint(
+                    key: const ValueKey('timeline-solo'),
+                    size: Size.infinite,
+                    painter: SoloLanePainter(
+                      clock: clock,
+                      seconds: seconds,
+                      scheme: scheme,
+                      radius: radius,
+                      scaler: scaler,
+                      fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
+                      labelStyle: text.labelSmall!,
+                      talking: tr('Talking'),
+                    ),
+                  ),
+                  if (p.tab.isEmpty)
+                    Center(
+                      child: Text(
+                        key: const ValueKey('no-solo'),
+                        tr('No solo detected'),
+                        style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    return (lanes, fits);
   }
 }
 
@@ -329,9 +405,22 @@ class _Texts {
   final TextScaler scaler;
   final _cache = <(String, TextStyle, double), TextPainter>{};
 
-  TextPainter get(String s, TextStyle style, {double maxWidth = double.infinity}) => _cache.putIfAbsent(
+  TextPainter get(String s, TextStyle style, {double maxWidth = double.infinity}) {
+    // whole pixels: a block's width wobbles by rounding from frame to frame
+    final w = maxWidth.isFinite ? max(0.0, maxWidth.floorToDouble()) : maxWidth;
+    if (_cache.length > 400) _cache.clear();
+    return _get(s, style, w);
+  }
+
+  TextPainter _get(String s, TextStyle style, double maxWidth) => _cache.putIfAbsent(
     (s, style, maxWidth),
-    () => TextPainter(text: TextSpan(text: s, style: style), textDirection: TextDirection.ltr, textScaler: scaler, maxLines: 1, ellipsis: '…')..layout(maxWidth: maxWidth),
+    () => TextPainter(
+      text: TextSpan(text: s, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: maxWidth),
   );
 }
 
@@ -421,13 +510,13 @@ class ChordsLanePainter extends CustomPainter {
   PracticeController get p => clock.p;
 
   /// The chord highlighted (under the play line), -1 before the first.
-  int get current => p.indexAt(clock.now);
+  int get current => p.indexAt(clock.highlight);
 
   /// The chord that pulses: the next one, in the last beat before the change (null: none).
   ({int index, double amount})? get pulse {
     final i = current, n = i + 1;
     if (n >= p.timeline.length || p.timeline[n].chord == null) return null;
-    final until = p.timeline[n].start - clock.now;
+    final until = p.timeline[n].start - clock.highlight;
     final beat = p.beatLength;
     if (until <= 0 || until > beat) return null;
     // a steady mark in reduced motion; else two soft pulses in the beat
@@ -441,8 +530,22 @@ class ChordsLanePainter extends CustomPainter {
     final shape = GuitarShapes.shapeFor(c);
     if (shape == null) return null;
     final colors = lit
-        ? ChordDiagramColors(grid: scheme.onPrimary.withValues(alpha: .7), dot: scheme.onPrimary, onDot: scheme.primary, muted: scheme.onPrimary.withValues(alpha: .75), label: scheme.onPrimary, root: scheme.onPrimary)
-        : ChordDiagramColors(grid: scheme.onSurface.withValues(alpha: .55), dot: scheme.onSurface, onDot: scheme.surface, muted: scheme.onSurfaceVariant, label: scheme.onSurfaceVariant, root: scheme.primary);
+        ? ChordDiagramColors(
+            grid: scheme.onPrimary.withValues(alpha: .7),
+            dot: scheme.onPrimary,
+            onDot: scheme.primary,
+            muted: scheme.onPrimary.withValues(alpha: .75),
+            label: scheme.onPrimary,
+            root: scheme.onPrimary,
+          )
+        : ChordDiagramColors(
+            grid: scheme.onSurface.withValues(alpha: .55),
+            dot: scheme.onSurface,
+            onDot: scheme.surface,
+            muted: scheme.onSurfaceVariant,
+            label: scheme.onSurfaceVariant,
+            root: scheme.primary,
+          );
     return ChordDiagramPainter(shape: shape, colors: colors, root: c.root.pitchClass, leftHanded: leftHanded, showFingers: false, fontFamily: fontFamily);
   });
 
@@ -476,7 +579,7 @@ class ChordsLanePainter extends CustomPainter {
       final block = Rect.fromLTRB(x1 + 2, blockTop, x2 - 2, blockBottom);
       if (block.width <= 0 || c.chord == null) continue;
       final now = i == cur;
-      final past = c.end <= clock.now;
+      final past = c.end <= clock.highlight;
       final rr = RRect.fromRectAndRadius(block, Radius.circular(min(radius, 8)));
       canvas.drawRRect(rr, Paint()..color = now ? scheme.primary : (past ? scheme.surfaceContainerHigh.withValues(alpha: .6) : scheme.surfaceContainerHighest));
       if (!now) {
@@ -543,11 +646,27 @@ class SoloLanePainter extends CustomPainter {
   PracticeController get p => clock.p;
 
   /// The note lit (sounding under the play line), -1 when none.
-  int get current => p.noteAt(clock.now);
+  int get current => p.noteAt(clock.highlight);
 
   static const _labels = ['E', 'A', 'D', 'G', 'B', 'e'];
 
-  double _pad(Size size) => max(AppSpace.sm, size.height * .06);
+  /// The lane's least height: six strings whose chips have room at the text size.
+  static double minHeight(TextScaler scaler) {
+    final chip = chipText(scaler);
+    return 5 * chip * 1.1 + 2 * (chip / 2 + 4);
+  }
+
+  /// A fret chip's height at the text size (labelMedium, about 12 px).
+  static double chipText(TextScaler scaler, [double size = 12]) => scaler.scale(size) * 1.45;
+
+  /// The chip's height in a lane of [size].
+  double chipHeight(Size size) {
+    final pad = _pad(size);
+    return min((size.height - 2 * pad) / 5 * .92, chipText(scaler, fretStyle.fontSize ?? 12));
+  }
+
+  /// Room above the top and under the bottom string: half a chip and a little more.
+  double _pad(Size size) => max(max(AppSpace.sm, size.height * .06), chipText(scaler, fretStyle.fontSize ?? 12) / 2 + 3);
   double stringY(int string, Size size) {
     final pad = _pad(size);
     final gap = (size.height - 2 * pad) / 5;
@@ -567,12 +686,19 @@ class SoloLanePainter extends CustomPainter {
       if (x2 < 0 || x1 > size.width) continue;
       canvas.drawRect(Rect.fromLTRB(x1, 0, x2, size.height), Paint()..color = scheme.primary.withValues(alpha: .09));
     }
+    final names = [for (var s = 0; s < 6; s++) _texts.get(_labels[s], labelStyle.copyWith(color: scheme.onSurfaceVariant))];
+    final gutter = names.map((t) => t.width).reduce(max) + 10;
     for (final s in p.talks) {
       final x1 = g.xOf(s.start), x2 = g.xOf(s.end);
       if (x2 < 0 || x1 > size.width) continue;
       canvas.drawRect(Rect.fromLTRB(x1, 0, x2, size.height), Paint()..color = scheme.onSurfaceVariant.withValues(alpha: .08));
-      final tp = _texts.get(talking, labelStyle.copyWith(color: scheme.onSurfaceVariant, fontStyle: FontStyle.italic), maxWidth: max(0, x2 - x1 - 8));
-      tp.paint(canvas, Offset(max(x1 + 4, min(4.0, x2 - tp.width - 4)), 2));
+      final tp = _texts.get(
+        talking,
+        labelStyle.copyWith(color: scheme.onSurfaceVariant, fontStyle: FontStyle.italic),
+        maxWidth: max(0, x2 - x1 - 8),
+      );
+      // readable right of the string names while its section runs
+      tp.paint(canvas, Offset(max(x1 + 4, min(gutter + 4, x2 - tp.width - 4)), 2));
     }
     _paintGrid(canvas, size, g, p, scheme);
     // the strings
@@ -585,7 +711,7 @@ class SoloLanePainter extends CustomPainter {
     }
     final pad = _pad(size);
     final gap = (size.height - 2 * pad) / 5;
-    final chipH = min(gap * .92, scaler.scale(fretStyle.fontSize ?? 12) * 1.45);
+    final chipH = min(gap * .92, chipText(scaler, fretStyle.fontSize ?? 12));
     final lit = current;
     final tab = p.tab;
     // from the first note that can still reach into view (notes are sorted by start)
@@ -597,7 +723,7 @@ class SoloLanePainter extends CustomPainter {
       if (x2 < -40) continue;
       final y = stringY(n.string, size);
       final on = i == lit;
-      final past = n.end <= clock.now;
+      final past = n.end <= clock.highlight;
       // the sustain bar
       if (x2 - x1 > chipH) {
         canvas.drawRRect(
@@ -618,8 +744,6 @@ class SoloLanePainter extends CustomPainter {
       tp.paint(canvas, Offset(x1 - tp.width / 2, y - tp.height / 2));
     }
     // the string names at the left edge, on the lane's colour
-    final names = [for (var s = 0; s < 6; s++) _texts.get(_labels[s], labelStyle.copyWith(color: scheme.onSurfaceVariant))];
-    final gutter = names.map((t) => t.width).reduce(max) + 10;
     canvas.drawRect(Rect.fromLTWH(0, 0, gutter, size.height), Paint()..color = scheme.surfaceContainerLow.withValues(alpha: .9));
     for (var s = 0; s < 6; s++) {
       names[s].paint(canvas, Offset(5, stringY(s, size) - names[s].height / 2));

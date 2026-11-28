@@ -9,8 +9,8 @@ import 'core_bridge.dart';
 import 'services.dart';
 import 'window.dart';
 
-/// `maprisma-chords [--page library|sheet|practice|settings] [file or YouTube link]`: the window
-/// (`--toggle` is the runner's). The library is ~/.local/share/maprisma-chords/library, the
+/// `maprisma-chords [--page library|sheet|practice|settings] [--song <library id>] [file or YouTube link]`:
+/// the window (a file or link is imported and wins over --song; `--toggle` is the runner's). The library is ~/.local/share/maprisma-chords/library, the
 /// settings ~/.config/maprisma-chords.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();

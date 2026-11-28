@@ -32,6 +32,9 @@ class TestEngine implements EngineBackend {
   /// How long speed/loop answers take (a slow engine).
   Duration rpcDelay = Duration.zero;
 
+  /// How long seek answers take.
+  Duration seekDelay = Duration.zero;
+
   /// How long capture_start takes to answer.
   Duration captureStartDelay = Duration.zero;
 
@@ -168,6 +171,7 @@ class TestEngine implements EngineBackend {
   @override
   Future<void> seek(double positionSeconds) async {
     calls.add('seek ${positionSeconds.toStringAsFixed(1)}');
+    await Future<void>.delayed(seekDelay);
     position = positionSeconds.clamp(0, duration);
     _emit(PositionEvent(t: position, playing: playing));
   }

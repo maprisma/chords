@@ -116,12 +116,16 @@ List<SoloTab> soloTabs(Melody? melody, {required int capo, int transpose = 0, do
   return out;
 }
 
-/// A labelled stretch of the timeline (a sheet section, or a detected solo).
+/// A labelled stretch of the timeline: a sheet section ([name]), or detected solo [number] of
+/// [solos] (its label is made when it is shown, in the language of the moment).
 class TimelineSpan {
-  const TimelineSpan(this.start, this.end, this.label, {this.solo = false});
+  const TimelineSpan(this.start, this.end, this.name, {this.solo = false, this.number = 0, this.solos = 0});
   final double start, end;
-  final String label;
+  final String name;
   final bool solo;
+  final int number, solos;
+
+  String get label => number == 0 ? name : (solos == 1 ? tr('Solo') : trf('Solo {0}', [number]));
 }
 
 SheetResult computeSheet(Song base, SheetOptions o) {
@@ -251,7 +255,8 @@ class ChordsModel extends ChangeNotifier {
           notifyListeners();
         }
       case PositionEvent(:final t, :final playing):
-        practice?.enginePosition(t, playing);
+        // only for the song the engine holds (a report of the song before may still arrive)
+        if (_loaded == currentId) practice?.enginePosition(t, playing);
       case CaptureEvent(:final seconds, :final level, :final silent):
         final j = job;
         if (j != null && j.listening && !j.cancelled) {
@@ -396,7 +401,10 @@ class ChordsModel extends ChangeNotifier {
     final j = ImportJob(url, stage: 'download');
     if (!_startJob(j)) return;
     try {
-      var entry = library.add(title: tr('YouTube song'), source: SongSource(kind: SourceKind.youtube, url: url.trim()));
+      var entry = library.add(
+        title: tr('YouTube song'),
+        source: SongSource(kind: SourceKind.youtube, url: url.trim()),
+      );
       j.entryId = entry.id;
       final loaded = await engine.loadUrl(url.trim(), destDir: library.entryDir(entry.id));
       if (j.cancelled) return;
@@ -411,11 +419,7 @@ class ChordsModel extends ChangeNotifier {
       _endJob();
       if (e is EngineError && e.code == 'youtube_unavailable') {
         // play it in the browser and record what the desktop plays
-        notice(
-          e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}',
-          action: tr('Listen instead'),
-          onAction: () => unawaited(listenInstead(url.trim())),
-        );
+        notice(e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}', action: tr('Listen instead'), onAction: () => unawaited(listenInstead(url.trim())));
       } else {
         notice(errorText(e));
       }
@@ -508,8 +512,7 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  static String _stamp(DateTime t) =>
-      '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  static String _stamp(DateTime t) => '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   Future<void> _analyse(ImportJob j, LibraryEntry entry) async {
     j.stage = 'analyse';
@@ -525,15 +528,8 @@ class ChordsModel extends ChangeNotifier {
     onOpenPage?.call('sheet');
   }
 
-  static Song _fromAnalysis(AnalysisResult a, LibraryEntry e) => Simplifier.fromTimeline(
-    a.chords,
-    a.beats,
-    downbeats: a.downbeats,
-    title: e.title,
-    artist: e.artist,
-    key: a.key?.key ?? e.key,
-    tempo: a.tempoBpm > 0 ? a.tempoBpm : null,
-  );
+  static Song _fromAnalysis(AnalysisResult a, LibraryEntry e) =>
+      Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats, title: e.title, artist: e.artist, key: a.key?.key ?? e.key, tempo: a.tempoBpm > 0 ? a.tempoBpm : null);
 
   /// Again from the kept audio (or the YouTube link); a sheet with words keeps them.
   Future<void> reanalyse(String id) async {
@@ -569,7 +565,12 @@ class ChordsModel extends ChangeNotifier {
       return false;
     }
     final name = song.title.isNotEmpty ? song.title : (title.isNotEmpty ? title : tr('Pasted song'));
-    final entry = library.add(title: name, artist: song.artist, source: SongSource(kind: SourceKind.paste), song: song.copyWith(title: name));
+    final entry = library.add(
+      title: name,
+      artist: song.artist,
+      source: SongSource(kind: SourceKind.paste),
+      song: song.copyWith(title: name),
+    );
     refresh();
     await open(entry.id);
     // through setEditing, so an open Sheet page starts its editor for this song
@@ -595,7 +596,12 @@ class ChordsModel extends ChangeNotifier {
       final result = await services.ai.lookupSong(title: title, artist: artist);
       if (j.cancelled) return;
       final song = result.toSong(title: title, artist: artist);
-      final entry = library.add(title: title, artist: artist, source: SongSource(kind: SourceKind.ai), song: song);
+      final entry = library.add(
+        title: title,
+        artist: artist,
+        source: SongSource(kind: SourceKind.ai),
+        song: song,
+      );
       _endJob();
       await open(entry.id);
       onOpenPage?.call('sheet');
@@ -621,7 +627,10 @@ class ChordsModel extends ChangeNotifier {
 
   void setTags(String id, List<String> tags) {
     try {
-      library.setTags(id, [for (final t in tags) if (t.trim().isNotEmpty) t.trim()]);
+      library.setTags(id, [
+        for (final t in tags)
+          if (t.trim().isNotEmpty) t.trim(),
+      ]);
     } on Object catch (e) {
       notice(errorText(e));
     }
@@ -643,14 +652,18 @@ class ChordsModel extends ChangeNotifier {
     if (currentId == id) closeSong();
     library.delete(id);
     refresh();
-    notice(trf('“{0}” was deleted.', [e.title]), action: tr('Undo'), onAction: () {
-      try {
-        library.undoDelete(id);
-      } on Object catch (x) {
-        notice(errorText(x));
-      }
-      refresh();
-    });
+    notice(
+      trf('“{0}” was deleted.', [e.title]),
+      action: tr('Undo'),
+      onAction: () {
+        try {
+          library.undoDelete(id);
+        } on Object catch (x) {
+          notice(errorText(x));
+        }
+        refresh();
+      },
+    );
   }
 
   void removeAudio(String id) {
@@ -709,7 +722,11 @@ class ChordsModel extends ChangeNotifier {
       final key = song.key ?? a.key?.key;
       var timeline = a.chords;
       if (mainChordsOnly) {
-        timeline = Simplifier.cleanTimeline(timeline, barSeconds: Simplifier.barSeconds(a.beats, tempo: a.tempoBpm), key: a.key?.key);
+        timeline = Simplifier.cleanTimeline(
+          timeline,
+          barSeconds: Simplifier.barSeconds(a.beats, tempo: a.tempoBpm),
+          key: a.key?.key,
+        );
         // a sheet made from the detection and not edited since is made again from the main chords
         if (saved == null || _untouched(saved, a)) {
           final made = Simplifier.fromTimeline(timeline, a.beats, downbeats: a.downbeats, title: song.title.isEmpty ? e.title : song.title, artist: song.artist, key: key, tempo: tempo);
@@ -730,8 +747,7 @@ class ChordsModel extends ChangeNotifier {
 
   /// Main chords only: stray detected chords folded into the song's main chords. Chosen per
   /// song; until then on for detected songs (audio file, YouTube, Listen).
-  bool get mainChordsOnly =>
-      practiceState.mainChords ?? const {SourceKind.file, SourceKind.youtube, SourceKind.capture}.contains(current?.source.kind);
+  bool get mainChordsOnly => practiceState.mainChords ?? const {SourceKind.file, SourceKind.youtube, SourceKind.capture}.contains(current?.source.kind);
 
   /// Whether the toggle means anything: the song has a detection.
   bool get hasDetection => analysis != null && analysis!.chords.isNotEmpty;
@@ -889,7 +905,8 @@ class ChordsModel extends ChangeNotifier {
   void applyCorrections() {
     final id = currentId, r = corrections, a = analysis;
     if (id == null || r == null || a == null) return;
-    final fixed = AnalysisResult(key: a.key, tempoBpm: a.tempoBpm, beats: a.beats, downbeats: a.downbeats, chords: r.applyTo(a.chords), tempoAlternatives: a.tempoAlternatives);
+    // only the chords change: the melody, beats and key stay
+    final fixed = a.copyWith(chords: r.applyTo(a.chords));
     library.writeAnalysis(id, fixed);
     final old = library.readSong(id);
     if (old == null || !songHasLyrics(old)) library.writeSong(id, _fromAnalysis(fixed, library.get(id)!));
@@ -958,18 +975,17 @@ class ChordsModel extends ChangeNotifier {
     File('$stem.pdf').writeAsBytesSync(pdf, flush: true);
     final s = sheet;
     if (s != null) {
-      final cho = StringBuffer(ChordPro.write(s.played));
-      // the solos as tab blocks after the chords
-      final tabs = soloTabsFor();
-      for (var i = 0; i < tabs.length; i++) {
-        cho.writeln();
-        cho.writeln('{start_of_tab: ${tabs.length == 1 ? 'Solo' : 'Solo ${i + 1}'}}');
-        for (final l in tabs[i].lines) {
-          cho.writeln(l);
-        }
-        cho.writeln('{end_of_tab}');
-      }
-      File('$stem.cho').writeAsStringSync(cho.toString());
+      // the solos as tab blocks after the chords, played as the sheet is (the core's export)
+      final melody = analysis?.melody;
+      final cho = ChordPro.write(
+        s.played,
+        melody: melody,
+        melodyTranspose: melody == null ? null : options.transpose,
+        capo: s.capo,
+        simplifyTempoBpm: _easyTempo,
+        barStarts: analysis?.downbeats ?? const [],
+      );
+      File('$stem.cho').writeAsStringSync(cho);
     }
     return '$stem.pdf';
   }
@@ -1060,9 +1076,7 @@ class PracticeController extends ChangeNotifier {
       final bpm = ((m.base!.tempo ?? 90) * m.tempoFactor).clamp(20, 440).toDouble();
       final beat = 60 / bpm;
       final chords = s.played.allChords;
-      timeline = [
-        for (var i = 0; i < chords.length; i++) TimedChord(start: i * beatsPerBar * beat, end: (i + 1) * beatsPerBar * beat, chord: chords[i]),
-      ];
+      timeline = [for (var i = 0; i < chords.length; i++) TimedChord(start: i * beatsPerBar * beat, end: (i + 1) * beatsPerBar * beat, chord: chords[i])];
       duration = timeline.isEmpty ? 0 : timeline.last.end;
       beats = [for (var t = 0.0; t < duration - 1e-6; t += beat) t];
     }
@@ -1090,9 +1104,17 @@ class PracticeController extends ChangeNotifier {
           if (x.kind == MelodySectionKind.speech) x,
       ];
     } else {
-      final speech = [for (final x in melody.sections) if (x.kind == MelodySectionKind.speech) x];
+      final speech = [
+        for (final x in melody.sections)
+          if (x.kind == MelodySectionKind.speech) x,
+      ];
       // talking is no solo: notes in it are left out
-      var notes = speech.isEmpty ? melody.notes : [for (final n in melody.notes) if (!speech.any((x) => x.containsTime(n.start))) n];
+      var notes = speech.isEmpty
+          ? melody.notes
+          : [
+              for (final n in melody.notes)
+                if (!speech.any((x) => x.containsTime(n.start))) n,
+            ];
       final easy = m._easyTempo;
       if (easy != null && easy > 0) notes = TabMapper.simplify(notes, tempoBpm: easy);
       tab = TabMapper.map(notes, capo: s.capo.clamp(0, 12), transpose: m.options.transpose.clamp(-24, 24), dropOutOfRange: true);
@@ -1103,9 +1125,7 @@ class PracticeController extends ChangeNotifier {
       ];
     }
     if (hasAudio) {
-      spans = [
-        for (var i = 0; i < solos.length; i++) TimelineSpan(solos[i].start, solos[i].end, solos.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1]), solo: true),
-      ];
+      spans = [for (var i = 0; i < solos.length; i++) TimelineSpan(solos[i].start, solos[i].end, '', solo: true, number: i + 1, solos: solos.length)];
     } else {
       // the clock plays the sheet's chords one bar each: a section spans its chords
       final bar = timeline.isEmpty ? 0.0 : timeline.first.duration;
@@ -1192,6 +1212,8 @@ class PracticeController extends ChangeNotifier {
   bool _playCancelled = false;
 
   Future<void> play() async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     if (playing || loading || duration <= 0) return;
     if (position.value >= duration - .05) position.value = loopA ?? 0;
     if (!hasAudio) {
@@ -1227,6 +1249,8 @@ class PracticeController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     if (loading) {
       _playCancelled = true;
       return;
@@ -1244,6 +1268,8 @@ class PracticeController extends ChangeNotifier {
   Future<void> toggle() => playing || loading ? pause() : play();
 
   Future<void> seek(double t) async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     final to = t.clamp(0, duration).toDouble();
     position.value = to;
     if (!hasAudio) {
@@ -1255,6 +1281,8 @@ class PracticeController extends ChangeNotifier {
 
   /// ← / →: one chord back or on (to its start).
   Future<void> step(int by) async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     if (timeline.isEmpty) return;
     final i = indexAt(position.value);
     var target = (i + by).clamp(0, timeline.length - 1);
@@ -1266,6 +1294,8 @@ class PracticeController extends ChangeNotifier {
   Future<void> restart() => seek(loopA ?? 0);
 
   Future<void> setSpeed(double f) async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     speed = f;
     model._savePracticeTiming(speed: f);
     if (!hasAudio) {
@@ -1278,6 +1308,8 @@ class PracticeController extends ChangeNotifier {
 
   /// A at the current chord's start, then B at the end of the chord being played; again: a new A.
   Future<void> markLoop() async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     if (timeline.isEmpty) return;
     final i = indexAt(position.value).clamp(0, timeline.length - 1);
     if (loopA == null || loopB != null) {
@@ -1292,6 +1324,8 @@ class PracticeController extends ChangeNotifier {
   }
 
   Future<void> clearLoop() async {
+    // a player of a song no longer open does nothing
+    if (_disposed) return;
     loopA = null;
     loopB = null;
     await _saveLoop();
