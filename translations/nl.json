@@ -363,5 +363,7 @@
   "Refresh": "Vernieuwen",
   "AI: {0} · Never returns lyrics.": "AI: {0} · Geeft nooit songteksten terug.",
   "Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.": "Gebruikt de AI-agent of LLM die gekozen is in Instellingen › AI. Geeft nooit songteksten terug.",
-  "Change": "Wijzigen"
+  "Change": "Wijzigen",
+  "Open original video": "Originele video openen",
+  "The browser could not be opened.": "De browser kon niet worden geopend."
 }

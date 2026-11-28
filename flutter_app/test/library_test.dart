@@ -177,4 +177,33 @@ void main() {
     expect(w.library.totalSizeBytes(), lessThan(before));
     expect(tester.widget<ChordsApp>(find.byType(ChordsApp)), isNotNull);
   });
+
+  testWidgets('saved video menu has Open original video and launches its URL', (tester) async {
+    late String ytId, sheetId;
+    const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+    final w = await openWindow(tester, before: (w) {
+      ytId = w.library.add(
+        title: 'Lotus Feet',
+        source: SongSource(kind: SourceKind.youtube, url: url),
+        song: ChordPro.parse(sheetText),
+      ).id;
+      sheetId = addSheet(w);
+    });
+
+    // Non-video song does not show Open original video.
+    await tester.tap(find.byKey(ValueKey('menu-$sheetId')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('menu-open-video')), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // Saved YouTube video shows Open original video and opens its URL via the portal.
+    await tester.tap(find.byKey(ValueKey('menu-$ytId')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('menu-open-video')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('menu-open-video')));
+    await tester.pumpAndSettle();
+    expect(w.opened, [url]);
+    expect(tester.takeException(), isNull);
+  });
 }

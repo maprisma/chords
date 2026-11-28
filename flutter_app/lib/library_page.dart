@@ -538,6 +538,12 @@ class _LibraryPageState extends State<LibraryPage> {
         await widget.onOpen(e.id, Section.sheet);
       case 'practice':
         await widget.onOpen(e.id, Section.practice);
+      case 'open-video':
+        final url = e.source.url?.trim();
+        if (url != null && url.isNotEmpty) {
+          final opened = await model.services.openUri(url);
+          if (!opened) model.notice(tr('The browser could not be opened.'));
+        }
       case 'rename':
         final r = await showDialog<(String, String)>(context: context, builder: (_) => RenameDialog(title: e.title, artist: e.artist));
         if (r != null && r.$1.trim().isNotEmpty) model.rename(e.id, r.$1, r.$2);
@@ -589,6 +595,9 @@ class SongRow extends StatelessWidget {
       if (e.capo > 0) trf('Capo {0}', [e.capo]),
       if (e.hasAudio) tr('audio kept'),
     ];
+    final videoUrl = e.source.url?.trim();
+    final parsedVideo = videoUrl == null || videoUrl.isEmpty ? null : Uri.tryParse(videoUrl);
+    final hasVideoUrl = parsedVideo != null && (parsedVideo.scheme == 'https' || parsedVideo.scheme == 'http');
     return Material(
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(corners(context)), side: BorderSide(color: scheme.outlineVariant)),
@@ -673,6 +682,7 @@ class SongRow extends StatelessWidget {
                     itemBuilder: (_) => [
                       _item('open', Icons.article_outlined, tr('Open sheet')),
                       _item('practice', Icons.play_circle_outline, tr('Practice')),
+                      if (hasVideoUrl) _item('open-video', Icons.smart_display_outlined, tr('Open original video')),
                       const PopupMenuDivider(),
                       _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
                       _item('tags', Icons.sell_outlined, tr('Tags…')),

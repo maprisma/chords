@@ -363,5 +363,7 @@
   "Refresh": "Aktualisieren",
   "AI: {0} · Never returns lyrics.": "KI: {0} · Gibt niemals Songtexte aus.",
   "Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.": "Nutzt den in Einstellungen › KI gewählten Agenten oder das lokale LLM. Gibt niemals Songtexte aus.",
-  "Change": "Ändern"
+  "Change": "Ändern",
+  "Open original video": "Originalvideo öffnen",
+  "The browser could not be opened.": "Der Browser konnte nicht geöffnet werden."
 }

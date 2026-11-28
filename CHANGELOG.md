@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-11-29)
+
+- **Open original video:** saved videos in the Library menu now include an **Open original video** entry that launches the original video URL in your browser via the desktop portal (translated in all 8 languages).
+
 ## 0.4.0 (2026-11-29)
 
 Multi-instrument solo timelines, space-saving per-instrument Notation transcript, right-column filters, and selectable AI agent & local LLM in Settings (plus complete rename to **Maprisma Guitar Chords**).

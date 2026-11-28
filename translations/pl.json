@@ -363,5 +363,7 @@
   "Refresh": "Odśwież",
   "AI: {0} · Never returns lyrics.": "AI: {0} · Nigdy nie zwraca tekstów piosenek.",
   "Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.": "Używa agenta AI lub modelu LLM wybranego w Ustawienia › AI. Nigdy nie zwraca tekstów piosenek.",
-  "Change": "Zmień"
+  "Change": "Zmień",
+  "Open original video": "Otwórz oryginalny film",
+  "The browser could not be opened.": "Nie udało się otworzyć przeglądarki."
 }

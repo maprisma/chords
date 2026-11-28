@@ -363,5 +363,7 @@
   "Refresh": "Atualizar",
   "AI: {0} · Never returns lyrics.": "IA: {0} · Nunca retorna letras.",
   "Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.": "Usa o agente de IA ou LLM escolhido em Configurações › IA. Nunca retorna letras.",
-  "Change": "Alterar"
+  "Change": "Alterar",
+  "Open original video": "Abrir vídeo original",
+  "The browser could not be opened.": "Não foi possível abrir o navegador."
 }
