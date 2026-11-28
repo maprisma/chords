@@ -72,7 +72,7 @@ Events (no id): `{"event":"…", …fields}`.
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
 | `speed` | `factor` 0.5…1.0 | `factor`. Works without a track (kept for the next one) |
 | `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
-| `cancel` | – | `cancelled`: `true` when a load/analyse was running. The cancelled request then answers with error `cancelled` |
+| `cancel` | – | `cancelled`: `true` when a load/analyse/melody was running. The cancelled request then answers with error `cancelled` |
 | `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default and max 900), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
 | `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"` |
 | `capture_cancel` | – | `cancelled: true`; nothing is saved |
@@ -93,7 +93,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 
 | event | fields | when |
 |---|---|---|
-| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody`), `fraction` (0…1) | during `load` / `analyse`: on every 1 % step, and at least every 250 ms while a stage reports |
+| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody`), `fraction` (0…1) | during `load` / `analyse` / `melody`: on every 1 % step, and at least every 250 ms while a stage reports |
 | `position` | `t` (s, 3 decimals), `playing` (bool) | every ~30 ms while playing, and after `play`, `pause`, `seek` and at the end |
 | `ended` | – | playback reached the end (no loop); a `position` with `playing:false` comes first |
 | `playback_error` | `error`: `{code:"no_audio_device", message}` | the audio stream failed while playing (device gone); playback stopped |
@@ -141,8 +141,8 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `cancelled` | the job was cancelled |
 | `bad_request` | invalid JSON, missing/wrong parameter, `http://` or non-YouTube URL, line too long |
 | `unknown_cmd` | unknown `cmd` |
-| `no_track` | `analyse`, `play`, `pause`, `seek`, `loop` before a successful `load` |
-| `busy` | `load`/`analyse` while another load/analyse is running (send `cancel` first); `capture_start` while recording; `play` while recording |
+| `no_track` | `analyse`, `melody`, `play`, `pause`, `seek`, `loop` before a successful `load` |
+| `busy` | `load`/`analyse`/`melody` while another load/analyse/melody is running (send `cancel` first); `capture_start` while recording; `play` while recording |
 | `not_capturing` | `capture_stop` / `capture_cancel` without a running capture |
 | `nothing_captured` | `capture_stop` but the desktop played no sound (all silent) |
 | `io` | file not found / not readable / cannot write `dest_dir` |
@@ -241,29 +241,45 @@ Single notes of the lead line (a guitar solo, a sung melody) over the chords, ou
 
 How:
 1. STFT 2048 / hop 441 (~20 ms) at 22050 Hz → spectral peaks (≤ 30 per frame) → tuning
-   estimate → **harmonic-sum salience** over E2–E6 in 10-cent bins (each peak votes for the
-   f0s it can be a harmonic of; weights 1, 1, 0.8, 0.64 … for harmonics 1–8; cos² spread
-   ±50 cents). Frames are processed in parallel; the whole step runs on its own thread next
-   to the chord analysis.
+   estimate → **harmonic-sum salience** over E2–E6 in 10-cent bins, on a grid padded by one
+   semitone on both sides so E2 and E6 themselves are found (each peak votes for the f0s it
+   can be a harmonic of; weights 1, 0.8, 0.64 … for harmonics 1–8; cos² spread ±50 cents).
+   Frames are processed in parallel; the whole step runs on its own thread next to the chord
+   analysis.
 2. **Voicing:** the best candidate must be loud enough (≥ 0.12 × the song's 95th percentile)
-   and prominent: ≥ 1.6 × (stay ≥ 1.25 ×) the best candidate that is not an octave, fifth or
-   twelfth away. A strummed chord has several equally strong pitches and stays unvoiced.
+   and prominent: ≥ 1.6 × (stay ≥ 1.25 ×) the best candidate it does not explain — not a
+   unison, fifth, octave, twelfth, two octaves, and (above it) not its 5th–8th harmonic or
+   anything more than ~3 octaves up. A strummed chord has several equally strong pitches and
+   stays unvoiced.
 3. **Viterbi** over the 5 best candidates of each voiced run (salience loss + 0.05 per
    semitone jump).
-4. **Notes:** split at pitch moves ≥ 70 cents lasting ≥ 40 ms and at strong onsets (flux
-   z > 3); the pitch of a note is taken from its first half; a note that only appears when
-   the previous one fades (no new attack, < 75 % of its strength) is dropped (accompaniment).
-5. **Speech rejection** per phrase (notes < 0.25 s apart), 7 cues: mean |cents| > 15, median
-   note < 200 ms, median below G3, drift > 0.6 semitone over ±60 ms, ≥ 30 % glides, ≥ 50 %
-   swelling notes, < 75 % of the frames on the semitone grid. Talking = ≥ 3 cues of which
-   ≥ 2 about the pitch (1–2-note phrases: 2 cues, 1 about the pitch).
-6. **Sections** from the notes and the beats (bar = 4 beats; 2 s without beats).
+4. **Notes:** split at pitch moves ≥ 70 cents lasting ≥ 80 ms against the median of the last
+   400 ms (so vibrato stays one note) and at strong onsets (flux z > 3); the pitch of a note
+   is its median (its first half when the two differ by more than 6 semitones); a note that
+   only appears when the previous one fades (no new attack, < 75 % of its strength) is dropped.
+5. **Speech rejection** per phrase (notes < 0.25 s apart), 7 cues: notes scattered off the
+   grid (3+ notes: > 12 cents around their own mean offset; 1–2 notes: |cents| > 25), median
+   note < 200 ms, median below G3, drift of the ~180 ms-smoothed pitch > 0.6 semitone over
+   ±60 ms, ≥ 30 % glides, ≥ 50 % swelling notes (start below half the peak, peak after 30 %),
+   < 75 % of the smoothed pitch on the semitone grid. Talking = ≥ 3 cues, ≥ 2 of them about
+   the pitch and one of those a moving pitch (drift or glides); 1–2-note phrases need 2 cues,
+   1 moving-pitch cue. Context: a tiny phrase (≤ 2 notes, < 0.6 s) next to talking (≤ 1 s)
+   with no musical phrase of ≥ 3 notes as close is talking too.
+6. **Octave errors** (after the speech test): a note ≥ 150 ms whose frames mostly (≥ 60 %)
+   show the octave above as a ≥ 1.3× stronger peak than its own fundamental moves up an
+   octave (from A2; a bass doubling or a subharmonic had won the harmonic sum); a note one or
+   two octaves away from both neighbours (≤ 0.6 s away, ≥ 10 semitones from each, within 4
+   after ±12/±24) joins their register.
+7. **Sections** from the notes and the beats (bar = 4 beats; 2 s without beats): a solo is a
+   run of ≥ 2 bars and ≥ 6 notes with a median note of at least E3 (lower runs are bass lines
+   or ringing chord roots), not broken by talking; speech phrases merge only when no kept note
+   lies between them.
 
-Measured (2026-11-28): Lotus Feet lesson (7:57, teacher talks and plays, E minor): 767 notes
-E2–G5, 99.5 % in the E-minor scale, 7 solo sections (53 s), 13 short phrases (18 notes)
-rejected as talking, the rest of the talking stays unvoiced. Stand by Me (2:58): 326 notes
-F#2–B5, 94 % in A major, 29 s solo (the sung melody), 36 s of the loose soul vocal taken as
-speech. Analyse time: 0.30 s for the lesson (chords alone 0.27 s).
+Measured (2026-11-28, after review round 4): Lotus Feet lesson (7:57, teacher talks and plays,
+E minor): 786 notes E2–C6, 99.6 % in the E-minor scale, 9 solo sections (47 s), 9 speech
+sections (17 s). Stand by Me (2:58): 387 notes, 93.5 % in A major, 31 s lead (the sung
+melody), 30 s of the loose soul vocal taken as speech. Analyse time: 0.30 s for the lesson
+(chords alone 0.27 s).
 
 ## Playback (`src/player.rs`, `src/wsola.rs`)
 

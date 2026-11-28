@@ -90,10 +90,17 @@ pub fn pick_peaks(mag: &[f32], rate: f32, n: usize, fmin: f32, fmax: f32) -> Vec
 /// Estimate the tuning offset in semitones (−0.5..0.5) relative to A4 = 440 Hz
 /// from all spectral peaks (weighted circular mean of the deviations).
 pub fn estimate_tuning(frames_peaks: &[Vec<Peak>]) -> f32 {
-    let (mut s, mut c) = (0.0f64, 0.0f64);
+    estimate_tuning_with_agreement(frames_peaks).0
+}
+
+/// Tuning (semitones) and how well the peaks agree on it: the resultant
+/// length 0…1 of the weighted circular mean (≈ 0 for gliding or vibrato
+/// pitches that cover all deviations, high for in-tune music).
+pub fn estimate_tuning_with_agreement(frames_peaks: &[Vec<Peak>]) -> (f32, f32) {
+    let (mut s, mut c, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
     for peaks in frames_peaks {
         for p in peaks {
-            if p.freq < 100.0 || p.freq > 2000.0 {
+            if p.freq < 100.0 || p.freq > 2000.0 || !p.amp.is_finite() {
                 continue;
             }
             let semis = 12.0 * (p.freq as f64 / 440.0).log2();
@@ -102,13 +109,15 @@ pub fn estimate_tuning(frames_peaks: &[Vec<Peak>]) -> f32 {
             let a = 2.0 * std::f64::consts::PI * dev;
             s += w * a.sin();
             c += w * a.cos();
+            wsum += w;
         }
     }
-    if s == 0.0 && c == 0.0 {
-        return 0.0;
+    if (s == 0.0 && c == 0.0) || wsum <= 0.0 {
+        return (0.0, 0.0);
     }
     let t = (s.atan2(c) / (2.0 * std::f64::consts::PI)) as f32;
-    if t.is_finite() { t } else { 0.0 }
+    let r = ((s * s + c * c).sqrt() / wsum) as f32;
+    if t.is_finite() && r.is_finite() { (t, r) } else { (0.0, 0.0) }
 }
 
 /// Map the peaks of a frame to semitone bins MIDI 33..=96 (power sum).
