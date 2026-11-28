@@ -1001,4 +1001,16 @@ Future<void> main() async {
       expect(sw.elapsedMilliseconds, lessThan(2000));
     });
   });
+
+  test('dense fully-overlapping input stays fast (overlap post-pass is capped)', () {
+    final notes = [
+      for (var i = 0; i < 20000; i++)
+        MelodyNote(start: i * 1e-4, end: 1000.0, midi: 52 + (i % 12)),
+    ];
+    final sw = Stopwatch()..start();
+    final tab = TabMapper.map(notes);
+    sw.stop();
+    expect(tab, hasLength(20000));
+    expect(sw.elapsedMilliseconds, lessThan(2000));
+  });
 }

@@ -17,8 +17,11 @@ const int _minOutOfRangeMidi = -24;
 const int _maxOutOfRangeMidi = 151;
 
 /// Huge finite transition penalty forbidding two time-overlapping notes from
-/// landing on the same string whenever any distinct-string placement exists.
+/// landing on the same string (best effort; see [TabMapper.map]).
 const double _sameStringOverlapPenalty = 1e6;
+
+/// The overlap post-pass stops resolving (and tracking) once this many notes ring at once.
+const int _maxRingingForResolve = 6;
 
 /// One melody note mapped to a 6-string guitar fretboard position (`string` `0..5`
 /// from low E to high e, `fret` relative to the capo), or flagged [outOfRange].
@@ -366,8 +369,10 @@ abstract final class TabMapper {
   ///   climb well out of low/open position — especially in [beginner] mode, where
   ///   open strings (`fret == 0`) and low positions are strongly preferred — may
   ///   still shift position mid-phrase.
-  /// - Time-overlapping notes (`later.start + 1e-9 < earlier.end`) are placed on
-  ///   distinct strings whenever a distinct-string fingering exists.
+  /// - Time-overlapping notes (`later.start + 1e-9 < earlier.end`) are kept on
+  ///   distinct strings on a best-effort basis: the DP penalises a shared string and a
+  ///   greedy post-pass moves one note at a time, so a fix that needs three notes to swap
+  ///   strings can be missed, and with six or more notes ringing it gives up.
   /// - String jumps are penalised progressively (`|s1 - s0|`).
   /// - Notes with no playable position under [tuning], [capo], [maxFret], and
   ///   [transpose] are returned as flagged [TabNote.outOfRange] entries (or
@@ -733,6 +738,10 @@ abstract final class TabMapper {
       if (note.duration > maxDuration) maxDuration = note.duration;
 
       active.removeWhere((m) => sorted[playableOrder[m]].end <= note.start + 1e-9);
+
+      // Six or more notes already ringing: every string is taken, a shared string can't be
+      // avoided, and growing `active` would make this pass quadratic on dense (garbage) input.
+      if (active.length >= _maxRingingForResolve) continue;
 
       if (active.isNotEmpty) {
         final curSt = chosen[noteIdx]!;
