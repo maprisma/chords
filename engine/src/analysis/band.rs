@@ -597,6 +597,7 @@ fn chord_root_pc(label: &str) -> Option<i32> {
 }
 
 impl BandRaw {
+    #[cfg(test)]
     pub fn finalize(
         self,
         beats: &[f64],
@@ -604,6 +605,20 @@ impl BandRaw {
         melody: &Melody,
         tuning: f32,
         duration: f64,
+    ) -> BandAnalysis {
+        self.finalize_with_tag(beats, chords, melody, tuning, duration, None)
+    }
+
+    /// Finalize band analysis, optionally gated by the neural [`super::tagger::TagTrack`] so
+    /// solo/duo acoustic guitar pieces never trigger false Bass or Drums lanes.
+    pub fn finalize_with_tag(
+        self,
+        beats: &[f64],
+        chords: &[ChordOut],
+        melody: &Melody,
+        tuning: f32,
+        duration: f64,
+        tag: Option<&super::tagger::TagTrack>,
     ) -> BandAnalysis {
         if duration < 0.5 || self.frame_rms.len() < 4 {
             return BandAnalysis::default();
@@ -626,11 +641,13 @@ impl BandRaw {
         let speech_share = if duration > 0.0 { speech_secs / duration } else { 0.0 };
 
         // ---- 1. Drum hits & has_drums gate ----
-        let (has_drums, drums) = self.detect_drums(&active_a, active_secs, speech_share, beats, duration);
+        let (dsp_drums, drums) = self.detect_drums(&active_a, active_secs, speech_share, beats, duration);
+        let has_drums = dsp_drums && tag.is_none_or(|t| t.allows_drums());
 
         // ---- 2. Bass line & has_bass gate ----
-        let (has_bass, bass, sub_guitar_energy) =
+        let (dsp_bass, bass, sub_guitar_energy) =
             self.detect_bass(chords, tuning, duration, active_secs, speech_share, has_drums);
+        let has_bass = dsp_bass && tag.is_none_or(|t| t.allows_bass());
 
         // ---- 3. Chords & Solo instrument flags ----
         let non_speech = (duration - speech_secs).max(0.1);
@@ -1213,7 +1230,11 @@ impl BandRaw {
 
         let substance = notes.len() >= 4 && bass_coverage >= 0.20 && median_conf >= 0.35;
         let proof_a = sub_guitar_energy >= 0.16 && (sub_share >= 0.20 || deep_share >= 0.10);
-        let proof_b = has_drums && low_foundation >= 0.24 && bass_coverage >= 0.30 && median_conf >= 0.42;
+        let proof_b = has_drums
+            && low_foundation >= 0.24
+            && bass_coverage >= 0.30
+            && median_conf >= 0.42
+            && (sub_guitar_energy >= 0.08 || median_midi <= 47.0);
         let proof_c = low_foundation >= 0.45
             && bass_coverage >= 0.45
             && median_conf >= 0.50

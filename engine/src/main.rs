@@ -9,6 +9,7 @@ mod capture;
 mod decode;
 mod engine;
 mod fsutil;
+mod mixer;
 mod player;
 mod protocol;
 mod wsola;

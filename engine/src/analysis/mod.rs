@@ -5,6 +5,8 @@ pub mod beats;
 pub mod chords;
 pub mod melody;
 pub mod spectrum;
+pub mod tagger;
+mod tagger_mel;
 #[cfg(test)]
 pub mod synth;
 
@@ -50,11 +52,26 @@ fn r3(x: f64) -> f64 {
 }
 
 /// Only the melody step (beats for the bar length are given or found).
+#[cfg(test)]
 pub fn analyse_melody(
     x: &[f32],
     rate: u32,
     beats: Option<Vec<f64>>,
     key: Option<melody::ScaleKey>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<melody::Melody> {
+    analyse_melody_with_context(x, rate, beats, key, None, None, cancel, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_melody_with_context(
+    x: &[f32],
+    rate: u32,
+    beats: Option<Vec<f64>>,
+    key: Option<melody::ScaleKey>,
+    tag: Option<&tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<melody::Melody> {
@@ -64,12 +81,13 @@ pub fn analyse_melody(
         None => beats::beats(x, rate, cancel)?.beats,
     };
     progress(0.3);
-    let m = melody::melody_in_key(x, rate, &beats, key, cancel)?;
+    let m = melody::melody_in_key_with_context(x, rate, &beats, key, tag, stereo_pcm, cancel)?;
     progress(1.0);
     Ok(m)
 }
 
 /// Only the band/instrument separation step (uses given or cached beats/chords/melody).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn analyse_band(
     x: &[f32],
@@ -78,6 +96,21 @@ pub fn analyse_band(
     chords: Option<Vec<ChordOut>>,
     melody: Option<melody::Melody>,
     tuning_cents: Option<f64>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<band::BandAnalysis> {
+    analyse_band_with_tag(x, rate, beats, chords, melody, tuning_cents, None, cancel, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_band_with_tag(
+    x: &[f32],
+    rate: u32,
+    beats: Option<Vec<f64>>,
+    chords: Option<Vec<ChordOut>>,
+    melody: Option<melody::Melody>,
+    tuning_cents: Option<f64>,
+    tag: Option<&tagger::TagTrack>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<band::BandAnalysis> {
@@ -95,15 +128,27 @@ pub fn analyse_band(
         Some(tc) => (tc / 100.0) as f32,
         None => spectrum::chroma(x, rate, cancel)?.tuning,
     };
-    let out = raw.finalize(&beats, &chords, &mel, tuning, duration);
+    let out = raw.finalize_with_tag(&beats, &chords, &mel, tuning, duration, tag);
     progress(1.0);
     Ok(out)
 }
 
 /// Run the whole analysis. `progress(fraction)` reports 0..1.
+#[cfg(test)]
 pub fn analyse(
     x: &[f32],
     rate: u32,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Analysis> {
+    analyse_with_context(x, rate, None, None, cancel, progress)
+}
+
+pub fn analyse_with_context(
+    x: &[f32],
+    rate: u32,
+    tag: Option<&tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Analysis> {
@@ -111,7 +156,7 @@ pub fn analyse(
     progress(0.0);
     // Melody and band extraction run on their own threads, next to chroma and beats.
     let (chroma, br, trans, band_raw) = std::thread::scope(|sc| {
-        let mel = sc.spawn(|| melody::transcribe(x, rate, cancel));
+        let mel = sc.spawn(|| melody::transcribe_with_context(x, rate, tag, stereo_pcm, cancel));
         let bnd = sc.spawn(|| band::extract(x, rate, cancel));
         let chords = (|| -> EResult<_> {
             let c = spectrum::chroma(x, rate, cancel)?;
@@ -228,7 +273,7 @@ pub fn analyse(
             confidence: r3(s.confidence as f64),
         })
         .collect();
-    let band_out = band_raw.finalize(&br.beats, &chords_out, &mel, chroma.tuning, duration);
+    let band_out = band_raw.finalize_with_tag(&br.beats, &chords_out, &mel, chroma.tuning, duration, tag);
     progress(1.0);
     Ok(Analysis {
         key: key.map(|k| KeyOut {

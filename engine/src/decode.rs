@@ -69,6 +69,7 @@ fn map_sym_error(e: SymError) -> EngineError {
 }
 
 /// Decode a whole file using [`DEFAULT_MAX_SECONDS`] (30 minutes).
+#[cfg(test)]
 pub fn decode_file(
     path: &Path,
     cancel: &AtomicBool,

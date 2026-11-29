@@ -93,7 +93,8 @@ def main():
         subprocess.run([str(src / 'tools/install-local'), '--stage', str(stage)], cwd=src, env=env, check=True)
         bundle = stage / 'bundle'
         for need in (BINARY, 'lib/libapp.so', 'data/flutter_assets/version.json', 'bin/maprisma-chords-engine',
-                     'bin/maprisma-chords-core', 'bin/maprisma-chords-tray', 'bin/maprisma-chords-applet'):
+                     'bin/maprisma-chords-core', 'bin/maprisma-chords-tray', 'bin/maprisma-chords-applet',
+                     'share/maprisma-chords/models/efficientat-mn10-as-mel.onnx'):
             if not (bundle / need).is_file():
                 sys.exit(f'no {need} in the bundle')
         engine_version = subprocess.run([str(bundle / 'bin/maprisma-chords-engine'), '--version'],

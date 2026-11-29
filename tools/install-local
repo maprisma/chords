@@ -57,7 +57,7 @@ if (( build )); then
   # changed (Maprisma Settings, 2026-11-13: new icons drew blank): start that folder fresh.
   rm -rf "$root/flutter_app/build/flutter_assets"
   (cd "$root/flutter_app" && flutter build linux --release >/dev/null)
-  mkdir -p "$bundle/bin" "$bundle/share/maprisma-chords"
+  mkdir -p "$bundle/bin" "$bundle/share/maprisma-chords/models"
   if [[ -f $core/bin/maprisma_chords_core.dart ]]; then
     (cd "$core" && dart pub get >/dev/null &&
       dart compile exe bin/maprisma_chords_core.dart -o "$bundle/bin/maprisma-chords-core" >/dev/null)
@@ -65,6 +65,8 @@ if (( build )); then
   (cd "$root/engine" && cargo build --release --target-dir "$engine_target" >/dev/null)
   install -m755 "$engine_target/release/maprisma-chords-engine" "$bundle/bin/maprisma-chords-engine"
   install -m644 "$root/LICENSE" "$bundle/share/maprisma-chords/LICENSE"
+  install -m644 "$root/engine/models/efficientat-mn10-as-mel.onnx" "$bundle/share/maprisma-chords/models/efficientat-mn10-as-mel.onnx"
+  install -m644 "$root/engine/models/LICENSE.efficientat" "$bundle/share/maprisma-chords/models/LICENSE.efficientat"
   (cd "$root/bar" && cargo build --release --target-dir "$bar_target" >/dev/null)
 fi
 for f in maprisma-chords lib/libapp.so data/flutter_assets/version.json bin/maprisma-chords-engine; do

@@ -29,6 +29,8 @@ class TestEngine implements EngineBackend {
   Timer? _clock, _capture;
   double position = 0, factor = 1, captured = 0;
   double? loopA, loopB;
+  List<String> mutedChannels = const [];
+  bool failSetMix = false;
   bool playing = false, disposed = false, _cancelled = false;
   String? _captureDir;
 
@@ -264,6 +266,14 @@ class TestEngine implements EngineBackend {
     _capture?.cancel();
     capturing = false;
     _captureDir = null;
+  }
+
+  @override
+  Future<void> setMix(List<String> muted) async {
+    calls.add('set_mix ${muted.join(',')}');
+    if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
+    if (failSetMix) throw EngineError('internal', 'mix failed');
+    mutedChannels = List.unmodifiable(muted);
   }
 
   @override

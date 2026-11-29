@@ -1752,6 +1752,109 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
             ],
           ),
         ),
+        if (p.hasAudio && p.audioChannels.isNotEmpty) ...[
+          Divider(height: AppSpace.sm + 4, color: scheme.outlineVariant),
+          KeyedSubtree(
+            key: const ValueKey('timeline-audio-channels'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.graphic_eq_rounded, size: 13, color: scheme.primary),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        tr('Audio channels'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.labelSmall?.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
+                      ),
+                    ),
+                    if (m.mixBusy)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.6)),
+                      ),
+                    if (m.mutedChannels.isNotEmpty)
+                      InkWell(
+                        key: const ValueKey('unmute-all-channels'),
+                        onTap: () => unawaited(m.unmuteAllChannels()),
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          child: Text(
+                            tr('Unmute all'),
+                            style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    for (final ch in p.audioChannels)
+                      Builder(
+                        builder: (_) {
+                          final muted = m.isChannelMuted(ch);
+                          final name = instrumentDisplayName(ch);
+                          final tip = muted ? trf('Unmute {0}', [name]) : trf('Mute {0}', [name]);
+                          return Semantics(
+                            button: true,
+                            toggled: muted,
+                            label: tip,
+                            child: Tooltip(
+                              message: tip,
+                              child: InkWell(
+                                key: ValueKey('mute-channel-$ch'),
+                                onTap: () => unawaited(m.toggleChannelMute(ch)),
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: muted ? scheme.errorContainer : scheme.surfaceContainerHigh,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: muted ? scheme.error.withValues(alpha: .65) : scheme.outlineVariant,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                                        size: 13,
+                                        color: muted ? scheme.error : scheme.primary,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: text.labelSmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                          color: muted ? scheme.onErrorContainer : scheme.onSurface,
+                                          decoration: muted ? TextDecoration.lineThrough : null,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
 
@@ -1867,6 +1970,59 @@ class _CompactInstrumentBar extends StatelessWidget {
           Center(
             child: pill(ValueKey('filter-inst-$inst'), instrumentDisplayName(inst), model.soloInstrument == inst, () => model.setSoloInstrument(inst)),
           ),
+        ],
+        if (controller.hasAudio && controller.audioChannels.isNotEmpty) ...[
+          const SizedBox(width: 10),
+          VerticalDivider(width: 1, indent: 6, endIndent: 6, color: scheme.outlineVariant),
+          const SizedBox(width: 10),
+          for (final ch in controller.audioChannels) ...[
+            Center(
+              child: Builder(
+                builder: (_) {
+                  final muted = model.isChannelMuted(ch);
+                  final name = instrumentDisplayName(ch);
+                  final tip = muted ? trf('Unmute {0}', [name]) : trf('Mute {0}', [name]);
+                  return Semantics(
+                    button: true,
+                    toggled: muted,
+                    label: tip,
+                    child: Tooltip(
+                      message: tip,
+                      child: InkWell(
+                        key: ValueKey('compact-mute-channel-$ch'),
+                        onTap: () => unawaited(model.toggleChannelMute(ch)),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: muted ? scheme.errorContainer : scheme.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: muted ? scheme.error.withValues(alpha: .65) : scheme.outlineVariant),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, size: 12, color: muted ? scheme.error : scheme.primary),
+                              const SizedBox(width: 4),
+                              Text(
+                                name,
+                                style: text.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: muted ? scheme.onErrorContainer : scheme.onSurface,
+                                  decoration: muted ? TextDecoration.lineThrough : null,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
         ],
       ],
     );

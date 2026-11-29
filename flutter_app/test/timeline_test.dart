@@ -720,6 +720,69 @@ void main() {
     expect(find.descendant(of: find.byKey(const ValueKey('timeline-guitar-next')), matching: find.text('C')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Audio channels on the right sidebar mute and unmute instruments cleanly', (tester) async {
+    late String id;
+    final multiAnalysis = AnalysisResult(
+      key: DetectedKey(key: MusicalKey.parse('Em'), confidence: 0.9),
+      tempoBpm: 120,
+      beats: [for (var i = 0; i < 32; i++) i * 0.5],
+      downbeats: [for (var i = 0; i < 32; i += 4) i * 0.5],
+      chords: [TimedChord(start: 0, end: 16, chord: Chord.parse('Em'), confidence: 0.9)],
+      melody: Melody(
+        version: 5,
+        instruments: const ['guitar', 'violin'],
+        notes: [
+          MelodyNote(start: 1.0, end: 1.5, midi: 52, instrument: 'guitar'),
+          MelodyNote(start: 2.0, end: 2.5, midi: 67, instrument: 'violin'),
+        ],
+        sections: [MelodySection(start: 0, end: 16, kind: MelodySectionKind.solo, instrument: 'violin')],
+      ),
+      band: BandAnalysis(
+        isBand: true,
+        instruments: const ['chords', 'solo', 'bass', 'drums'],
+        bass: [BassNote(start: 0.0, end: 1.0, midi: 40, confidence: 0.9)],
+        drums: [DrumHit(time: 0.5, kind: DrumKind.kick, velocity: 0.9)],
+      ),
+    );
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: multiAnalysis));
+    await openTimeline(tester, w, id);
+
+    expect(find.byKey(const ValueKey('timeline-audio-channels')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mute-channel-guitar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mute-channel-violin')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mute-channel-bass')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mute-channel-drums')), findsOneWidget);
+    expect(find.byKey(const ValueKey('unmute-all-channels')), findsNothing);
+
+    // Mute violin -> engine receives ['violin'] and Unmute all appears.
+    await tester.ensureVisible(find.byKey(const ValueKey('mute-channel-violin')));
+    await tester.tap(find.byKey(const ValueKey('mute-channel-violin')));
+    await tester.pumpAndSettle();
+    expect(w.engine.mutedChannels, ['violin']);
+    expect(find.byKey(const ValueKey('unmute-all-channels')), findsOneWidget);
+
+    // Mute drums as well -> engine receives ['drums', 'violin'].
+    await tester.ensureVisible(find.byKey(const ValueKey('mute-channel-drums')));
+    await tester.tap(find.byKey(const ValueKey('mute-channel-drums')));
+    await tester.pumpAndSettle();
+    expect(w.engine.mutedChannels, ['drums', 'violin']);
+
+    // Engine failure rolls back UI state instead of lying.
+    w.engine.failSetMix = true;
+    await tester.ensureVisible(find.byKey(const ValueKey('mute-channel-bass')));
+    await tester.tap(find.byKey(const ValueKey('mute-channel-bass')));
+    await tester.pumpAndSettle();
+    expect(w.state(tester).model.isChannelMuted('bass'), isFalse);
+    w.engine.failSetMix = false;
+
+    // Unmute all -> engine receives [] and Unmute all disappears.
+    await tester.ensureVisible(find.byKey(const ValueKey('unmute-all-channels')));
+    await tester.tap(find.byKey(const ValueKey('unmute-all-channels')));
+    await tester.pumpAndSettle();
+    expect(w.engine.mutedChannels, isEmpty);
+    expect(find.byKey(const ValueKey('unmute-all-channels')), findsNothing);
+  });
 }
 
 /// An engine whose play() sends no position (the lanes run on by themselves).

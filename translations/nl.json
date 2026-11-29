@@ -422,5 +422,10 @@
   "{0} up": "{0} omhoog",
   "{0}: {1} BPM": "{0}: {1} BPM",
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (ook zo herkend)",
-  "“{0}” was deleted.": "“{0}” is verwijderd."
+  "“{0}” was deleted.": "“{0}” is verwijderd.",
+  "Audio channels": "Audiokanalen",
+  "Mute {0}": "{0} dempen",
+  "Unmute {0}": "{0} aanzetten",
+  "Unmute all": "Alles aanzetten",
+  "Could not update audio channels.": "Audiokanalen konden niet worden bijgewerkt."
 }

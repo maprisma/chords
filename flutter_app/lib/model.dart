@@ -776,13 +776,16 @@ class ChordsModel extends ChangeNotifier {
     previewChord = null;
     soloInstrument = 'all';
     notationInstrument = null;
+    mutedChannels = <String>{};
+    mixBusy = false;
+    _mixSynced = true;
     notifyListeners();
-    // Songs analysed before melody/band/per-instrument detection existed get filled in
+    // Songs analysed before melody/band/neural-instrument detection existed get filled in
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 3)));
-    final needsBand = analysis != null && analysis!.band == null;
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 5)));
+    final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
     }
@@ -1003,6 +1006,60 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Muted per-instrument audio channels for the current song (e.g. `'violin'`, `'guitar1'`, `'bass'`, `'drums'`).
+  Set<String> mutedChannels = <String>{};
+  bool mixBusy = false;
+  bool _mixSynced = true;
+  int _mixSeq = 0;
+
+  bool isChannelMuted(String channel) => mutedChannels.contains(channel);
+
+  Future<void> toggleChannelMute(String channel) async {
+    final next = Set<String>.from(mutedChannels);
+    if (!next.remove(channel)) next.add(channel);
+    await _applyMutedChannels(next);
+  }
+
+  Future<void> unmuteAllChannels() async {
+    if (mutedChannels.isEmpty) return;
+    await _applyMutedChannels(<String>{});
+  }
+
+  Future<void> _applyMutedChannels(Set<String> next) async {
+    final id = currentId;
+    if (id == null) return;
+    final prev = Set<String>.from(mutedChannels);
+    mutedChannels = next;
+    _mixSynced = false;
+    final seq = ++_mixSeq;
+    if (library.audioFilePath(id) == null) {
+      _mixSynced = true;
+      notifyListeners();
+      return;
+    }
+    mixBusy = true;
+    notifyListeners();
+    try {
+      await _ensureLoaded(id);
+      if (_disposed || currentId != id || seq != _mixSeq) return;
+      await engine.setMix(next.toList()..sort());
+      if (!_disposed && currentId == id && seq == _mixSeq) {
+        _mixSynced = true;
+      }
+    } on Object {
+      if (!_disposed && currentId == id && seq == _mixSeq) {
+        mutedChannels = prev;
+        _mixSynced = false;
+        notice(tr('Could not update audio channels.'));
+      }
+    } finally {
+      if (!_disposed && seq == _mixSeq) {
+        mixBusy = false;
+        notifyListeners();
+      }
+    }
+  }
+
   void setTimelineSeconds(double s) {
     if (!timelineZooms.contains(s) || s == timelineSeconds) return;
     timelineSeconds = s;
@@ -1051,11 +1108,11 @@ class ChordsModel extends ChangeNotifier {
       await _ensureLoaded(id);
       if (_disposed || _melodyCancelled || currentId != id || busy) return;
       final needsMelody = initial.melody == null ||
-          (initial.melody!.notes.length >= 20 && (initial.melody!.instruments.isEmpty || initial.melody!.version < 3));
+          (initial.melody!.notes.length >= 20 && (initial.melody!.instruments.isEmpty || initial.melody!.version < 5));
       final Melody? m = needsMelody ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
       if (_disposed || _melodyCancelled) return;
       BandAnalysis? b;
-      if (initial.band == null) {
+      if (initial.band == null || needsMelody) {
         try {
           b = await engine.band(
             beats: initial.beats,
@@ -1078,6 +1135,9 @@ class ChordsModel extends ChangeNotifier {
         analysis = updated;
         practice?.retime(this);
         notifyListeners();
+        if (mutedChannels.isNotEmpty) {
+          unawaited(_applyMutedChannels(Set<String>.from(mutedChannels)));
+        }
       }
     } on Object catch (e) {
       if (!silent && !_disposed && !_melodyCancelled && currentId == id) {
@@ -1313,6 +1373,7 @@ class ChordsModel extends ChangeNotifier {
     final load = () async {
       await engine.loadFile(audio, destDir: library.entryDir(id));
       _loaded = id;
+      if (mutedChannels.isNotEmpty) _mixSynced = false;
     }();
     _loadingTask = load;
     try {
@@ -1613,6 +1674,12 @@ class PracticeController extends ChangeNotifier {
     }
   }
 
+  /// All detected audio channels for this song (solo instruments + Bass + Drums) that can be muted.
+  List<String> get audioChannels => [
+    ...soloInstruments,
+    if (drums.isNotEmpty && !soloInstruments.contains('drums')) 'drums',
+  ];
+
   /// Tab notes for [instrument] (`'all'` returns the full [tab]).
   List<TabNote> tabFor(String instrument) => instrument == 'all' ? tab : (tabByInstrument[instrument] ?? const []);
 
@@ -1651,6 +1718,7 @@ class PracticeController extends ChangeNotifier {
       }
     }
     if (raw.isEmpty) return const [];
+    raw.sort((a, b) => a.$1.compareTo(b.$1));
     final out = <(double, double)>[raw.first];
     for (var i = 1; i < raw.length; i++) {
       final (s, e) = raw[i];
@@ -1874,6 +1942,15 @@ class PracticeController extends ChangeNotifier {
     await _guard(() async {
       await model._ensureLoaded();
       if (stop()) return;
+      if (model.mutedChannels.isNotEmpty && !model._mixSynced) {
+        try {
+          await model.engine.setMix(model.mutedChannels.toList()..sort());
+          model._mixSynced = true;
+        } on Object {
+          // ignore on older engines
+        }
+        if (stop()) return;
+      }
       await model.engine.setSpeed(speed);
       await model.engine.setLoop(loopB == null ? null : loopA, loopB);
       await model.engine.seek(position.value);

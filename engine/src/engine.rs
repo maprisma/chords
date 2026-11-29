@@ -4,21 +4,28 @@
 use crate::analysis;
 use crate::capture::{self, Backend, Ctl, Format, SessionSink, StopReason};
 use crate::decode::{self, ANALYSIS_RATE, FORMATS};
+use crate::mixer;
 use crate::player::{self, MAX_SPEED, MIN_SPEED, PlayAudio, PlayerHandle, PlayerMsg};
 use crate::protocol::{EResult, EngineError, ErrorCode, Out, Request, err, event, parse_request};
 use crate::youtube;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+static NEXT_TRACK_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The loaded track.
 pub struct Track {
+    pub id: u64,
     pub mono: Vec<f32>,
+    /// Original interleaved PCM shared zero-copy with the player (used for 32 kHz tagging,
+    /// stereo pan azimuth in dual-guitar separation, and real-time channel muting).
+    pub pcm: Arc<Vec<f32>>,
     pub duration: f64,
     pub sample_rate: u32,
     pub channels: usize,
@@ -29,6 +36,27 @@ pub struct Track {
     /// `"capture"` for a Listen recording.
     pub source: Option<&'static str>,
     pub analysis: Mutex<Option<Value>>,
+    /// Lazily computed EfficientAT neural instrument tagger track (shared across analyse/melody/band).
+    pub tag: Mutex<Option<Arc<analysis::tagger::TagTrack>>>,
+}
+
+impl Track {
+    /// Compute (once per track) or return the cached neural instrument tagger track.
+    /// Skipped for tiny synthetic clips (< 12 s) so unit tests stay fast and deterministic.
+    pub fn get_or_compute_tag(&self, cancel: &AtomicBool) -> Option<Arc<analysis::tagger::TagTrack>> {
+        if self.duration < 12.0 || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(cached) = self.tag.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Some(cached);
+        }
+        let mono_full = decode::to_mono(&self.pcm, self.channels);
+        let computed = analysis::tagger::tag_audio(&mono_full, self.sample_rate, cancel).map(Arc::new);
+        if let Some(ref t) = computed {
+            *self.tag.lock().unwrap_or_else(|p| p.into_inner()) = Some(t.clone());
+        }
+        computed
+    }
 }
 
 struct Job {
@@ -48,6 +76,9 @@ pub struct Engine {
     capture: Arc<Mutex<Option<CapState>>>,
     /// Job slot reserved by `capture_stop` for saving (see CaptureSink).
     capture_job: Arc<Mutex<Option<Arc<Job>>>>,
+    /// Monotonic sequence + cancellation token for `set_mix` so stale/cross-track mixes never land.
+    mix_seq: Arc<AtomicU64>,
+    mix_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
 }
 
@@ -83,6 +114,8 @@ impl Engine {
             job: Arc::new(Mutex::new(None)),
             capture: Arc::new(Mutex::new(None)),
             capture_job: Arc::new(Mutex::new(None)),
+            mix_seq: Arc::new(AtomicU64::new(0)),
+            mix_cancel: Arc::new(Mutex::new(None)),
             backend,
         }
     }
@@ -162,6 +195,19 @@ impl Engine {
                 Ok(ab) => self.player.send(PlayerMsg::Loop(req.id, ab)),
                 Err(e) => self.out.reply(&req.id, Err(e)),
             },
+            "set_mix" => {
+                if let Err(e) = self.handle_set_mix(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
+            "stems_status" => {
+                let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                let stems = track.as_ref().map(|t| mixer::available_stems(&t.audio_path)).unwrap_or_default();
+                self.out.reply(&req.id, Ok(json!({
+                    "available": stems.len() >= 4,
+                    "stems": stems,
+                })));
+            }
             "cancel" => {
                 // Set under the slot lock so a finishing job sees it (finish_job).
                 let running = {
@@ -280,7 +326,12 @@ impl Engine {
             return err(ErrorCode::BadRequest, "`max_seconds` must be in 60..7200");
         }
         let job = self.begin_job()?;
-        let (out, track_slot, player_tx) = (self.out.clone(), self.track.clone(), self.player.sender());
+        let (out, track_slot, player_tx, mix_cancel) = (
+            self.out.clone(),
+            self.track.clone(),
+            self.player.sender(),
+            self.mix_cancel.clone(),
+        );
         self.spawn_job(
             "load",
             job,
@@ -288,7 +339,7 @@ impl Engine {
             move |job| load_job(&source, max_seconds, &job.cancel, &out),
             move |(track, pcm)| {
                 let mut v = load_reply(&track);
-                install_track(track, pcm, &player_tx, &track_slot, &mut v);
+                install_track(track, pcm, &player_tx, &track_slot, &mix_cancel, &mut v);
                 v
             },
         )
@@ -352,6 +403,7 @@ impl Engine {
             dest_dir: dir,
             player_tx: self.player.sender(),
             track_slot: self.track.clone(),
+            mix_cancel: self.mix_cancel.clone(),
             capture_slot: self.capture.clone(),
             save_job: self.capture_job.clone(),
             job_slot: self.job.clone(),
@@ -475,7 +527,19 @@ impl Engine {
             req.id.clone(),
             move |job| {
                 let mut progress = progress_sender(out, "melody");
-                analysis::analyse_melody(&track.mono, ANALYSIS_RATE, beats, key, &job.cancel, &mut progress).and_then(|m| {
+                let tag = track.get_or_compute_tag(&job.cancel);
+                let stereo = Some((track.pcm.as_slice(), track.channels, track.sample_rate));
+                analysis::analyse_melody_with_context(
+                    &track.mono,
+                    ANALYSIS_RATE,
+                    beats,
+                    key,
+                    tag.as_deref(),
+                    stereo,
+                    &job.cancel,
+                    &mut progress,
+                )
+                .and_then(|m| {
                     serde_json::to_value(m).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
                 })
             },
@@ -606,7 +670,19 @@ impl Engine {
             req.id.clone(),
             move |job| {
                 let mut progress = progress_sender(out, "band");
-                analysis::analyse_band(&track.mono, ANALYSIS_RATE, beats, chords, mel, tuning, &job.cancel, &mut progress).and_then(|b| {
+                let tag = track.get_or_compute_tag(&job.cancel);
+                analysis::analyse_band_with_tag(
+                    &track.mono,
+                    ANALYSIS_RATE,
+                    beats,
+                    chords,
+                    mel,
+                    tuning,
+                    tag.as_deref(),
+                    &job.cancel,
+                    &mut progress,
+                )
+                .and_then(|b| {
                     serde_json::to_value(b).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
                 })
             },
@@ -639,7 +715,9 @@ impl Engine {
             req.id.clone(),
             move |job| {
                 let mut progress = progress_sender(out, "analyse");
-                analysis::analyse(&track.mono, ANALYSIS_RATE, &job.cancel, &mut progress).and_then(|a| {
+                let tag = track.get_or_compute_tag(&job.cancel);
+                let stereo = Some((track.pcm.as_slice(), track.channels, track.sample_rate));
+                analysis::analyse_with_context(&track.mono, ANALYSIS_RATE, tag.as_deref(), stereo, &job.cancel, &mut progress).and_then(|a| {
                     serde_json::to_value(a).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
                 })
             },
@@ -649,17 +727,119 @@ impl Engine {
             },
         )
     }
+
+    /// Update per-instrument audio channel mutes and swap the mixed PCM into the player.
+    /// Uses monotonic sequencing + cancellation so rapid mute toggles or track switches can
+    /// never apply stale or cross-track audio, and resamples off the player thread.
+    fn handle_set_mix(&self, req: &Request) -> EResult<()> {
+        let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(track) = track else {
+            return err(ErrorCode::NoTrack, "no track loaded");
+        };
+        let muted: Vec<String> = match req.params.get("muted") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let Some(s) = item.as_str() else {
+                        return err(ErrorCode::BadRequest, "`muted` entries must be instrument strings");
+                    };
+                    let norm = s.trim().to_ascii_lowercase();
+                    // Ignore unknown future/custom channel names gracefully instead of rejecting the mix.
+                    if mixer::KNOWN_CHANNELS.contains(&norm.as_str()) && !out.contains(&norm) {
+                        out.push(norm);
+                    }
+                }
+                out
+            }
+            Some(_) => return err(ErrorCode::BadRequest, "`muted` must be an array of strings"),
+        };
+
+        // Cancel any in-flight older mix render and reserve the latest sequence number.
+        let seq = self.mix_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut slot = self.mix_cancel.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(prev) = slot.replace(cancel.clone()) {
+                prev.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let analysis_json = track.analysis.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let player_tx = self.player.sender();
+        let dev_rate_atom = self.player.device_rate_atomic();
+        let mix_seq = self.mix_seq.clone();
+        let out = self.out.clone();
+        let id = req.id.clone();
+
+        std::thread::Builder::new()
+            .name("mixer".into())
+            .spawn(move || {
+                let Some(mixed) = mixer::render_mix(
+                    &track.pcm,
+                    track.channels,
+                    track.sample_rate,
+                    &track.audio_path,
+                    analysis_json.as_ref(),
+                    &muted,
+                    &cancel,
+                ) else {
+                    out.reply(&id, Ok(json!({"muted": muted, "superseded": true})));
+                    return;
+                };
+                // Drop stale render if a newer set_mix arrived while we were computing.
+                if seq != mix_seq.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                    out.reply(&id, Ok(json!({"muted": muted, "superseded": true})));
+                    return;
+                }
+                // Offload device-rate resampling onto this mixer thread so the player thread never stalls.
+                let dev_rate = dev_rate_atom.load(Ordering::Acquire);
+                let play_pcm = if dev_rate > 0 && dev_rate != track.sample_rate {
+                    match decode::resample(&mixed, track.channels, track.sample_rate, dev_rate) {
+                        Ok(res) => Some((Arc::new(res), dev_rate)),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                };
+                if seq != mix_seq.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                    out.reply(&id, Ok(json!({"muted": muted, "superseded": true})));
+                    return;
+                }
+                let _ = player_tx.send(PlayerMsg::SetMix {
+                    track_id: track.id,
+                    seq,
+                    track_pcm: mixed,
+                    play_pcm,
+                });
+                let stems = mixer::available_stems(&track.audio_path);
+                out.reply(
+                    &id,
+                    Ok(json!({
+                        "muted": muted,
+                        "mode": if stems.len() >= 4 { "stems" } else { "dsp" },
+                    })),
+                );
+            })
+            .map_err(|e| EngineError::new(ErrorCode::Internal, format!("mixer thread: {e}")))?;
+        Ok(())
+    }
 }
 
 /// Make `track` the current one and hand its PCM to the player. Adds the
 /// optional reply fields (`title`, `reused`, `source`) to `v`.
 fn install_track(
     track: Track,
-    pcm: Vec<f32>,
+    pcm: Arc<Vec<f32>>,
     player_tx: &Sender<PlayerMsg>,
     track_slot: &Mutex<Option<Arc<Track>>>,
+    mix_cancel: &Mutex<Option<Arc<AtomicBool>>>,
     v: &mut Value,
 ) {
+    // Cancel any in-flight mix render belonging to the previous track.
+    if let Some(prev) = mix_cancel.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        prev.store(true, Ordering::SeqCst);
+    }
     if let Some(t) = &track.title {
         v["title"] = json!(t);
     }
@@ -669,11 +849,11 @@ fn install_track(
     if let Some(s) = track.source {
         v["source"] = json!(s);
     }
-    let _ = player_tx.send(PlayerMsg::SetTrack(PlayAudio {
-        pcm: Arc::new(pcm),
-        channels: track.channels,
-        rate: track.sample_rate,
-    }));
+    let track_id = track.id;
+    let _ = player_tx.send(PlayerMsg::SetTrack {
+        track_id,
+        audio: PlayAudio { pcm, channels: track.channels, rate: track.sample_rate },
+    });
     *track_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(track));
 }
 
@@ -708,6 +888,7 @@ struct CaptureSink {
     dest_dir: PathBuf,
     player_tx: Sender<PlayerMsg>,
     track_slot: Arc<Mutex<Option<Arc<Track>>>>,
+    mix_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     capture_slot: Arc<Mutex<Option<CapState>>>,
     save_job: Arc<Mutex<Option<Arc<Job>>>>,
     job_slot: Arc<Mutex<Option<Arc<Job>>>>,
@@ -731,7 +912,7 @@ impl CaptureSink {
         }
     }
 
-    fn prepare(&self, pcm: Vec<f32>, f: Format) -> EResult<(Track, Vec<f32>)> {
+    fn prepare(&self, pcm: Vec<f32>, f: Format) -> EResult<(Track, Arc<Vec<f32>>)> {
         // At most two channels for playback.
         let (pcm, channels) = if f.channels <= 2 {
             (pcm, f.channels)
@@ -745,8 +926,11 @@ impl CaptureSink {
         let path = capture::write_wav(&self.dest_dir, &pcm, channels, f.rate)?;
         let mono = decode::resample(&decode::to_mono(&pcm, channels), 1, f.rate, ANALYSIS_RATE)?;
         let frames = pcm.len() / channels.max(1);
+        let pcm = Arc::new(pcm);
         let track = Track {
+            id: NEXT_TRACK_ID.fetch_add(1, Ordering::Relaxed),
             mono,
+            pcm: pcm.clone(),
             duration: frames as f64 / f.rate as f64,
             sample_rate: f.rate,
             channels,
@@ -755,6 +939,7 @@ impl CaptureSink {
             reused: None,
             source: Some("capture"),
             analysis: Mutex::new(None),
+            tag: Mutex::new(None),
         };
         Ok((track, pcm))
     }
@@ -785,9 +970,9 @@ impl SessionSink for CaptureSink {
                 .unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) while saving"))
         });
         let job = self.save_job.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let commit = |(track, pcm): (Track, Vec<f32>)| {
+        let commit = |(track, pcm): (Track, Arc<Vec<f32>>)| {
             let mut v = load_reply(&track);
-            install_track(track, pcm, &self.player_tx, &self.track_slot, &mut v);
+            install_track(track, pcm, &self.player_tx, &self.track_slot, &self.mix_cancel, &mut v);
             v
         };
         // Commit under the job slot (a `cancel` during saving wins).
@@ -812,7 +997,7 @@ enum Source {
 }
 
 /// Download (YouTube), decode and prepare the analysis signal.
-fn load_job(source: &Source, max_seconds: f64, cancel: &AtomicBool, out: &Out) -> EResult<(Track, Vec<f32>)> {
+fn load_job(source: &Source, max_seconds: f64, cancel: &AtomicBool, out: &Out) -> EResult<(Track, Arc<Vec<f32>>)> {
     let (path, yt_title, reused) = match source {
         Source::File(p) => (p.clone(), None, None),
         Source::Youtube(url, dir) => {
@@ -833,18 +1018,26 @@ fn load_job(source: &Source, max_seconds: f64, cancel: &AtomicBool, out: &Out) -
         return err(ErrorCode::Cancelled, "cancelled");
     }
     let audio_path = std::fs::canonicalize(&path).unwrap_or(path);
+    let duration = dec.duration();
+    let sample_rate = dec.sample_rate;
+    let channels = dec.channels;
+    let title = yt_title.or(dec.title);
+    let pcm = Arc::new(dec.samples);
     let track = Track {
+        id: NEXT_TRACK_ID.fetch_add(1, Ordering::Relaxed),
         mono,
-        duration: dec.duration(),
-        sample_rate: dec.sample_rate,
-        channels: dec.channels,
+        pcm: pcm.clone(),
+        duration,
+        sample_rate,
+        channels,
         audio_path,
-        title: yt_title.or(dec.title.clone()),
+        title,
         reused,
         source: None,
         analysis: Mutex::new(None),
+        tag: Mutex::new(None),
     };
-    Ok((track, dec.samples))
+    Ok((track, pcm))
 }
 
 #[cfg(test)]
@@ -1348,6 +1541,36 @@ mod tests {
         assert_eq!(m["ok"], json!(true), "{m}");
         assert!(m["notes"].is_array() && m["sections"].is_array(), "{m}");
         assert!(h.events("progress").iter().any(|e| e["stage"] == json!("melody")));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn set_mix_mutes_valid_channels_and_ignores_unknown_names() {
+        let h = Harness::new();
+        // Before loading a track → no_track.
+        h.send(r#"{"id":1,"cmd":"set_mix","muted":["violin"]}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_track"));
+
+        let dir = temp_dir("eng-set-mix");
+        let p = song_wav(&dir);
+        h.send(&json!({"id":2,"cmd":"load","path":p}).to_string());
+        assert_eq!(h.reply(2)["ok"], json!(true));
+
+        // Bad type → bad_request.
+        h.send(r#"{"id":3,"cmd":"set_mix","muted":"violin"}"#);
+        assert_eq!(h.reply(3)["error"]["code"], json!("bad_request"));
+
+        // Valid channels + unknown channel ignored gracefully.
+        h.send(r#"{"id":4,"cmd":"set_mix","muted":["violin","bass","future_instrument","lead"]}"#);
+        let r4 = h.reply(4);
+        assert_eq!(r4["ok"], json!(true), "{r4}");
+        assert_eq!(r4["muted"], json!(["violin", "bass", "lead"]));
+
+        // Unmute all returns cleanly.
+        h.send(r#"{"id":5,"cmd":"set_mix","muted":[]}"#);
+        let r5 = h.reply(5);
+        assert_eq!(r5["ok"], json!(true), "{r5}");
+        assert_eq!(r5["muted"], json!([]));
         std::fs::remove_dir_all(dir).ok();
     }
 }

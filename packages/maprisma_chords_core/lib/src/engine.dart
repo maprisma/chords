@@ -291,6 +291,9 @@ abstract interface class EngineBackend {
   /// Sets A–B playback loop (`0 <= a < b`) or clears the loop when both are `null`.
   Future<void> setLoop(double? a, double? b);
 
+  /// Updates the set of muted per-instrument audio channels (e.g. `['violin', 'bass']`).
+  Future<void> setMix(List<String> muted);
+
   /// Cancels an active `load` or `analyse` command.
   Future<void> cancel();
 
@@ -763,6 +766,11 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
+  Future<void> setMix(List<String> muted) async {
+    await _request('set_mix', {'muted': muted}, const Duration(seconds: 90));
+  }
+
+  @override
   Future<void> cancel() async {
     await _request('cancel');
   }
@@ -1037,6 +1045,14 @@ final class FakeEngine implements EngineBackend {
     }
     _check('loop', {'a': a, 'b': b});
     loopRange = (a, b);
+  }
+
+  List<String> mutedChannels = const [];
+
+  @override
+  Future<void> setMix(List<String> muted) async {
+    _check('set_mix', {'muted': muted});
+    mutedChannels = List.unmodifiable(muted);
   }
 
   @override

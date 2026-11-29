@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0 (2026-11-29)
+
+First stable release of **Maprisma Chords** — featuring pure-Rust offline neural multi-instrument recognition, treble-band duet recovery, accurate per-piece instrument filters, and per-instrument mutable audio channels on the right sidebar.
+
+- **Bundled pure-Rust neural instrument tagger (`EfficientAT mn10_as`, MIT, `tract-onnx`):** runs 100 % offline with zero C++ or Python runtimes on exact 128-bin Kaldi log-mel spectrograms (`32 kHz`, 10 s sliding windows) in 1–5 s on CPU, identifying which instruments are genuinely playing in every piece and when each instrument is active.
+- **Accurate multi-instrument timelines & filters (`melody.rs` v5 + `band.rs`):**
+  - *Lotus Feet (John McLaughlin & Paco de Lucía):* detects **Guitar 1** & **Guitar 2** only (with stereo pan azimuth + timbre clustering; eliminates false Bass & Drums).
+  - *Lotus Feet (John McLaughlin, Jean-Luc Ponty, Zakir Hussain):* detects **Violin** & **Guitar** (eliminates false Bass & Drums); treble-band duet recovery fills simultaneous Violin melodies over Guitar chords (`342` → `1217` Violin notes, including the `1:06–1:14` window) while keeping McLaughlin's acoustic guitar solo (`6:00–7:15`) at `0` false Violin notes.
+  - *Stella by Starlight & My Favorite Things (Live at Berklee Valencia):* accurately separates **Guitar**, **Flute**, **Keys (Piano)**, **Bass**, and **Drums** with `0` false Violin notes.
+  - *LOTUS FEET Guitar Lesson:* stays 100 % **Guitar** (`0` false Bass, Drums, or Violin).
+  - Existing library songs automatically upgrade both melody (`v5`) and band analysis on open.
+- **Per-instrument audio channels & mute controls on the right sidebar (`mixer.rs` + `set_mix`):** every detected instrument in the piece (`Guitar`, `Guitar 1`, `Guitar 2`, `Violin`, `Flute`, `Keys`, `Saxophone`, `Trumpet`, `Bass`, `Drums`) gets a mutable **Audio channels** pill in the right sidebar (plus **Unmute all**), backed by seamless zero-drop real-time channel mixing (pure-Rust STFT/HPSS/DUET-pan/harmonic-comb isolation out of the box, automatically upgrading to studio stems if `<song_dir>/stems/*.wav` exist).
+- **Long-concert protocol fix:** raised the engine JSON-RPC `MAX_LINE` limit from 64 KiB to 2 MiB so 20–120 minute concerts never truncate `band` / `melody` requests.
+
 ## 0.5.1 (2026-11-29)
 
 Continuous Violin solo tracking on duets and configurable maximum import length in Settings (default 30 minutes).

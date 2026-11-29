@@ -159,7 +159,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 3;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 5;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
@@ -210,8 +210,16 @@ fn spread_table() -> [f32; 65] {
 
 /// Harmonic-sum salience of one frame's peaks.
 fn salience(peaks: &[Peak], tuning: f32, table: &[f32; 65], out: &mut [f32]) {
+    salience_band(peaks, 0.0, MIDI_LO, tuning, table, out);
+}
+
+/// Harmonic-sum salience restricted to peaks `>= min_hz` and candidate pitches `>= min_midi`.
+fn salience_band(peaks: &[Peak], min_hz: f32, min_midi: f32, tuning: f32, table: &[f32; 65], out: &mut [f32]) {
     out.iter_mut().for_each(|v| *v = 0.0);
     for p in peaks {
+        if p.freq < min_hz {
+            continue;
+        }
         let w = p.amp.sqrt();
         let m1 = 69.0 + 12.0 * (p.freq / 440.0).log2() - tuning;
         for h in 1..=HARMONICS {
@@ -219,7 +227,7 @@ fn salience(peaks: &[Peak], tuning: f32, table: &[f32; 65], out: &mut [f32]) {
             // octave below — which collects h2, h4, … — would win).
             let wh = 0.8f32.powi(h as i32 - 1);
             let m = m1 - 12.0 * (h as f32).log2();
-            if (MIDI_LO - 0.5..=MIDI_HI + 0.5).contains(&m) {
+            if (min_midi - 0.5..=MIDI_HI + 0.5).contains(&m) {
                 let c = (m - GRID_LO) / BIN;
                 let ci = c.round() as i32;
                 for d in -5..=5 {
@@ -302,8 +310,22 @@ pub fn melody(x: &[f32], rate: u32, beats: &[f64], cancel: &AtomicBool) -> EResu
 
 /// [`melody`] with the song's key for the solo gate (else found from the
 /// notes themselves).
+#[cfg(test)]
 pub fn melody_in_key(x: &[f32], rate: u32, beats: &[f64], key: Option<ScaleKey>, cancel: &AtomicBool) -> EResult<Melody> {
-    let t = transcribe(x, rate, cancel)?;
+    melody_in_key_with_context(x, rate, beats, key, None, None, cancel)
+}
+
+/// [`melody_in_key`] with optional neural instrument tagger and original stereo PCM context.
+pub fn melody_in_key_with_context(
+    x: &[f32],
+    rate: u32,
+    beats: &[f64],
+    key: Option<ScaleKey>,
+    tag: Option<&super::tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    cancel: &AtomicBool,
+) -> EResult<Melody> {
+    let t = transcribe_with_context(x, rate, tag, stereo_pcm, cancel)?;
     Ok(t.with_sections(beats, key))
 }
 
@@ -340,7 +362,20 @@ fn key_from_notes(notes: &[Note]) -> Option<ScaleKey> {
 
 /// The heavy part of [`melody`]; independent of the beats, so it can run
 /// in parallel with the chord analysis.
+#[cfg(test)]
 pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcription> {
+    transcribe_with_context(x, rate, None, None, cancel)
+}
+
+/// [`transcribe`] guided by an optional neural [`super::tagger::TagTrack`] and original stereo PCM
+/// (used for L/R pan azimuth in dual-guitar separation).
+pub fn transcribe_with_context(
+    x: &[f32],
+    rate: u32,
+    tag: Option<&super::tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    cancel: &AtomicBool,
+) -> EResult<Transcription> {
     let duration = x.len() as f64 / rate as f64;
     let r = rate as f32;
     let kmax = ((5000.0 * N as f32 / r) as usize).min(N / 2);
@@ -684,7 +719,22 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
     for (n, tb) in notes.iter().zip(timbres.iter_mut()) {
         tb.midi = n.midi as f32;
     }
-    classify_solo_instruments(&mut notes, &timbres);
+    let stereo_pans = compute_note_stereo_pans(&notes, stereo_pcm);
+    classify_solo_instruments_with_context(&mut notes, &timbres, tag, &stereo_pans);
+    recover_treble_voice(
+        &mut notes,
+        &all_peaks,
+        &louds,
+        &fluxes,
+        tuning,
+        &table,
+        rate,
+        loud_ref,
+        fm,
+        fsd,
+        tag,
+        cancel,
+    );
 
     Ok(Transcription { notes, speech, duration })
 }
@@ -945,13 +995,15 @@ fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64,
     let mut i = 0;
     while i < notes.len() {
         let mut j = i + 1;
+        let mut run_end = notes[i].end;
         while j < notes.len()
-            && notes[j].start - notes[j - 1].end < gap
-            && !talk_between(notes[j - 1].end, notes[j].start)
+            && notes[j].start - run_end < gap
+            && !talk_between(run_end, notes[j].start)
         {
+            run_end = run_end.max(notes[j].end);
             j += 1;
         }
-        let (s, e) = (notes[i].start, notes[j - 1].end);
+        let (s, e) = (notes[i].start, run_end);
         // A lead line lives above the bass: runs whose median note is below
         // E3 are bass lines / ringing chord roots (an open chord's tones are
         // mostly harmonics of its root), not a solo.
@@ -1386,7 +1438,54 @@ fn phrase_median_midi(ph: &[usize], notes: &[Note]) -> f32 {
 /// 3. Song-level gates & single-source plucked-guitar guard so solo guitar tracks stay 100% Guitar
 ///    while multi-instrument tracks cleanly separate Guitar (or Guitar 1/2), Violin, Saxophone,
 ///    Trumpet, Flute, and Keys.
+/// Energy-weighted stereo pan azimuth `[-1.0 (L) .. +1.0 (R)]` per note when stereo PCM is available.
+fn compute_note_stereo_pans(notes: &[Note], stereo_pcm: Option<(&[f32], usize, u32)>) -> Vec<f32> {
+    let mut pans = vec![0.0f32; notes.len()];
+    let Some((pcm, ch, sr)) = stereo_pcm else {
+        return pans;
+    };
+    if ch != 2 || sr == 0 || pcm.len() < 4 {
+        return pans;
+    }
+    let total_frames = pcm.len() / 2;
+    let sr_f = sr as f64;
+    for (i, n) in notes.iter().enumerate() {
+        let a = ((n.start * sr_f) as usize).min(total_frames);
+        let b = ((n.end * sr_f) as usize).min(total_frames);
+        if b <= a {
+            continue;
+        }
+        // Stride by 4 samples for fast O(N/4) stereo RMS integration.
+        let mut el = 0.0f64;
+        let mut er = 0.0f64;
+        let mut f = a;
+        while f < b {
+            let l = pcm[f * 2] as f64;
+            let r = pcm[f * 2 + 1] as f64;
+            el += l * l;
+            er += r * r;
+            f += 4;
+        }
+        let sum = el + er;
+        if sum > 1e-12 {
+            pans[i] = ((er - el) / sum) as f32;
+        }
+    }
+    pans
+}
+
+#[cfg(test)]
 fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
+    let pans = vec![0.0f32; notes.len()];
+    classify_solo_instruments_with_context(notes, timbres, None, &pans);
+}
+
+fn classify_solo_instruments_with_context(
+    notes: &mut [Note],
+    timbres: &[NoteTimbre],
+    tag: Option<&super::tagger::TagTrack>,
+    stereo_pans: &[f32],
+) {
     let music_idx: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| !n.speech).map(|(i, _)| i).collect();
     if music_idx.is_empty() {
         return;
@@ -1409,13 +1508,57 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     }
     phrases.push(cur);
 
-    // Per-note scores + robust duration-weighted trimmed-mean phrase scores (drop lowest 15%).
+    // Song-level neural presence mask & per-class p95 normalizers (when EfficientAT tagger ran).
+    let tag_allowed: [bool; N_INST] = match tag {
+        Some(t) => [
+            true,
+            t.allows_solo(1),
+            t.allows_solo(2),
+            t.allows_solo(3),
+            t.allows_solo(4),
+            t.allows_solo(5),
+        ],
+        None => [true; N_INST],
+    };
+    let tag_p95: [f32; N_INST] = match tag {
+        Some(t) => [
+            t.guitar.p95.max(0.15),
+            t.violin.p95.max(0.15),
+            t.saxophone.p95.max(0.15),
+            t.trumpet.p95.max(0.15),
+            t.flute.p95.max(0.15),
+            t.keys.p95.max(0.15),
+        ],
+        None => [1.0; N_INST],
+    };
+
+    // Per-note scores (acoustic timbre + time-resolved neural prior) + 15%-trimmed-mean phrase scores.
     let mut ph_scores: Vec<[f32; N_INST]> = Vec::with_capacity(phrases.len());
     for ph in &phrases {
         let mut s = [0.0f32; N_INST];
         let note_s: Vec<([f32; N_INST], f32)> = ph
             .iter()
-            .map(|&idx| (note_instrument_scores(&timbres[idx]), timbres[idx].weight))
+            .map(|&idx| {
+                let mut ns = note_instrument_scores(&timbres[idx]);
+                if let Some(t) = tag {
+                    let t_mid = 0.5 * (notes[idx].start + notes[idx].end);
+                    let probs = t.probs_at(t_mid).solo_array();
+                    for c in 0..N_INST {
+                        if !tag_allowed[c] {
+                            ns[c] -= 14.0;
+                        } else {
+                            let rel = (probs[c] / tag_p95[c]).clamp(0.0, 1.5);
+                            // Calibrated relative neural log-likelihood so Guitar, Violin, Flute,
+                            // Piano/Keys, Sax, and Trumpet compete on the same normalized scale.
+                            ns[c] += 4.2 * (rel - 0.22);
+                            if probs[c] >= 0.12 {
+                                ns[c] += 0.6;
+                            }
+                        }
+                    }
+                }
+                (ns, timbres[idx].weight)
+            })
             .collect();
         let total_w: f32 = note_s.iter().map(|(_, w)| *w).sum();
         for c in 0..N_INST {
@@ -1539,14 +1682,24 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     };
     let single_plucked_guitar = total_held >= 20 && total_plucked * 100 >= total_held * 75 && violin_high < 12;
 
-    let allow_violin = !single_plucked_guitar
-        && has_presence(1)
-        && ((violin_high >= 14 && violin_high * 100 >= n_cnt[1] * 15)
-            || (held_cnt[1] >= 10 && sig_cnt[1] * 100 >= held_cnt[1] * 55 && violin_high >= 6));
-    let allow_sax = !single_plucked_guitar && has_presence(2) && held_cnt[2] >= 8 && sig_cnt[2] * 100 >= held_cnt[2] * 55;
-    let allow_trumpet = !single_plucked_guitar && has_presence(3) && held_cnt[3] >= 8 && sig_cnt[3] * 100 >= held_cnt[3] * 55;
-    let allow_flute = !single_plucked_guitar && has_presence(4) && held_cnt[4] >= 8 && sig_cnt[4] * 100 >= held_cnt[4] * 65;
-    let allow_keys = !single_plucked_guitar && has_presence(5) && held_cnt[5] >= 8 && sig_cnt[5] * 100 >= held_cnt[5] * 80;
+    // When the neural tagger ran, trust its positive song-level confirmation (with a clean
+    // minimum note/duration floor + defense-in-depth plucked-guitar guard) instead of brittle
+    // hand-tuned timbre vetoes that fail in dense live jazz mixes.
+    let (allow_violin, allow_sax, allow_trumpet, allow_flute, allow_keys) = if tag.is_some() {
+        let neural_ok = |c: usize| !single_plucked_guitar && tag_allowed[c] && n_cnt[c] >= 12 && dur_sum[c] >= 3.0;
+        (neural_ok(1), neural_ok(2), neural_ok(3), neural_ok(4), neural_ok(5))
+    } else {
+        (
+            !single_plucked_guitar
+                && has_presence(1)
+                && ((violin_high >= 14 && violin_high * 100 >= n_cnt[1] * 15)
+                    || (held_cnt[1] >= 10 && sig_cnt[1] * 100 >= held_cnt[1] * 55 && violin_high >= 6)),
+            !single_plucked_guitar && has_presence(2) && held_cnt[2] >= 8 && sig_cnt[2] * 100 >= held_cnt[2] * 55,
+            !single_plucked_guitar && has_presence(3) && held_cnt[3] >= 8 && sig_cnt[3] * 100 >= held_cnt[3] * 55,
+            !single_plucked_guitar && has_presence(4) && held_cnt[4] >= 8 && sig_cnt[4] * 100 >= held_cnt[4] * 65,
+            !single_plucked_guitar && has_presence(5) && held_cnt[5] >= 8 && sig_cnt[5] * 100 >= held_cnt[5] * 80,
+        )
+    };
 
     let mut phrase_inst = Vec::with_capacity(phrases.len());
     for (ph, &st) in phrases.iter().zip(&states) {
@@ -1573,17 +1726,534 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     }
 
     // 4. Multi-guitar split (Guitar 1 vs Guitar 2) when two genuinely contrasting guitar timbres
-    // coexist (e.g. warm acoustic rhythm/solo vs bright electric lead guitar) on guitar-focused tracks.
+    // or stereo-panned guitarists coexist (e.g. Paco de Lucía nylon + John McLaughlin steel).
     if !(allow_violin || allow_sax || allow_trumpet || allow_flute || allow_keys) {
-        split_multiple_guitars(notes, timbres, &phrases, &phrase_inst);
+        split_multiple_guitars(notes, timbres, stereo_pans, &phrases, &phrase_inst);
+    }
+}
+
+/// Second-voice treble-band recovery pass for polyphonic duets (e.g. bowed Violin over
+/// simultaneous Guitar chords). Runs ONLY when the primary pass already confirmed a treble solo
+/// instrument (`Violin`, `Saxophone`, `Trumpet`, or `Flute`), guaranteeing zero regression on
+/// solo-guitar tracks. Strips low accompaniment fundamentals (`< peak_min_hz`) from the already-
+/// computed STFT peaks so simultaneous bass/guitar notes can no longer suppress treble voicing
+/// prominence or hijack the single-F0 pitch track.
+#[allow(clippy::too_many_arguments)]
+fn recover_treble_voice(
+    notes: &mut Vec<Note>,
+    all_peaks: &[Vec<Peak>],
+    louds: &[f32],
+    fluxes: &[f32],
+    tuning: f32,
+    table: &[f32; 65],
+    rate: u32,
+    loud_ref: f32,
+    fm: f32,
+    fsd: f32,
+    tag: Option<&super::tagger::TagTrack>,
+    cancel: &AtomicBool,
+) {
+    if all_peaks.is_empty() || cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut counts = [0usize; 4];
+    for n in notes.iter().filter(|n| !n.speech) {
+        match n.instrument {
+            Some(SoloInstrument::Violin) => counts[0] += 1,
+            Some(SoloInstrument::Saxophone) => counts[1] += 1,
+            Some(SoloInstrument::Trumpet) => counts[2] += 1,
+            Some(SoloInstrument::Flute) => counts[3] += 1,
+            _ => {}
+        }
+    }
+    let (best_idx, &best_cnt) = counts.iter().enumerate().max_by_key(|&(_, &c)| c).unwrap();
+    if best_cnt == 0 {
+        return;
+    }
+    let (target_inst, inst_idx, peak_min_hz, min_midi) = match best_idx {
+        0 => (SoloInstrument::Violin, 1usize, 190.0f32, 55.0f32),
+        1 => (SoloInstrument::Saxophone, 2usize, 160.0f32, 52.0f32),
+        2 => (SoloInstrument::Trumpet, 3usize, 160.0f32, 52.0f32),
+        _ => (SoloInstrument::Flute, 4usize, 235.0f32, 59.0f32),
+    };
+
+    // Recompute salience in the treble band (stripping low guitar/bass fundamentals).
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    let chunk = all_peaks.len().div_ceil(threads).max(1);
+    let parts: Vec<Vec<Frame>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = all_peaks
+            .chunks(chunk)
+            .enumerate()
+            .map(|(ci, ps)| {
+                sc.spawn(move || {
+                    let mut sal = vec![0.0f32; N_BINS];
+                    let mut out = Vec::with_capacity(ps.len());
+                    for (j, peaks) in ps.iter().enumerate() {
+                        let i = ci * chunk + j;
+                        if j % 256 == 0 && cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        salience_band(peaks, peak_min_hz, min_midi, tuning, table, &mut sal);
+                        let mut c = candidates(&sal);
+                        let rival = c
+                            .first()
+                            .map(|best| c.iter().skip(1).filter(|o| !related(o.0, best.0)).map(|o| o.1).fold(0.0, f32::max))
+                            .unwrap_or(0.0);
+                        c.truncate(CANDIDATES);
+                        out.push(Frame { cands: c, rival, loud: louds[i], flux: fluxes[i] });
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let t_frames: Vec<Frame> = parts.into_iter().flatten().collect();
+    if t_frames.len() != all_peaks.len() {
+        return;
+    }
+    let n = t_frames.len();
+    let time = |t: usize| (t * HOP + N / 2) as f64 / rate as f64;
+
+    let mut best_sals: Vec<f32> = t_frames.iter().filter_map(|f| f.cands.first().map(|c| c.1)).collect();
+    let t_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
+
+    const TREBLE_LOUD_MIN: f32 = 0.22;
+    const TREBLE_PROM_ON: f32 = 1.24;
+    const TREBLE_PROM_OFF: f32 = 1.08;
+    const TREBLE_MIN_CONF: f32 = 0.12;
+
+    let t_prom = |f: &Frame| -> f32 {
+        let Some(b) = f.cands.first() else { return 0.0 };
+        if b.1 < TREBLE_LOUD_MIN * t_s_ref || f.loud < LOUD_MIN * loud_ref {
+            return 0.0;
+        }
+        b.1 / f.rival.max(0.05 * t_s_ref)
+    };
+    let mut voiced = vec![false; n];
+    let mut on = false;
+    for (t, f) in t_frames.iter().enumerate() {
+        let p = t_prom(f);
+        on = if on { p >= TREBLE_PROM_OFF } else { p >= TREBLE_PROM_ON };
+        voiced[t] = on;
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut t = 0;
+    while t < n {
+        if voiced[t] {
+            let s = t;
+            while t < n && voiced[t] {
+                t += 1;
+            }
+            if t - s >= MIN_RUN_FRAMES {
+                runs.push((s, t));
+            }
+        } else {
+            t += 1;
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+
+    // Viterbi pitch contour over treble runs.
+    let mut pitch = vec![f32::NAN; n];
+    let mut psal = vec![0.0f32; n];
+    for &(a, b) in &runs {
+        let mut cost: Vec<f32> = t_frames[a].cands.iter().map(|c| -(c.1 / t_frames[a].cands[0].1).ln()).collect();
+        let mut back: Vec<Vec<usize>> = vec![Vec::new(); b - a];
+        for t in a + 1..b {
+            let cur = &t_frames[t].cands;
+            let prevc = &t_frames[t - 1].cands;
+            let top = cur[0].1;
+            let mut next = vec![0.0f32; cur.len()];
+            back[t - a] = vec![0; cur.len()];
+            for (j, c) in cur.iter().enumerate() {
+                let em = -(c.1 / top).ln();
+                let (k, v) = prevc
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (k, cost[k] + JUMP_COST * (c.0 - p.0).abs().min(24.0)))
+                    .fold((0, f32::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc });
+                next[j] = v + em;
+                back[t - a][j] = k;
+            }
+            cost = next;
+        }
+        let mut j = cost.iter().enumerate().fold((0, f32::INFINITY), |acc, (i, v)| if *v < acc.1 { (i, *v) } else { acc }).0;
+        for t in (a..b).rev() {
+            pitch[t] = t_frames[t].cands[j].0;
+            psal[t] = t_frames[t].cands[j].1;
+            if t > a {
+                j = back[t - a][j];
+            }
+        }
+    }
+
+    // Note segmentation on treble pitch track.
+    struct TRaw {
+        a: usize,
+        b: usize,
+        attacked: bool,
+    }
+    let mut raws: Vec<TRaw> = Vec::new();
+    for &(a, b) in &runs {
+        let mut s = a;
+        let mut attacked = true;
+        let mut t = a + 1;
+        while t < b {
+            let len = t - s;
+            let lo = s.max(t.saturating_sub(frames_for(400)));
+            let mut win: Vec<f32> = pitch[lo..t].to_vec();
+            let refp = median(&mut win);
+            let moved = (t..(t + SPLIT_FRAMES).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
+                && t + SPLIT_FRAMES <= b;
+            let z = (t_frames[t].flux - fm) / fsd;
+            let onset = z > ONSET_Z
+                && t_frames[t].flux >= t_frames[t - 1].flux
+                && t_frames[t].flux >= t_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
+                && len >= MIN_NOTE_FRAMES;
+            if moved || onset {
+                raws.push(TRaw { a: s, b: t, attacked });
+                s = t;
+                attacked = onset;
+            }
+            t += 1;
+        }
+        raws.push(TRaw { a: s, b, attacked });
+    }
+
+    struct TCand {
+        note: Note,
+        feat: NoteFeat,
+        timbre: NoteTimbre,
+        a: usize,
+        b: usize,
+    }
+    let mut cands: Vec<TCand> = Vec::new();
+    let mut prev_loud = 0.0f32;
+    let mut prev_end = 0usize;
+    for rw in raws {
+        let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
+        let faded = !rw.attacked && rw.a == prev_end && peak < FADE_RATIO * prev_loud;
+        if !faded {
+            prev_loud = peak;
+        }
+        prev_end = rw.b;
+        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+            continue;
+        }
+        let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
+        let half = (ps.len() / 2).max(MIN_NOTE_FRAMES.min(ps.len()));
+        let med_head = median(&mut ps[..half].to_vec());
+        let med_all = median(&mut ps.clone());
+        let mut med = if (med_all - med_head).abs() > 6.0 { med_head } else { med_all };
+        let (plo, phi) = pitch[rw.a..rw.b].iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+        if (0.3..=1.2).contains(&(phi - plo)) && (med - (plo + phi) / 2.0).abs() < 1.0 {
+            med = (plo + phi) / 2.0;
+        }
+        let q = ((rw.b - rw.a) / 5).max(1);
+        let head = median(&mut ps[..q].to_vec());
+        let tail = median(&mut ps[ps.len() - q..].to_vec());
+        ps.clear();
+        let midi = med.round();
+        if midi < min_midi {
+            continue;
+        }
+        let conf = (rw.a..rw.b).map(|t| ((t_prom(&t_frames[t]) - 1.0) / 1.2).clamp(0.0, 1.0)).sum::<f32>()
+            / (rw.b - rw.a) as f32;
+        if conf < TREBLE_MIN_CONF {
+            continue;
+        }
+        let vel = (rw.a..rw.b).map(|t| t_frames[t].loud).fold(0.0f32, f32::max) / loud_ref;
+        let swell = {
+            let len = rw.b - rw.a;
+            let pk = (rw.a..rw.b)
+                .max_by(|x, y| psal[*x].partial_cmp(&psal[*y]).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(rw.a);
+            (pk - rw.a) as f32 > 0.3 * len as f32 && psal[rw.a] < 0.5 * psal[pk]
+        };
+        let bent = {
+            let q = &pitch[rw.a..rw.b];
+            let range = phi - plo;
+            let ramp = (q[q.len() - 1] - q[0]).abs() >= 0.6 * range;
+            range >= 0.3 && ramp
+        };
+        let grid = note_grid(&pitch[rw.a..rw.b]);
+        let timbre = extract_timbre(rw.a, rw.b, med, tuning, rw.attacked, swell, bent, grid, &pitch, &psal, all_peaks);
+        cands.push(TCand {
+            feat: NoteFeat {
+                cents: (med - midi) * 100.0,
+                glide: rw.b - rw.a >= frames_for(360) && (tail - head).abs() >= GLIDE_SEMITONES,
+                frames: rw.b - rw.a,
+                midi: med,
+                drift: note_drift(&pitch[rw.a..rw.b]),
+                slope: note_slope(&pitch[rw.a..rw.b]),
+                grid,
+                swell,
+            },
+            timbre,
+            a: rw.a,
+            b: rw.b,
+            note: Note {
+                start: r3(time(rw.a)),
+                end: r3(time(rw.b)),
+                midi: midi as i32,
+                cents: ((med - midi) * 100.0).round() as f64,
+                velocity: r3(vel.clamp(0.0, 1.0) as f64),
+                confidence: r3(conf as f64),
+                instrument: Some(target_inst),
+                speech: false,
+                base: pitch[rw.a].round() as i32,
+                bent,
+            },
+        });
+    }
+    if cands.is_empty() {
+        return;
+    }
+
+    // Speech rejection + upper-octave fix on treble candidates.
+    let mut t_notes: Vec<Note> = Vec::new();
+    let mut t_timbres: Vec<NoteTimbre> = Vec::new();
+    let mut i = 0;
+    while i < cands.len() {
+        let mut j = i + 1;
+        while j < cands.len() && cands[j].note.start - cands[j - 1].note.end < PHRASE_GAP_S {
+            j += 1;
+        }
+        let ph = &cands[i..j];
+        if !is_speech(&ph.iter().map(|c| c.feat).collect::<Vec<_>>()) {
+            for c in ph {
+                let mut n = c.note.clone();
+                let mut tb = c.timbre;
+                let up = (c.a..c.b).filter(|&t| upper_octave_frame(pitch[t], &all_peaks[t], tuning)).count();
+                if c.b - c.a >= frames_for(150) && up as f32 >= 0.6 * (c.b - c.a) as f32 && n.midi + 12 <= MIDI_HI as i32 {
+                    n.midi += 12;
+                    n.base += 12;
+                    tb.midi += 12.0;
+                }
+                t_notes.push(n);
+                t_timbres.push(tb);
+            }
+        }
+        i = j;
+    }
+    if t_notes.is_empty() {
+        return;
+    }
+    octave_continuity(&mut t_notes);
+    // Keep timbre pitch aligned and re-enforce the instrument's physical lower pitch floor after octave_continuity.
+    let mut filtered_notes = Vec::with_capacity(t_notes.len());
+    let mut filtered_timbres = Vec::with_capacity(t_timbres.len());
+    for (n, mut tb) in t_notes.into_iter().zip(t_timbres) {
+        if (n.midi as f32) >= min_midi {
+            tb.midi = n.midi as f32;
+            filtered_notes.push(n);
+            filtered_timbres.push(tb);
+        }
+    }
+    let (t_notes, t_timbres) = (filtered_notes, filtered_timbres);
+    if t_notes.is_empty() {
+        return;
+    }
+
+    // Filter out notes already captured by the primary pass or pure guitar-harmonic ghosts.
+    let primary_target_spans: Vec<(f64, f64)> = notes
+        .iter()
+        .filter(|n| !n.speech && n.instrument == Some(target_inst))
+        .map(|n| (n.start, n.end))
+        .collect();
+    let overlap_s = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)).max(0.0);
+
+    struct RecItem {
+        note: Note,
+        timbre: NoteTimbre,
+        harm_ghost: bool,
+        has_own_tone: bool,
+    }
+    let mut kept: Vec<RecItem> = Vec::new();
+    for (rn, tb) in t_notes.into_iter().zip(t_timbres) {
+        let dur = (rn.end - rn.start).max(1e-6);
+        let mut dup = false;
+        let mut harm_ghost = false;
+        for p in notes.iter().filter(|p| p.end > rn.start && p.start < rn.end) {
+            let ov = overlap_s(rn.start, rn.end, p.start, p.end);
+            if ov <= 0.0 {
+                continue;
+            }
+            if p.speech {
+                if ov >= 0.40 * dur {
+                    dup = true;
+                    break;
+                }
+                continue;
+            }
+            let is_guitar = matches!(
+                p.instrument,
+                None | Some(SoloInstrument::Guitar | SoloInstrument::Guitar1 | SoloInstrument::Guitar2)
+            );
+            if !is_guitar {
+                // Already emitted as a treble solo instrument in the primary pass.
+                if ov >= 0.40 * dur || (ov >= 0.04 && (rn.midi - p.midi).abs() <= 1) {
+                    dup = true;
+                    break;
+                }
+            } else {
+                // Same pitch already classified as Guitar -> do not duplicate as Violin/Wind.
+                if ov >= 0.35 * dur && (rn.midi - p.midi).abs() <= 1 {
+                    dup = true;
+                    break;
+                }
+                // Possible 2nd/3rd/4th overtone of a simultaneous lower Guitar note.
+                if ov >= 0.40 * dur && rn.midi > p.midi {
+                    let diff = rn.midi - p.midi;
+                    if [12, 19, 24].iter().any(|&h| (diff - h).abs() <= 1) {
+                        harm_ghost = true;
+                    }
+                }
+            }
+        }
+        if dup {
+            continue;
+        }
+        let has_own_tone = tb.upper_ratio >= 0.25 && (tb.sustain_db_s >= -5.0 || tb.vib_score >= 0.20 || tb.swell);
+        kept.push(RecItem { note: rn, timbre: tb, harm_ghost, has_own_tone });
+    }
+    if kept.is_empty() {
+        return;
+    }
+
+    // Phrase-level verification: inside active treble-instrument regions we recover freely
+    // (rejecting only unmistakably plucked low guitar phrases); far from primary treble notes
+    // (e.g. a dedicated Guitar solo section) we require strong positive acoustic proof.
+    let mut added: Vec<Note> = Vec::new();
+    let mut idx = 0;
+    while idx < kept.len() {
+        let mut end_idx = idx + 1;
+        while end_idx < kept.len() && kept[end_idx].note.start - kept[end_idx - 1].note.end < 0.55 {
+            end_idx += 1;
+        }
+        let ph = &kept[idx..end_idx];
+        // Drop harmonic-overtone ghosts unless they show genuine independent upper-partial tone.
+        let ph_items: Vec<&RecItem> = ph.iter().filter(|x| !x.harm_ghost || x.has_own_tone).collect();
+        if !ph_items.is_empty() {
+            let ph_start = ph_items.first().unwrap().note.start;
+            let ph_end = ph_items.last().unwrap().note.end;
+            let nearest_dist = primary_target_spans
+                .iter()
+                .map(|&(s, e)| {
+                    if ph_end < s {
+                        s - ph_end
+                    } else if ph_start > e {
+                        ph_start - e
+                    } else {
+                        0.0
+                    }
+                })
+                .fold(f64::INFINITY, f64::min);
+
+            let mut sc_t = 0.0f32;
+            let mut sc_g = 0.0f32;
+            let mut total_w = 0.0f32;
+            let mut ph_dur = 0.0f32;
+            let mut held_cnt = 0usize;
+            let mut plucked_cnt = 0usize;
+            let mut sig_cnt = 0usize;
+            let mut high_cnt = 0usize;
+            for item in &ph_items {
+                let tb = &item.timbre;
+                let ns = note_instrument_scores(tb);
+                sc_t += ns[inst_idx] * tb.weight;
+                sc_g += ns[0] * tb.weight;
+                total_w += tb.weight;
+                ph_dur += tb.dur_s;
+                if tb.midi >= 67.0 {
+                    high_cnt += 1;
+                }
+                if tb.dur_s >= 0.24 {
+                    held_cnt += 1;
+                    if tb.sustain_db_s <= -5.5 && tb.tilt_drop_db >= 3.5 && !tb.swell {
+                        plucked_cnt += 1;
+                    }
+                    let is_sig = match target_inst {
+                        SoloInstrument::Violin => tb.swell || tb.vib_score >= 0.22 || (tb.sustain_db_s >= -3.5 && tb.tilt_drop_db <= 2.4),
+                        SoloInstrument::Saxophone => tb.sustain_db_s >= -3.5 && tb.h2_h3_share >= 0.40 && tb.tilt_drop_db <= 2.5,
+                        SoloInstrument::Trumpet => tb.sustain_db_s >= -3.5 && tb.upper_ratio >= 0.62 && tb.tilt_drop_db <= 1.0,
+                        SoloInstrument::Flute => tb.sustain_db_s >= -3.8 && tb.h1_share >= 0.58 && tb.upper_ratio <= 0.24,
+                        _ => false,
+                    };
+                    if is_sig {
+                        sig_cnt += 1;
+                    }
+                }
+            }
+
+            let neural_decision = tag.map(|t| {
+                let ph_mid = 0.5 * (ph_start + ph_end);
+                let probs = t.probs_at(ph_mid).solo_array();
+                let p95 = [
+                    t.guitar.p95.max(0.15),
+                    t.violin.p95.max(0.15),
+                    t.saxophone.p95.max(0.15),
+                    t.trumpet.p95.max(0.15),
+                    t.flute.p95.max(0.15),
+                    t.keys.p95.max(0.15),
+                ];
+                let rel_t = probs[inst_idx] / p95[inst_idx];
+                let rel_other = (0..N_INST)
+                    .filter(|&c| c != inst_idx && t.allows_solo(c))
+                    .map(|c| probs[c] / p95[c])
+                    .fold(0.0f32, f32::max);
+                (rel_t, rel_other)
+            });
+
+            let accept = if let Some((rel_t, rel_other)) = neural_decision {
+                if rel_t >= 0.25 && rel_t >= rel_other * 0.65 {
+                    true
+                } else if rel_t < 0.08 && rel_other >= 0.30 {
+                    false
+                } else if nearest_dist <= 6.0 {
+                    sig_cnt > 0 || sc_t > sc_g - 0.5 * total_w
+                } else {
+                    false
+                }
+            } else if nearest_dist <= 6.0 {
+                // Active treble section: recover unless unmistakably plucked guitar.
+                !(sc_g > sc_t + 1.5 * total_w && high_cnt == 0 && sig_cnt == 0)
+            } else {
+                // Isolated section far from primary treble notes (guard Guitar intro / solo).
+                ph_items.len() >= 3
+                    && ph_dur >= 0.8
+                    && sc_t > sc_g + 0.6 * total_w
+                    && (held_cnt == 0 || plucked_cnt * 2 < held_cnt)
+                    && (sig_cnt >= 1 || high_cnt * 2 >= ph_items.len())
+            };
+
+            if accept {
+                for item in ph_items {
+                    added.push(item.note.clone());
+                }
+            }
+        }
+        idx = end_idx;
+    }
+
+    if !added.is_empty() {
+        notes.extend(added);
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.midi.cmp(&b.midi)));
     }
 }
 
 /// Splits Guitar phrases into `Guitar1` and `Guitar2` only when two cleanly separated guitar
-/// timbre clusters exist (strict separation & size gates prevent splitting a single guitarist).
+/// timbre or stereo-pan clusters exist (strict separation & size gates prevent splitting a single guitarist).
 fn split_multiple_guitars(
     notes: &mut [Note],
     timbres: &[NoteTimbre],
+    stereo_pans: &[f32],
     phrases: &[Vec<usize>],
     phrase_inst: &[SoloInstrument],
 ) {
@@ -1593,7 +2263,8 @@ fn split_multiple_guitars(
         dur: f32,
         upper: f32,
         sustain: f32,
-        feat: [f32; 3],
+        pan: f32,
+        feat: [f32; 4],
     }
 
     let mut gph: Vec<GPhrase> = Vec::new();
@@ -1606,6 +2277,7 @@ fn split_multiple_guitars(
         let mut su = 0.0f32;
         let mut sm = 0.0f32;
         let mut ss = 0.0f32;
+        let mut sp = 0.0f32;
         let mut dur = 0.0f32;
         for &idx in ph {
             let tb = &timbres[idx];
@@ -1615,6 +2287,7 @@ fn split_multiple_guitars(
             su += tb.upper_ratio.min(3.0) * w;
             sm += tb.midi * w;
             ss += tb.sustain_db_s.clamp(-18.0, 2.0) * w;
+            sp += stereo_pans.get(idx).copied().unwrap_or(0.0) * w;
         }
         if wsum <= 0.0 {
             continue;
@@ -1622,6 +2295,7 @@ fn split_multiple_guitars(
         let upper = su / wsum;
         let midi = sm / wsum;
         let sustain = ss / wsum;
+        let pan = sp / wsum;
         total_notes += ph.len();
         gph.push(GPhrase {
             pi,
@@ -1629,15 +2303,24 @@ fn split_multiple_guitars(
             dur,
             upper,
             sustain,
-            feat: [upper / 0.25, midi / 12.0, sustain / 5.0],
+            pan,
+            feat: [upper / 0.25, midi / 12.0, sustain / 5.0, pan * 3.0],
         });
     }
     if gph.len() < 4 || total_notes < 40 {
         return;
     }
 
-    // Seed 2-means at the lowest and highest composite (brightness + register) phrases.
-    let score = |p: &GPhrase| p.feat[0] + 0.7 * p.feat[1] + 0.4 * p.feat[2];
+    // Seed 2-means at the lowest and highest composite (brightness + register + stereo pan) phrases.
+    let pan_spread = gph.iter().map(|p| p.pan).fold(f32::NEG_INFINITY, f32::max)
+        - gph.iter().map(|p| p.pan).fold(f32::INFINITY, f32::min);
+    let score = |p: &GPhrase| {
+        if pan_spread >= 0.35 {
+            p.feat[3] * 1.4 + 0.5 * p.feat[0]
+        } else {
+            p.feat[0] + 0.7 * p.feat[1] + 0.4 * p.feat[2]
+        }
+    };
     let mut lo_i = 0usize;
     let mut hi_i = 0usize;
     for (i, p) in gph.iter().enumerate() {
@@ -1652,7 +2335,9 @@ fn split_multiple_guitars(
         return;
     }
 
-    let dist2 = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+    let dist2 = |a: [f32; 4], b: [f32; 4]| {
+        (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2) + (a[3] - b[3]).powi(2)
+    };
     let mut c0 = gph[lo_i].feat;
     let mut c1 = gph[hi_i].feat;
     let mut assign = vec![0usize; gph.len()];
@@ -1666,20 +2351,20 @@ fn split_multiple_guitars(
                 changed = true;
             }
         }
-        let mut s = [[0.0f32; 3]; 2];
+        let mut s = [[0.0f32; 4]; 2];
         let mut w = [0.0f32; 2];
         for (i, p) in gph.iter().enumerate() {
             let cl = assign[i];
             let pw = p.dur.max(0.1);
             w[cl] += pw;
-            for d in 0..3 {
+            for d in 0..4 {
                 s[cl][d] += p.feat[d] * pw;
             }
         }
         if w[0] <= 0.0 || w[1] <= 0.0 {
             return;
         }
-        for d in 0..3 {
+        for d in 0..4 {
             c0[d] = s[0][d] / w[0];
             c1[d] = s[1][d] / w[1];
         }
@@ -1693,6 +2378,7 @@ fn split_multiple_guitars(
     let mut dur_c = [0.0f32; 2];
     let mut upper_c = [0.0f32; 2];
     let mut sustain_c = [0.0f32; 2];
+    let mut pan_c = [0.0f32; 2];
     let mut intra = 0.0f32;
     let mut total_w = 0.0f32;
     for (i, p) in gph.iter().enumerate() {
@@ -1702,6 +2388,7 @@ fn split_multiple_guitars(
         dur_c[cl] += p.dur;
         upper_c[cl] += p.upper * p.dur;
         sustain_c[cl] += p.sustain * p.dur;
+        pan_c[cl] += p.pan * p.dur;
         let cen = if cl == 0 { c0 } else { c1 };
         intra += dist2(p.feat, cen).sqrt() * p.dur;
         total_w += p.dur;
@@ -1715,15 +2402,24 @@ fn split_multiple_guitars(
     let mean_u1 = upper_c[1] / dur_c[1];
     let mean_s0 = sustain_c[0] / dur_c[0];
     let mean_s1 = sustain_c[1] / dur_c[1];
-    let timbre_gap = (mean_u1 - mean_u0).abs() >= 0.30 || (mean_s1 - mean_s0).abs() >= 5.5;
+    let mean_p0 = pan_c[0] / dur_c[0];
+    let mean_p1 = pan_c[1] / dur_c[1];
+    let pan_gap = (mean_p1 - mean_p0).abs() >= 0.30;
+    let timbre_gap = (mean_u1 - mean_u0).abs() >= 0.30 || (mean_s1 - mean_s0).abs() >= 5.5 || pan_gap;
     let inter = dist2(c0, c1).sqrt();
     let mean_intra = intra / total_w.max(1e-6);
     if !timbre_gap || inter < 2.4 || mean_intra > inter * 0.42 {
         return;
     }
 
-    // Assign Guitar1 to the cluster with more notes (or cluster 0 on tie).
-    let g1_cluster = if cnt[1] > cnt[0] { 1 } else { 0 };
+    // Assign Guitar1 to the cluster with more notes (or left-panned cluster when stereo-separated).
+    let g1_cluster = if pan_gap {
+        if mean_p0 <= mean_p1 { 0 } else { 1 }
+    } else if cnt[1] > cnt[0] {
+        1
+    } else {
+        0
+    };
     for (i, p) in gph.iter().enumerate() {
         let tag = if assign[i] == g1_cluster { SoloInstrument::Guitar1 } else { SoloInstrument::Guitar2 };
         for &idx in &phrases[p.pi] {
@@ -1740,13 +2436,15 @@ fn split_multiple_guitars(
         let mut su = 0.0f32;
         let mut sm = 0.0f32;
         let mut ss = 0.0f32;
+        let mut sp = 0.0f32;
         for &idx in ph {
             su += timbres[idx].upper_ratio.min(3.0);
             sm += timbres[idx].midi;
             ss += timbres[idx].sustain_db_s.clamp(-18.0, 2.0);
+            sp += stereo_pans.get(idx).copied().unwrap_or(0.0);
         }
         let n = ph.len() as f32;
-        let f = [(su / n) / 0.25, (sm / n) / 12.0, (ss / n) / 5.0];
+        let f = [(su / n) / 0.25, (sm / n) / 12.0, (ss / n) / 5.0, (sp / n) * 3.0];
         let cl = if dist2(f, c1) < dist2(f, c0) { 1 } else { 0 };
         let tag = if cl == g1_cluster { SoloInstrument::Guitar1 } else { SoloInstrument::Guitar2 };
         for &idx in ph {
@@ -2434,5 +3132,80 @@ mod tests {
         classify_solo_instruments(&mut dual, &dtb);
         let insts = present_instruments(&dual);
         assert!(insts.contains(&SoloInstrument::Guitar1) && insts.contains(&SoloInstrument::Guitar2), "{insts:?}");
+    }
+
+    #[test]
+    fn duet_recovers_violin_over_simultaneous_guitar_chords() {
+        let rate = 22050u32;
+        let r = rate as f32;
+        let total_s = 14.0f32;
+        let mut x = vec![0.0f32; (total_s * r) as usize];
+
+        let add_bowed = |buf: &mut [f32], t0: f32, dur: f32, midi: f32, amp: f32| {
+            let f0 = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+            let a = (t0 * r) as usize;
+            let b = ((t0 + dur) * r).min(buf.len() as f32) as usize;
+            let mut phase = 0.0f32;
+            for (i, sample) in buf[a..b].iter_mut().enumerate() {
+                let t = i as f32 / r;
+                let atk = (t / 0.08).min(1.0);
+                let rel = ((dur - t) / 0.04).clamp(0.0, 1.0);
+                let env = atk * rel;
+                let vib = 1.0 + 0.008 * (std::f32::consts::TAU * 5.8 * t).sin();
+                phase += std::f32::consts::TAU * f0 * vib / r;
+                let mut s = 0.0f32;
+                for h in 1..=5 {
+                    let hf = h as f32;
+                    s += (phase * hf).sin() / hf.powf(0.9);
+                }
+                *sample += amp * env * s * 0.45;
+            }
+        };
+
+        let add_plucked = |buf: &mut [f32], t0: f32, dur: f32, midi: f32, amp: f32| {
+            let f0 = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+            let a = (t0 * r) as usize;
+            let b = ((t0 + dur) * r).min(buf.len() as f32) as usize;
+            for (i, sample) in buf[a..b].iter_mut().enumerate() {
+                let t = i as f32 / r;
+                let atk = (t / 0.005).min(1.0);
+                let mut s = 0.0f32;
+                for h in 1..=4 {
+                    let hf = h as f32;
+                    let decay = (-(2.5 + 1.8 * hf) * t).exp();
+                    s += (std::f32::consts::TAU * f0 * hf * t).sin() * decay / hf;
+                }
+                *sample += amp * atk * s * 0.5;
+            }
+        };
+
+        // 0.2..8.6s: clear solo bowed violin phrase (21 notes in high register so primary pass confirms Violin).
+        let solo_pitches = [76.0, 79.0, 81.0, 79.0, 76.0, 74.0, 76.0];
+        for i in 0..21 {
+            let t0 = 0.2 + i as f32 * 0.40;
+            add_bowed(&mut x, t0, 0.34, solo_pitches[i % solo_pitches.len()], 0.45);
+        }
+
+        // 9.0..13.0s: simultaneous low Guitar chord (E2=40, B2=47, E3=52) + bowed Violin melody (G4=67, E4=64, B4=71, D4=62).
+        let duet_violin = [(9.0, 67.0), (10.0, 64.0), (11.0, 71.0), (12.0, 62.0)];
+        for &(t0, vm) in &duet_violin {
+            add_plucked(&mut x, t0, 0.95, 40.0, 0.50);
+            add_plucked(&mut x, t0, 0.95, 47.0, 0.42);
+            add_plucked(&mut x, t0, 0.95, 52.0, 0.45);
+            add_bowed(&mut x, t0 + 0.04, 0.86, vm, 0.42);
+        }
+
+        let tr = transcribe(&x, rate, &AtomicBool::new(false)).expect("transcribe");
+        let duet_v: Vec<i32> = tr
+            .notes
+            .iter()
+            .filter(|n| n.start >= 8.8 && n.end <= 13.5 && n.instrument == Some(SoloInstrument::Violin))
+            .map(|n| n.midi)
+            .collect();
+        assert!(
+            duet_v.len() >= 3,
+            "expected violin notes recovered over simultaneous guitar chords, got {duet_v:?} (all notes in duet: {:?})",
+            tr.notes.iter().filter(|n| n.start >= 8.8).collect::<Vec<_>>()
+        );
     }
 }

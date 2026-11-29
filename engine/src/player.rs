@@ -7,6 +7,7 @@ use crate::wsola::Wsola;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,7 +29,19 @@ pub struct PlayAudio {
 }
 
 pub enum PlayerMsg {
-    SetTrack(PlayAudio),
+    SetTrack {
+        track_id: u64,
+        audio: PlayAudio,
+    },
+    /// Swap playback PCM seamlessly (per-instrument channel mute/mix) if `track_id` and `seq`
+    /// match the currently loaded track, with a 20 ms click-free crossfade.
+    SetMix {
+        track_id: u64,
+        seq: u64,
+        track_pcm: Arc<Vec<f32>>,
+        /// Pre-resampled PCM and its sample rate when the output device runs at a different rate.
+        play_pcm: Option<(Arc<Vec<f32>>, u32)>,
+    },
     Play(Value),
     Pause(Value),
     /// Pause without a reply (used when a capture starts).
@@ -55,6 +68,10 @@ struct PlayState {
     ended: bool,
     stream_error: Option<String>,
     scratch: Vec<f32>,
+    /// Previous PCM and remaining crossfade frames for click-free `SetMix` swaps (~20 ms).
+    fade_prev: Option<(Arc<Vec<f32>>, usize)>,
+    fade_left: usize,
+    fade_total: usize,
 }
 
 impl PlayState {
@@ -72,7 +89,29 @@ impl PlayState {
             ended: false,
             stream_error: None,
             scratch: Vec::new(),
+            fade_prev: None,
+            fade_left: 0,
+            fade_total: 0,
         }
+    }
+
+    /// Swap PCM in place while preserving position and starting a 20 ms linear crossfade if playing.
+    fn swap_pcm_crossfade(&mut self, next_pcm: Arc<Vec<f32>>) {
+        let t = self.seconds();
+        let old_pos = self.pos as usize;
+        if self.playing {
+            let fade_frames = ((self.rate as usize) / 50).max(64); // ~20 ms
+            self.fade_prev = Some((self.pcm.clone(), old_pos));
+            self.fade_total = fade_frames;
+            self.fade_left = fade_frames;
+        } else {
+            self.fade_prev = None;
+            self.fade_left = 0;
+        }
+        self.pcm = next_pcm;
+        let max = self.total_frames() as f64;
+        self.pos = (t * self.rate as f64).clamp(0.0, max);
+        self.wsola_active = false;
     }
 
     fn total_frames(&self) -> usize {
@@ -144,6 +183,27 @@ impl PlayState {
                     self.pos = limit as f64;
                     self.wsola_active = false;
                 }
+            }
+        }
+        // Apply 20 ms linear crossfade from previous mix PCM when a SetMix swap just occurred.
+        if self.fade_left > 0
+            && let Some((ref old_pcm, ref mut old_pos)) = self.fade_prev
+        {
+            let old_total = old_pcm.len() / ch.max(1);
+            let n = frames.min(self.fade_left);
+            for f in 0..n {
+                let alpha = 1.0 - (self.fade_left - f) as f32 / self.fade_total.max(1) as f32;
+                let op = *old_pos + f;
+                for c in 0..ch {
+                    let old_s = if op < old_total { old_pcm[op * ch + c] } else { 0.0 };
+                    let idx = f * ch + c;
+                    self.scratch[idx] = old_s * (1.0 - alpha) + self.scratch[idx] * alpha;
+                }
+            }
+            *old_pos += n;
+            self.fade_left -= n;
+            if self.fade_left == 0 {
+                self.fade_prev = None;
             }
         }
     }
@@ -233,6 +293,7 @@ fn choose_config(device: &cpal::Device, rate: u32) -> EResult<(cpal::StreamConfi
 
 pub struct PlayerHandle {
     tx: Sender<PlayerMsg>,
+    device_rate: Arc<AtomicU32>,
 }
 
 impl PlayerHandle {
@@ -243,30 +304,49 @@ impl PlayerHandle {
     pub fn sender(&self) -> Sender<PlayerMsg> {
         self.tx.clone()
     }
+
+    pub fn device_rate_atomic(&self) -> Arc<AtomicU32> {
+        self.device_rate.clone()
+    }
 }
 
 pub fn spawn(out: Out) -> PlayerHandle {
     let (tx, rx) = mpsc::channel();
+    let device_rate = Arc::new(AtomicU32::new(0));
+    let dr = device_rate.clone();
     std::thread::Builder::new()
         .name("player".into())
-        .spawn(move || Player::new(out).run(rx))
+        .spawn(move || Player::new(out, dr).run(rx))
         .expect("spawn player thread");
-    PlayerHandle { tx }
+    PlayerHandle { tx, device_rate }
 }
 
 struct Player {
     out: Out,
     /// The track as decoded (original rate).
     track: Option<PlayAudio>,
+    track_id: u64,
+    applied_mix_seq: u64,
     state: Option<Arc<Mutex<PlayState>>>,
     output: Option<Output>,
+    device_rate: Arc<AtomicU32>,
     speed: f64,
     last_emit: Instant,
 }
 
 impl Player {
-    fn new(out: Out) -> Self {
-        Player { out, track: None, state: None, output: None, speed: 1.0, last_emit: Instant::now() }
+    fn new(out: Out, device_rate: Arc<AtomicU32>) -> Self {
+        Player {
+            out,
+            track: None,
+            track_id: 0,
+            applied_mix_seq: 0,
+            state: None,
+            output: None,
+            device_rate,
+            speed: 1.0,
+            last_emit: Instant::now(),
+        }
     }
 
     fn run(mut self, rx: Receiver<PlayerMsg>) {
@@ -326,10 +406,34 @@ impl Player {
 
     fn handle(&mut self, msg: PlayerMsg) {
         match msg {
-            PlayerMsg::SetTrack(audio) => {
+            PlayerMsg::SetTrack { track_id, audio } => {
                 self.output = None;
+                self.device_rate.store(0, Ordering::Release);
+                self.track_id = track_id;
+                self.applied_mix_seq = 0;
                 self.state = Some(Arc::new(Mutex::new(PlayState::new(&audio, self.speed))));
                 self.track = Some(audio);
+            }
+            PlayerMsg::SetMix { track_id, seq, track_pcm, play_pcm } => {
+                if self.track_id != track_id || seq < self.applied_mix_seq {
+                    return;
+                }
+                self.applied_mix_seq = seq;
+                if let Some(ref mut tr) = self.track {
+                    tr.pcm = track_pcm.clone();
+                    if let Some(st) = &self.state {
+                        let dev_rate = st.lock().unwrap_or_else(|p| p.into_inner()).rate;
+                        let chosen = match play_pcm {
+                            Some((p, r)) if r == dev_rate => Some(p),
+                            _ if dev_rate == tr.rate => Some(track_pcm),
+                            _ => crate::decode::resample(&track_pcm, tr.channels, tr.rate, dev_rate).ok().map(Arc::new),
+                        };
+                        if let Some(next_pcm) = chosen {
+                            let mut s = st.lock().unwrap_or_else(|p| p.into_inner());
+                            s.swap_pcm_crossfade(next_pcm);
+                        }
+                    }
+                }
             }
             PlayerMsg::Play(id) => {
                 let r = self.play();
@@ -430,6 +534,7 @@ impl Player {
             .default_output_device()
             .ok_or_else(|| EngineError::new(ErrorCode::NoAudioDevice, "no audio output device"))?;
         let (config, fmt) = choose_config(&device, track.rate)?;
+        self.device_rate.store(config.sample_rate, Ordering::Release);
         // Resample when the device cannot run at the track's rate.
         {
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());

@@ -422,5 +422,10 @@
   "{0} up": "{0} w górę",
   "{0}: {1} BPM": "{0}: {1} BPM",
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (też tak wykryto)",
-  "“{0}” was deleted.": "„{0}” został usunięty."
+  "“{0}” was deleted.": "„{0}” został usunięty.",
+  "Audio channels": "Kanały audio",
+  "Mute {0}": "Wycisz {0}",
+  "Unmute {0}": "Włącz {0}",
+  "Unmute all": "Włącz wszystkie",
+  "Could not update audio channels.": "Nie udało się zaktualizować kanałów audio."
 }

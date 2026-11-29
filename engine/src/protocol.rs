@@ -6,7 +6,8 @@ use std::io::{self, BufRead};
 use std::sync::{Arc, Mutex};
 
 /// Longest accepted request line in bytes (newline excluded).
-pub const MAX_LINE: usize = 64 * 1024;
+/// Sized for 30–120 minute tracks whose `band` / `melody` / `set_mix` payloads carry thousands of beats/chords.
+pub const MAX_LINE: usize = 2 * 1024 * 1024;
 
 /// Machine-readable error codes sent in `error.code`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
