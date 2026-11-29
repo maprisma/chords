@@ -74,7 +74,7 @@ Events (no id): `{"event":"…", …fields}`.
 | `speed` | `factor` 0.5…1.0 | `factor`. Works without a track (kept for the next one) |
 | `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
 | `cancel` | – | `cancelled`: `true` when a load/analyse/melody was running. The cancelled request then answers with error `cancelled` |
-| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default and max 900), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
+| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
 | `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"` |
 | `capture_cancel` | – | `cancelled: true`; nothing is saved |
 | `quit` | – | `{}`, then the process exits |
@@ -141,7 +141,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `unsupported_format` | not audio / codec or container not supported / nothing decodable / sample rate outside 8000…384000 Hz |
 | `youtube_unavailable` | video private, deleted, live, no m4a stream, or YouTube cut the download (see below) |
 | `network` | connection, timeout, HTTP error |
-| `too_long` | longer than 15 minutes, or a YouTube download over 60 MB |
+| `too_long` | longer than `max_seconds` (default 30 minutes, up to 120 minutes), or a YouTube download over 250 MB |
 | `no_audio_device` | no output device / stream could not be opened or started; for `capture_start`: PipeWire not running or no capture stream |
 | `cancelled` | the job was cancelled |
 | `bad_request` | invalid JSON, missing/wrong parameter, `http://` or non-YouTube URL, line too long |
@@ -170,7 +170,7 @@ the best audio-only `audio/mp4` (AAC) stream with a direct URL, without DRM, on 
 audio track, and downloads it in 1 MiB HTTP ranges. Limits: HTTPS only; hosts only
 `youtube.com`, `*.youtube.com`, `*.googlevideo.com` (redirects elsewhere are refused);
 connect timeout 15 s, 60 s per range, 30 s per API call; API answers at most 8 MB; audio at
-most 60 MB (`too_long`); videos over 15 minutes refused before downloading (`too_long`);
+most 250 MB (`too_long`); videos over `max_seconds` (default 30 minutes) refused before downloading (`too_long`);
 live streams refused. A server that sends the whole file (HTTP 200) in the middle of a ranged
 download, a short or empty download, all end with `network` (nothing is saved).
 

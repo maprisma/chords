@@ -14,8 +14,10 @@ use symphonia::core::meta::{MetadataOptions, StandardTag};
 
 /// Sample rate used for analysis.
 pub const ANALYSIS_RATE: u32 = 22050;
-/// Longest accepted track (15 minutes).
-pub const MAX_SECONDS: f64 = 15.0 * 60.0;
+/// Default maximum track length when the caller omits `max_seconds` (30 minutes).
+pub const DEFAULT_MAX_SECONDS: f64 = 30.0 * 60.0;
+/// Hard ceiling for `max_seconds` (120 minutes).
+pub const MAX_SECONDS: f64 = 120.0 * 60.0;
 /// Accepted sample rates (others are rejected as unsupported).
 pub const MIN_RATE: u32 = 8000;
 pub const MAX_RATE: u32 = 384_000;
@@ -66,13 +68,25 @@ fn map_sym_error(e: SymError) -> EngineError {
     }
 }
 
-/// Decode a whole file. `progress(fraction)` is called now and then;
-/// `cancel` is checked between packets.
+/// Decode a whole file using [`DEFAULT_MAX_SECONDS`] (30 minutes).
 pub fn decode_file(
     path: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Decoded> {
+    decode_file_with_limit(path, DEFAULT_MAX_SECONDS, cancel, progress)
+}
+
+/// Decode a whole file up to `max_seconds` (clamped to [`MAX_SECONDS`]).
+/// `progress(fraction)` is called now and then; `cancel` is checked between packets.
+pub fn decode_file_with_limit(
+    path: &Path,
+    max_seconds: f64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Decoded> {
+    let limit = max_seconds.clamp(60.0, MAX_SECONDS);
+    let limit_min = (limit / 60.0).round() as u32;
     let file = File::open(path)
         .map_err(|e| EngineError::new(ErrorCode::Io, format!("cannot open {}: {e}", path.display())))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -104,9 +118,9 @@ pub fn decode_file(
     }
     let total_frames = track.num_frames;
     if let (Some(n), true) = (total_frames, rate > 0)
-        && n as f64 / rate as f64 > MAX_SECONDS
+        && n as f64 / rate as f64 > limit
     {
-        return err(ErrorCode::TooLong, "track is longer than 15 minutes");
+        return err(ErrorCode::TooLong, format!("track is longer than {limit_min} minutes"));
     }
 
     let title = {
@@ -208,8 +222,8 @@ pub fn decode_file(
             }
         }
         frames_done += frames as u64;
-        if rate > 0 && frames_done as f64 / rate as f64 > MAX_SECONDS {
-            return err(ErrorCode::TooLong, "track is longer than 15 minutes");
+        if rate > 0 && frames_done as f64 / rate as f64 > limit {
+            return err(ErrorCode::TooLong, format!("track is longer than {limit_min} minutes"));
         }
         if let Some(n) = total_frames
             && n > 0
@@ -352,13 +366,18 @@ pub mod tests {
     }
 
     #[test]
-    fn fifteen_minute_cap_is_exact() {
-        let dir = temp_dir("cap15");
+    fn default_and_custom_duration_caps_are_exact() {
+        let dir = temp_dir("cap30");
         let p = dir.join("long.wav");
-        // 900.5 s at 8 kHz mono.
-        write_wav(&p, &vec![0.0; (900.5 * 8000.0) as usize], 1, 8000);
+        // 1800.5 s at 8 kHz mono exceeds the default 30-minute limit.
+        write_wav(&p, &vec![0.0; (1800.5 * 8000.0) as usize], 1, 8000);
         let e = decode_file(&p, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert_eq!(e.code, ErrorCode::TooLong);
+        // Custom 60 s limit rejects a 61 s track cleanly.
+        let p2 = dir.join("61s.wav");
+        write_wav(&p2, &vec![0.0; (61.0 * 8000.0) as usize], 1, 8000);
+        let e2 = decode_file_with_limit(&p2, 60.0, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        assert_eq!(e2.code, ErrorCode::TooLong);
         std::fs::remove_dir_all(dir).ok();
     }
 

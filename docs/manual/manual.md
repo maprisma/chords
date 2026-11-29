@@ -118,6 +118,7 @@ When the sheet is transposed, the recording still sounds in its own key, and Pra
 | **Note names** | C D E F G A B, Do Re Mi Fa Sol La Si, or C D E F G A H (German) |
 | **Default speed** | where Practice starts for a song you haven't practised yet |
 | **Paper size** | A4 or Letter for the PDF |
+| **Maximum import length** | longest audio file, YouTube video or Listen recording to import (15, 30, 60 or 120 min; default 30 min) |
 | **Keep a copy of dropped audio** | the library keeps dropped files; YouTube audio is always kept |
 
 Further down, **AI** shows the AI helper chosen in Maprisma Settings › AI (shared by every
@@ -136,7 +137,7 @@ goes to the AI helper you chose in Maprisma Settings. Nothing else.
 |---|---|
 | This audio format can't be read | convert it to WAV, FLAC, MP3, OGG or M4A, or use Listen |
 | YouTube doesn't give out this video's audio | start the video in the browser and use **Listen** |
-| The song is longer than 15 minutes | use a shorter part (Listen records up to 15 minutes) |
+| The song is longer than your maximum import length | increase **Maximum import length** in Settings (up to 120 minutes) |
 | No sound device was found | check that PipeWire (with `pipewire-alsa`) is running |
 | Hardly anything was recorded | start the song first, then press Listen, and check the volume |
 | The audio engine is not installed | reinstall Maprisma Chords in Maprisma Settings |

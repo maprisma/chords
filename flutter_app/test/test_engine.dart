@@ -110,7 +110,7 @@ class TestEngine implements EngineBackend {
   }
 
   @override
-  Future<EngineLoadResult> loadFile(String path, {required String destDir}) async {
+  Future<EngineLoadResult> loadFile(String path, {required String destDir, int? maxSeconds}) async {
     calls.add('load $path');
     await _stages([EngineProgressStage.decode]);
     if (failLoad != null) throw EngineError(failLoad!, '');
@@ -119,7 +119,7 @@ class TestEngine implements EngineBackend {
   }
 
   @override
-  Future<EngineLoadResult> loadUrl(String url, {required String destDir}) async {
+  Future<EngineLoadResult> loadUrl(String url, {required String destDir, int? maxSeconds}) async {
     calls.add('load $url');
     await _stages([EngineProgressStage.download, EngineProgressStage.decode]);
     if (failLoad != null) throw EngineError(failLoad!, failLoad == 'youtube_unavailable' ? 'The video is age-restricted.' : '');

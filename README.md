@@ -53,8 +53,8 @@ and the sheet can be edited by hand.
 
 ## YouTube
 
-A pasted YouTube link is downloaded as audio (AAC, at most 15 minutes / 60 MB) into the song's
-library folder and kept, so it works offline afterwards. This is meant for **personal practice**
+A pasted YouTube link is downloaded as audio (AAC, default limit 30 minutes — configurable up to
+120 minutes in Settings) into the song's library folder and kept, so it works offline afterwards. This is meant for **personal practice**
 with songs you are allowed to listen to; respect the rights of the people who made them.
 YouTube changes how it hands out audio from time to time, and the download may then stop working
 until Maprisma Chords is updated. **Listen** always works as a fallback: start the video in your

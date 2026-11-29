@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
-pub const MAX_CAPTURE_SECONDS: f64 = 900.0;
+pub const DEFAULT_CAPTURE_SECONDS: f64 = 30.0 * 60.0;
+pub const MAX_CAPTURE_SECONDS: f64 = 120.0 * 60.0;
 /// Level window: 200 ms → ~5 `capture` events per second.
 pub const LEVEL_WINDOW_S: f64 = 0.2;
 /// RMS below this (−60 dBFS) counts as silence.
@@ -597,8 +598,8 @@ pub mod tests {
         let ev = r.push(&tone(8.0, 1000, 0.5));
         assert!(ev.contains(&RecEvent::Stop(StopReason::MaxSeconds)));
         assert_eq!(r.frames(), 5000);
-        // max_seconds is capped at 900.
-        assert_eq!(Recorder::new(10, 1, 5000.0, true).max_frames, 9000);
+        // max_seconds is capped at MAX_CAPTURE_SECONDS (7200 s).
+        assert_eq!(Recorder::new(10, 1, 9000.0, true).max_frames, 72000);
     }
 
     #[test]

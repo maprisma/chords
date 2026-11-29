@@ -10,7 +10,7 @@
 //! Network goes only to youtube.com / music.youtube.com / *.googlevideo.com
 //! over HTTPS (redirects to other hosts are refused).
 
-use crate::decode::MAX_SECONDS;
+use crate::decode::{DEFAULT_MAX_SECONDS, MAX_SECONDS};
 use crate::fsutil;
 use crate::protocol::{EResult, EngineError, ErrorCode, err};
 use reqwest::Url;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub const MAX_BYTES: u64 = 60 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 250 * 1024 * 1024;
 /// Range size per request (players fetch ~1 MB pieces too).
 const CHUNK: u64 = 1024 * 1024;
 const API_TIMEOUT: Duration = Duration::from_secs(30);
@@ -179,7 +179,7 @@ pub fn select_stream(formats: &[Fmt]) -> EResult<Fmt> {
         .filter(|f| f.size <= MAX_BYTES)
         .max_by_key(|f| f.bitrate)
         .map(|f| (*f).clone())
-        .ok_or_else(|| EngineError::new(ErrorCode::TooLong, "audio is larger than 60 MB"))
+        .ok_or_else(|| EngineError::new(ErrorCode::TooLong, "audio is larger than 250 MB"))
 }
 
 pub struct Downloaded {
@@ -200,15 +200,29 @@ async fn cancelled(cancel: &AtomicBool) {
     }
 }
 
-/// Download the audio of a YouTube video to `dest_dir/audio.m4a`
-/// (reused when a regular file is present). Blocking; runs its own small
-/// tokio runtime.
+/// Download the audio of a YouTube video to `dest_dir/audio.m4a` using
+/// [`DEFAULT_MAX_SECONDS`] (30 minutes).
+#[allow(dead_code)]
 pub fn download(
     url: &str,
     dest_dir: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Downloaded> {
+    download_with_limit(url, dest_dir, DEFAULT_MAX_SECONDS, cancel, progress)
+}
+
+/// Download the audio of a YouTube video to `dest_dir/audio.m4a` up to
+/// `max_seconds` (clamped to [`MAX_SECONDS`]; reused when a regular file is
+/// present). Blocking; runs its own small tokio runtime.
+pub fn download_with_limit(
+    url: &str,
+    dest_dir: &Path,
+    max_seconds: f64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Downloaded> {
+    let limit = max_seconds.clamp(60.0, MAX_SECONDS);
     let id = video_id(url)?;
     let dest_dir = &fsutil::clean_dir(dest_dir)?;
     fsutil::ensure_real_dir(dest_dir)?;
@@ -227,7 +241,7 @@ pub fn download(
     let mut temp: Option<PathBuf> = None;
     let r = rt.block_on(async {
         tokio::select! {
-            r = fetch(&id, &path, cancel, progress, &mut temp) => r,
+            r = fetch(&id, &path, limit, cancel, progress, &mut temp) => r,
             _ = cancelled(cancel) => err(ErrorCode::Cancelled, "cancelled"),
         }
     });
@@ -352,6 +366,7 @@ async fn player_request(http: &reqwest::Client, c: &Client, id: &str, visitor: O
 async fn fetch(
     id: &str,
     path: &Path,
+    max_seconds: f64,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
     temp: &mut Option<PathBuf>,
@@ -382,8 +397,9 @@ async fn fetch(
         if info.live {
             return err(ErrorCode::YoutubeUnavailable, "live streams are not supported");
         }
-        if info.length > MAX_SECONDS {
-            return err(ErrorCode::TooLong, "video is longer than 15 minutes");
+        if info.length > max_seconds {
+            let mins = (max_seconds / 60.0).round() as u32;
+            return err(ErrorCode::TooLong, format!("video is longer than {mins} minutes"));
         }
         let stream = match select_stream(&info.formats) {
             Ok(s) => s,

@@ -19,6 +19,7 @@ const settingDefaults = <String, Object?>{
   'default_speed': 100,
   'paper': 'a4',
   'keep_audio': true,
+  'max_import_minutes': 30,
   'library_sort': 'added',
   'timeline_chords': true,
   'timeline_solo': true,

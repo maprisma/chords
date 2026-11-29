@@ -129,6 +129,16 @@ class ChordsSettingsPage extends StatelessWidget {
                     choices: [('a4', 'A4'), ('letter', tr('Letter'))],
                     onChanged: (v) => onSetting('paper', v),
                   ),
+                  SettingsChoice<int>(
+                    key: const ValueKey('settings-max-import'),
+                    title: tr('Maximum import length'),
+                    description: tr('Longest audio file, YouTube video or Listen recording to import.'),
+                    value: maxImportMinuteChoices.contains(settings['max_import_minutes'])
+                        ? settings['max_import_minutes'] as int
+                        : defaultMaxImportMinutes,
+                    choices: [for (final m in maxImportMinuteChoices) (m, trf('{0} min', [m]))],
+                    onChanged: (v) => onSetting('max_import_minutes', v),
+                  ),
                   SettingsToggle(
                     key: const ValueKey('settings-keep-audio'),
                     title: tr('Keep a copy of dropped audio'),

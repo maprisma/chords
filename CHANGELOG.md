@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 (2026-11-29)
+
+Continuous Violin solo tracking on duets and configurable maximum import length in Settings (default 30 minutes).
+
+- **Continuous Violin vs. Guitar solo tracking (`melody.rs` v3):** fixed three bugs that caused Violin notes to drop out to Guitar mid-solo on *Lotus Feet* (John McLaughlin & Jean-Luc Ponty):
+  1. Measured `sustain_db_s` strictly inside the steady body of notes `>= 240 ms` (excluding note-off release frames that previously faked `-50 dB/s` plucked decay on short bowed notes).
+  2. Normalized phrase weights to duration in seconds so phrase Viterbi smoothing stays properly calibrated against switch costs, with low switch cost across octave+ register leaps (`>= 12` semitones) so duet Violin melodies over low Guitar chords are never erased.
+  3. Removed the bend penalty against Violin (expressive violin slides/vibrato) while keeping solo guitar lessons 100 % Guitar (`342` Violin notes / `8` Violin solos on *Lotus Feet*; `0` false Violin on the solo guitar lesson). Existing library songs auto-refresh to `v3` on open.
+- **Configurable Maximum import length (default 30 minutes):** added **Settings › Maximum import length** (`15 min`, `30 min` default, `60 min`, `120 min`) wired through audio decoding, YouTube downloads (250 MB ceiling), and **Listen** desktop recordings, with localized UI and error messages across all 8 languages.
+
 ## 0.5.0 (2026-11-29)
 
 Multi-instrument overhaul — renamed back to **Maprisma Chords** with instrument-neutral solo detection, piano chord diagrams, instrument activity navigation, multi-instrument Ask AI, and rock-solid YouTube paste & drag-and-drop.

@@ -376,7 +376,7 @@ class _LibraryPageState extends State<LibraryPage> {
             ),
             Text(
               key: const ValueKey('recording-time'),
-              '${durationLabel(job.seconds)} / ${durationLabel(maxCaptureSeconds.toDouble())}',
+              '${durationLabel(job.seconds)} / ${durationLabel(model.maxImportSeconds.toDouble())}',
               style: text.titleMedium?.copyWith(fontFeatures: tabular),
             ),
           ],

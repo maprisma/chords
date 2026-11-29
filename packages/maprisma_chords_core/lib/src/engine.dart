@@ -236,8 +236,17 @@ final class EngineExitedEvent extends EngineEvent {
   int get hashCode => code.hashCode;
 }
 
-/// The longest Listen recording the engine takes (seconds).
-const maxCaptureSeconds = 900;
+/// Default maximum song/video/capture import length (30 minutes).
+const defaultMaxImportMinutes = 30;
+
+/// Supported choices for Settings › Maximum import length (minutes).
+const maxImportMinuteChoices = <int>[15, 30, 60, 120];
+
+/// Default Listen recording length (seconds, 30 minutes).
+const defaultCaptureSeconds = defaultMaxImportMinutes * 60;
+
+/// Hard ceiling for Listen recording and track import length (seconds, 120 minutes).
+const maxCaptureSeconds = 120 * 60;
 
 /// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
 abstract interface class EngineBackend {
@@ -253,10 +262,10 @@ abstract interface class EngineBackend {
   Future<EngineHello> hello();
 
   /// Loads a local audio file into the engine, storing artifacts in [destDir].
-  Future<EngineLoadResult> loadFile(String path, {required String destDir});
+  Future<EngineLoadResult> loadFile(String path, {required String destDir, int? maxSeconds});
 
   /// Downloads and loads a YouTube URL into the engine, saving `audio.m4a` in [destDir].
-  Future<EngineLoadResult> loadUrl(String url, {required String destDir});
+  Future<EngineLoadResult> loadUrl(String url, {required String destDir, int? maxSeconds});
 
   /// Runs chord, beat, and key detection on the currently loaded track.
   Future<AnalysisResult> analyse();
@@ -605,10 +614,10 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
-  Future<EngineLoadResult> loadFile(String path, {required String destDir}) async {
+  Future<EngineLoadResult> loadFile(String path, {required String destDir, int? maxSeconds}) async {
     final reply = await _request(
       'load',
-      {'path': path, 'dest_dir': destDir},
+      {'path': path, 'dest_dir': destDir, 'max_seconds': ?maxSeconds},
       loadTimeout,
     );
     try {
@@ -621,10 +630,10 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
-  Future<EngineLoadResult> loadUrl(String url, {required String destDir}) async {
+  Future<EngineLoadResult> loadUrl(String url, {required String destDir, int? maxSeconds}) async {
     final reply = await _request(
       'load',
-      {'url': url, 'dest_dir': destDir},
+      {'url': url, 'dest_dir': destDir, 'max_seconds': ?maxSeconds},
       loadTimeout,
     );
     try {
@@ -939,16 +948,16 @@ final class FakeEngine implements EngineBackend {
   }
 
   @override
-  Future<EngineLoadResult> loadFile(String path, {required String destDir}) async {
-    _check('load', {'path': path, 'dest_dir': destDir});
+  Future<EngineLoadResult> loadFile(String path, {required String destDir, int? maxSeconds}) async {
+    _check('load', {'path': path, 'dest_dir': destDir, 'max_seconds': ?maxSeconds});
     emitProgress(EngineProgressStage.decode, 0.5);
     emitProgress(EngineProgressStage.decode, 1.0);
     return loadResult;
   }
 
   @override
-  Future<EngineLoadResult> loadUrl(String url, {required String destDir}) async {
-    _check('load', {'url': url, 'dest_dir': destDir});
+  Future<EngineLoadResult> loadUrl(String url, {required String destDir, int? maxSeconds}) async {
+    _check('load', {'url': url, 'dest_dir': destDir, 'max_seconds': ?maxSeconds});
     emitProgress(EngineProgressStage.download, 0.5);
     emitProgress(EngineProgressStage.download, 1.0);
     emitProgress(EngineProgressStage.decode, 1.0);

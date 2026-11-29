@@ -275,13 +275,17 @@ impl Engine {
             }
             _ => return err(ErrorCode::BadRequest, "load needs either `path` or `url`"),
         };
+        let max_seconds = req.f64_param("max_seconds")?.unwrap_or(decode::DEFAULT_MAX_SECONDS);
+        if !(60.0..=decode::MAX_SECONDS).contains(&max_seconds) {
+            return err(ErrorCode::BadRequest, "`max_seconds` must be in 60..7200");
+        }
         let job = self.begin_job()?;
         let (out, track_slot, player_tx) = (self.out.clone(), self.track.clone(), self.player.sender());
         self.spawn_job(
             "load",
             job,
             req.id.clone(),
-            move |job| load_job(&source, &job.cancel, &out),
+            move |job| load_job(&source, max_seconds, &job.cancel, &out),
             move |(track, pcm)| {
                 let mut v = load_reply(&track);
                 install_track(track, pcm, &player_tx, &track_slot, &mut v);
@@ -322,9 +326,9 @@ impl Engine {
         if !dir.is_absolute() {
             return err(ErrorCode::BadRequest, "`dest_dir` must be an absolute path");
         }
-        let max_seconds = req.f64_param("max_seconds")?.unwrap_or(capture::MAX_CAPTURE_SECONDS);
+        let max_seconds = req.f64_param("max_seconds")?.unwrap_or(capture::DEFAULT_CAPTURE_SECONDS);
         if !(1.0..=capture::MAX_CAPTURE_SECONDS).contains(&max_seconds) {
-            return err(ErrorCode::BadRequest, "`max_seconds` must be in 1..900");
+            return err(ErrorCode::BadRequest, "`max_seconds` must be in 1..7200");
         }
         let stop_on_silence = match req.params.get("stop_on_silence") {
             None | Some(Value::Null) => true,
@@ -808,18 +812,18 @@ enum Source {
 }
 
 /// Download (YouTube), decode and prepare the analysis signal.
-fn load_job(source: &Source, cancel: &AtomicBool, out: &Out) -> EResult<(Track, Vec<f32>)> {
+fn load_job(source: &Source, max_seconds: f64, cancel: &AtomicBool, out: &Out) -> EResult<(Track, Vec<f32>)> {
     let (path, yt_title, reused) = match source {
         Source::File(p) => (p.clone(), None, None),
         Source::Youtube(url, dir) => {
             let mut progress = progress_sender(out.clone(), "download");
-            let d = youtube::download(url, dir, cancel, &mut progress)?;
+            let d = youtube::download_with_limit(url, dir, max_seconds, cancel, &mut progress)?;
             (d.path, d.title, Some(d.reused))
         }
     };
     let mut progress = progress_sender(out.clone(), "decode");
     let mut decode_progress = |f: f64| progress(0.9 * f);
-    let dec = decode::decode_file(&path, cancel, &mut decode_progress)?;
+    let dec = decode::decode_file_with_limit(&path, max_seconds, cancel, &mut decode_progress)?;
     if cancel.load(Ordering::Relaxed) {
         return err(ErrorCode::Cancelled, "cancelled");
     }
@@ -1120,7 +1124,7 @@ mod tests {
         let dir = temp_dir("cap2");
         h.send(r#"{"id":1,"cmd":"capture_start"}"#);
         assert_eq!(h.reply(1)["error"]["code"], json!("bad_request"));
-        h.send(&json!({"id":2,"cmd":"capture_start","dest_dir":dir,"max_seconds":901}).to_string());
+        h.send(&json!({"id":2,"cmd":"capture_start","dest_dir":dir,"max_seconds":7201}).to_string());
         assert_eq!(h.reply(2)["error"]["code"], json!("bad_request"));
         h.send(&json!({"id":3,"cmd":"capture_start","dest_dir":"rel/dir"}).to_string());
         assert_eq!(h.reply(3)["error"]["code"], json!("bad_request"));

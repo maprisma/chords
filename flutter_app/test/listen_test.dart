@@ -11,9 +11,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byKey(const ValueKey('recording')), findsOneWidget);
     expect(find.text('Start the song in your browser now.'), findsOneWidget);
-    expect(w.engine.calls, contains('capture_start 900 true'));
+    expect(w.engine.calls, contains('capture_start 1800 true'));
     await tester.pump(const Duration(seconds: 5));
-    expect(find.text('0:05 / 15:00'), findsOneWidget);
+    expect(find.text('0:05 / 30:00'), findsOneWidget);
     // the fake's levels cycle; the next one is loud (the meter eases to it)
     await tester.pump(const Duration(milliseconds: 210));
     await tester.pump(const Duration(milliseconds: 100));
@@ -77,6 +77,32 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(w.library.list(), isEmpty);
     expect(find.textContaining('Hardly anything'), findsOneWidget);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Settings › Maximum import length defaults to 30 min and updates Listen limit', (tester) async {
+    final w = await openWindow(tester);
+    expect(w.state(tester).model.maxImportMinutes, 30);
+    await tester.tap(find.byKey(const ValueKey('nav-settings')));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const ValueKey('settings-max-import'));
+    await tester.scrollUntilVisible(tile, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    expect(tile, findsOneWidget);
+    await tester.tap(find.descendant(of: tile, matching: find.byType(DropdownButton<int>)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('60 min').last);
+    await tester.pumpAndSettle();
+    expect(w.services.settings.read()['max_import_minutes'], 60);
+    expect(w.state(tester).model.maxImportMinutes, 60);
+
+    await tester.tap(find.byKey(const ValueKey('nav-library')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('listen')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(w.engine.calls, contains('capture_start 3600 true'));
+    await tester.tap(find.byKey(const ValueKey('recording-cancel')));
     await tester.pumpAndSettle();
   });
 }

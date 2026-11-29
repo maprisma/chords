@@ -202,6 +202,16 @@ class ChordsModel extends ChangeNotifier {
   /// Settings › Note names, for parsing pasted sheets and spelling chords.
   NoteNaming get naming => namingOf(services.settings.read()['note_names'] as String?);
 
+  /// Settings › Maximum import length (minutes, default 30, clamped to 15..120).
+  int get maxImportMinutes {
+    final v = services.settings.read()['max_import_minutes'];
+    if (v is int && v >= 1 && v <= 120) return v;
+    return defaultMaxImportMinutes;
+  }
+
+  /// Settings › Maximum import length in seconds.
+  int get maxImportSeconds => maxImportMinutes * 60;
+
   // --- the list -----------------------------------------------------------------------------
   List<LibraryEntry> entries = [];
   String query = '';
@@ -405,7 +415,7 @@ class ChordsModel extends ChangeNotifier {
       );
       j.entryId = entry.id;
       final audio = library.audioFilePath(entry.id) ?? path;
-      final loaded = await engine.loadFile(audio, destDir: library.entryDir(entry.id));
+      final loaded = await engine.loadFile(audio, destDir: library.entryDir(entry.id), maxSeconds: maxImportSeconds);
       if (j.cancelled) return;
       _loaded = entry.id;
       if (entry.hasAudio) entry = library.attachAudioFile(entry.id, entry.audioFile!, durationSeconds: loaded.duration);
@@ -453,7 +463,7 @@ class ChordsModel extends ChangeNotifier {
         source: SongSource(kind: SourceKind.youtube, url: normalized),
       );
       j.entryId = entry.id;
-      final loaded = await engine.loadUrl(normalized, destDir: library.entryDir(entry.id));
+      final loaded = await engine.loadUrl(normalized, destDir: library.entryDir(entry.id), maxSeconds: maxImportSeconds);
       if (j.cancelled) return;
       _loaded = entry.id;
       final title = loaded.title;
@@ -513,7 +523,7 @@ class ChordsModel extends ChangeNotifier {
         _endJob();
         return;
       }
-      await engine.captureStart(destDir: library.entryDir(entry.id), maxSeconds: maxCaptureSeconds, stopOnSilence: true);
+      await engine.captureStart(destDir: library.entryDir(entry.id), maxSeconds: maxImportSeconds, stopOnSilence: true);
       if (j.cancelled) {
         // Cancel came while the recording was starting: make sure it stops
         await engine.captureCancel().catchError((_) {});
@@ -771,7 +781,7 @@ class ChordsModel extends ChangeNotifier {
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 2)));
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 3)));
     final needsBand = analysis != null && analysis!.band == null;
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
@@ -1041,7 +1051,7 @@ class ChordsModel extends ChangeNotifier {
       await _ensureLoaded(id);
       if (_disposed || _melodyCancelled || currentId != id || busy) return;
       final needsMelody = initial.melody == null ||
-          (initial.melody!.notes.length >= 20 && (initial.melody!.instruments.isEmpty || initial.melody!.version < 2));
+          (initial.melody!.notes.length >= 20 && (initial.melody!.instruments.isEmpty || initial.melody!.version < 3));
       final Melody? m = needsMelody ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
       if (_disposed || _melodyCancelled) return;
       BandAnalysis? b;

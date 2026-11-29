@@ -159,7 +159,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 2;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 3;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
@@ -1112,27 +1112,29 @@ fn extract_timbre(
     let dur_s = len as f32 * frame_ms / 1000.0;
     let mut pk_idx = a;
     let mut pk_val = 0.0f32;
-    let mut sum_psal = 0.0f32;
     for t in a..b {
-        sum_psal += psal[t];
         if psal[t] > pk_val {
             pk_val = psal[t];
             pk_idx = t;
         }
     }
-    let mean_psal = sum_psal / len as f32;
     // Attack time: first frame reaching 85% of peak salience.
     let thr = pk_val * 0.85;
     let rise_idx = (a..b).find(|&t| psal[t] >= thr).unwrap_or(pk_idx);
     let attack_ms = (rise_idx - a) as f32 * frame_ms;
 
-    // Sustain slope (dB/s) from peak to min(b-1, pk + 400ms).
-    let tail_end = (pk_idx + frames_for(400)).min(b - 1);
-    let sustain_db_s = if tail_end > pk_idx {
-        let dt = (tail_end - pk_idx) as f32 * frame_ms / 1000.0;
-        let p0 = psal[pk_idx].max(1e-6);
-        let p1 = psal[tail_end].max(1e-6);
-        20.0 * (p1 / p0).log10() / dt.max(0.02)
+    // Sustain slope (dB/s) measured strictly inside the steady body of notes >= 240 ms,
+    // excluding the final 2 release frames so note-off silence never fakes plucked decay.
+    let body_end = (pk_idx + frames_for(450)).min(b.saturating_sub(2));
+    let sustain_db_s = if len >= 12 && body_end >= pk_idx + 6 {
+        let body_len = body_end - pk_idx;
+        let mid = pk_idx + body_len / 2;
+        let mut h1: Vec<f32> = psal[pk_idx..mid].to_vec();
+        let mut h2: Vec<f32> = psal[mid..body_end].to_vec();
+        let p0 = median(&mut h1).max(1e-6);
+        let p1 = median(&mut h2).max(1e-6);
+        let dt = (body_len as f32 * 0.5) * frame_ms / 1000.0;
+        (20.0 * (p1 / p0).log10() / dt.max(0.06)).clamp(-30.0, 15.0)
     } else {
         0.0
     };
@@ -1174,7 +1176,9 @@ fn extract_timbre(
     NoteTimbre {
         midi,
         dur_s,
-        weight: mean_psal.max(0.05) * dur_s.sqrt().max(0.25),
+        // Duration-scaled weight (seconds) so phrase Viterbi switch costs stay calibrated
+        // regardless of raw salience scale.
+        weight: dur_s.clamp(0.08, 1.5),
         attack_ms,
         sustain_db_s,
         tilt_drop_db,
@@ -1267,8 +1271,8 @@ fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
         flt += 1.1;
         g -= 0.6;
         k -= 1.0;
-    } else if tb.dur_s >= 0.14 && tb.attack_ms <= 22.0 && tb.attacked && tb.sustain_db_s <= -5.0 {
-        g += 1.1;
+    } else if tb.dur_s >= 0.24 && tb.attack_ms <= 22.0 && tb.attacked && tb.sustain_db_s <= -5.0 {
+        g += 1.15;
         k += 0.45;
         v -= 0.7;
         sax -= 0.9;
@@ -1281,25 +1285,27 @@ fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
         flt += 0.45;
     }
 
-    // 3. Sustain & harmonic profile (most informative on held notes >= 160 ms).
-    if tb.dur_s >= 0.16 {
-        if tb.sustain_db_s >= -3.5 {
-            v += 1.35;
-            sax += 1.1;
-            trp += 1.1;
-            flt += 1.1;
-            g -= 0.35;
-        } else if tb.sustain_db_s <= -8.5 {
-            g += 1.25;
-            v -= 1.0;
-            sax -= 1.4;
-            trp -= 1.4;
-            flt -= 1.4;
+    // 3. Sustain & harmonic profile (most informative on held notes >= 200 ms).
+    if tb.dur_s >= 0.20 {
+        if tb.dur_s >= 0.24 {
+            if tb.sustain_db_s >= -3.2 {
+                v += 1.35;
+                sax += 1.1;
+                trp += 1.1;
+                flt += 1.1;
+                g -= 0.35;
+            } else if tb.sustain_db_s <= -8.0 {
+                g += 1.35;
+                v -= 1.05;
+                sax -= 1.4;
+                trp -= 1.4;
+                flt -= 1.4;
+            }
         }
-        if tb.tilt_drop_db <= 2.4 && tb.upper_ratio >= 0.22 {
-            v += 1.2;
-        } else if tb.tilt_drop_db >= 5.5 {
-            g += 1.15;
+        if tb.tilt_drop_db <= 2.2 && tb.upper_ratio >= 0.22 {
+            v += 1.15;
+        } else if tb.tilt_drop_db >= 4.5 {
+            g += 1.25;
             v -= 1.0;
             sax -= 1.2;
             trp -= 1.4;
@@ -1344,7 +1350,7 @@ fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
         }
     }
 
-    // 4. Vibrato vs bend vs fixed-pitch grid.
+    // 4. Vibrato vs expressive pitch slides vs fixed-pitch grid.
     if tb.vib_score >= 0.28 {
         v += 1.8;
         sax += 0.9;
@@ -1352,12 +1358,11 @@ fn note_instrument_scores(tb: &NoteTimbre) -> [f32; N_INST] {
         k -= 1.5;
     }
     if tb.bent {
-        g += 1.1;
+        // Both guitars (bends) and violins/winds (slides/glissandi) bend pitch; keys cannot.
+        g += 0.35;
+        v += 0.25;
         sax += 0.3;
         k -= 2.0;
-        if tb.midi < 74.0 {
-            v -= 0.7;
-        }
     } else if tb.dur_s >= 0.18 && tb.grid >= 0.92 && tb.vib_score < 0.10 && tb.attack_ms <= 24.0 {
         k += 1.3;
     } else {
@@ -1440,8 +1445,10 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
         ph_scores.push(s);
     }
 
-    // 2. Phrase-level Viterbi with moderate switch cost (lower on big pitch leaps between phrases).
-    const BASE_SWITCH_COST: f32 = 3.2;
+    // 2. Phrase-level Viterbi: smooth within the same register, but allow near-free
+    // instrument switches across octave+ register leaps (duets where low guitar chords
+    // and high violin/wind melody phrases alternate in the single-f0 stream).
+    const BASE_SWITCH_COST: f32 = 2.6;
     let m = phrases.len();
     let mut dp = vec![[f32::NEG_INFINITY; N_INST]; m];
     let mut back = vec![[0usize; N_INST]; m];
@@ -1450,9 +1457,11 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
         let med_prev = phrase_median_midi(&phrases[i - 1], notes);
         let med_cur = phrase_median_midi(&phrases[i], notes);
         let gap = (notes[phrases[i][0]].start - notes[*phrases[i - 1].last().unwrap()].end).max(0.0) as f32;
-        // Switching instruments is much more likely across a large register leap or long pause.
-        let switch_cost = if (med_cur - med_prev).abs() >= 10.0 || gap >= 1.5 {
-            BASE_SWITCH_COST * 0.55
+        let leap = (med_cur - med_prev).abs();
+        let switch_cost = if leap >= 12.0 {
+            0.65
+        } else if leap >= 8.0 || gap >= 1.5 {
+            BASE_SWITCH_COST * 0.45
         } else {
             BASE_SWITCH_COST
         };
@@ -1496,17 +1505,17 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
             if st == 1 && tb.midi >= 74.0 {
                 violin_high += 1;
             }
-            if tb.dur_s >= 0.18 {
+            if tb.dur_s >= 0.24 {
                 total_held += 1;
                 if tb.sustain_db_s <= -5.5 && tb.tilt_drop_db >= 3.5 && !tb.swell {
                     total_plucked += 1;
                 }
                 held_cnt[st] += 1;
                 let matches = match st {
-                    1 => tb.swell || tb.vib_score >= 0.25 || (tb.sustain_db_s >= -3.8 && tb.tilt_drop_db <= 2.8),
-                    2 => tb.sustain_db_s >= -3.8 && tb.h2_h3_share >= 0.42 && tb.upper_ratio >= 0.20 && tb.upper_ratio <= 0.75 && tb.tilt_drop_db <= 2.5,
-                    3 => tb.sustain_db_s >= -3.8 && tb.upper_ratio >= 0.68 && tb.tilt_drop_db <= 0.8 && tb.h1_share <= 0.38,
-                    4 => tb.sustain_db_s >= -4.0 && tb.h1_share >= 0.60 && tb.upper_ratio <= 0.22,
+                    1 => tb.swell || tb.vib_score >= 0.25 || (tb.sustain_db_s >= -3.2 && tb.tilt_drop_db <= 2.2),
+                    2 => tb.sustain_db_s >= -3.5 && tb.h2_h3_share >= 0.42 && tb.upper_ratio >= 0.20 && tb.upper_ratio <= 0.75 && tb.tilt_drop_db <= 2.5,
+                    3 => tb.sustain_db_s >= -3.5 && tb.upper_ratio >= 0.68 && tb.tilt_drop_db <= 0.8 && tb.h1_share <= 0.38,
+                    4 => tb.sustain_db_s >= -3.8 && tb.h1_share >= 0.60 && tb.upper_ratio <= 0.22,
                     5 => tb.grid >= 0.90 && !tb.bent && tb.vib_score < 0.12,
                     _ => true,
                 };
@@ -1518,21 +1527,22 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     }
 
     // Pure solo-guitar guard + song-level share gate:
-    // Each non-guitar instrument needs >= 18 notes, >= 4.0 s duration, AND either >= 10% of the
-    // song's melodic notes (or >= 12 s total) plus its acoustic timbre signature, so an overdriven
+    // Each non-guitar instrument needs >= 18 notes, >= 4.0 s duration, AND >= 10% of the
+    // song's melodic notes (or >= 15 s & >= 8%) plus its acoustic timbre signature, so an overdriven
     // solo electric guitar lesson never leaks stray Violin/Wind notes while real multi-instrument
     // solos (e.g. Jean-Luc Ponty violin in Lotus Feet) come through cleanly across the whole track.
     let total_music = music_idx.len().max(1);
     let has_presence = |c: usize| {
         n_cnt[c] >= 18
             && dur_sum[c] >= 4.0
-            && (n_cnt[c] * 100 >= total_music * 10 || dur_sum[c] >= 12.0)
+            && (n_cnt[c] * 100 >= total_music * 10 || (dur_sum[c] >= 15.0 && n_cnt[c] * 100 >= total_music * 8))
     };
     let single_plucked_guitar = total_held >= 20 && total_plucked * 100 >= total_held * 75 && violin_high < 12;
 
     let allow_violin = !single_plucked_guitar
         && has_presence(1)
-        && ((violin_high * 100 >= n_cnt[1] * 15) || (held_cnt[1] >= 8 && sig_cnt[1] * 100 >= held_cnt[1] * 30));
+        && ((violin_high >= 14 && violin_high * 100 >= n_cnt[1] * 15)
+            || (held_cnt[1] >= 10 && sig_cnt[1] * 100 >= held_cnt[1] * 55 && violin_high >= 6));
     let allow_sax = !single_plucked_guitar && has_presence(2) && held_cnt[2] >= 8 && sig_cnt[2] * 100 >= held_cnt[2] * 55;
     let allow_trumpet = !single_plucked_guitar && has_presence(3) && held_cnt[3] >= 8 && sig_cnt[3] * 100 >= held_cnt[3] * 55;
     let allow_flute = !single_plucked_guitar && has_presence(4) && held_cnt[4] >= 8 && sig_cnt[4] * 100 >= held_cnt[4] * 65;
@@ -1563,8 +1573,10 @@ fn classify_solo_instruments(notes: &mut [Note], timbres: &[NoteTimbre]) {
     }
 
     // 4. Multi-guitar split (Guitar 1 vs Guitar 2) when two genuinely contrasting guitar timbres
-    // coexist (e.g. warm acoustic rhythm/solo vs bright electric lead guitar).
-    split_multiple_guitars(notes, timbres, &phrases, &phrase_inst);
+    // coexist (e.g. warm acoustic rhythm/solo vs bright electric lead guitar) on guitar-focused tracks.
+    if !(allow_violin || allow_sax || allow_trumpet || allow_flute || allow_keys) {
+        split_multiple_guitars(notes, timbres, &phrases, &phrase_inst);
+    }
 }
 
 /// Splits Guitar phrases into `Guitar1` and `Guitar2` only when two cleanly separated guitar

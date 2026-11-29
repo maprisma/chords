@@ -67,7 +67,7 @@ const supportedAudioExtensions = {
 
 const _maxMetaBytes = 2 * 1024 * 1024;
 const _maxAnalysisBytes = 16 * 1024 * 1024;
-const _maxAudioCopyBytes = 100 * 1024 * 1024;
+const _maxAudioCopyBytes = 350 * 1024 * 1024;
 
 final _validEntryId = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
 final _youtubeIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
