@@ -264,7 +264,7 @@ class ChordsHomeState extends State<ChordsHome> {
       ..showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          margin: EdgeInsets.fromLTRB(16, 0, 16, section == Section.practice ? 76 : 16),
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           content: Text(n.text),
           duration: n.sticky ? const Duration(hours: 1) : (n.action == null ? const Duration(seconds: 7) : const Duration(seconds: 12)),
           showCloseIcon: true,
@@ -484,8 +484,9 @@ class ChordsHomeState extends State<ChordsHome> {
       bindings: shortcuts,
       child: Focus(
         autofocus: true,
-        child: Scaffold(
-          body: DropTarget(
+        child: Material(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: DropTarget(
             onDragEntered: (_) => setState(() => dragging = true),
             onDragExited: (_) => setState(() => dragging = false),
             onDragDone: dropped,
@@ -514,7 +515,13 @@ class ChordsHomeState extends State<ChordsHome> {
                       onOpen: open,
                       onAppearance: (v) => widget.onSetting('appearance', v),
                     ),
-                    Expanded(child: _page()),
+                    // Practice owns its own Scaffold (with the play line in bottomNavigationBar)
+                    // so floating SnackBars stay inside the page and always clear the play line.
+                    Expanded(
+                      child: section == Section.practice
+                          ? _page()
+                          : Scaffold(backgroundColor: Colors.transparent, body: _page()),
+                    ),
                   ],
                 ),
                 if (dragging)

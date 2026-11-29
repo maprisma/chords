@@ -232,7 +232,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     final p = c;
     final m = widget.model;
     final sheet = m.sheet;
-    if (p == null || sheet == null) return const SizedBox.shrink();
+    if (p == null || sheet == null) return const Scaffold(backgroundColor: Colors.transparent, body: SizedBox.shrink());
     final subtitle = [
       if (p.loading) tr('Starting…'),
       if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
@@ -242,67 +242,72 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     return Focus(
       focusNode: focus,
       onKeyEvent: _key,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          WindowHeader(
-            title: trf('Practice: {0}', [m.base!.title.isEmpty ? (m.current?.title ?? '') : m.base!.title]),
-            subtitle: subtitle.isEmpty ? null : subtitle,
-            tr: tr,
-            backKey: const ValueKey('practice-back'),
-            onBack: widget.onBack,
-          ),
-          Expanded(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: p.timeline.isEmpty
-                      ? Center(child: Text(tr('This song has no chords to practise yet.'), key: const ValueKey('practice-empty')))
-                      : m.practiceView == PracticeView.timeline
-                      ? TimelineView(
-                          key: const ValueKey('timeline-view'),
-                          controller: p,
-                          model: m,
-                          noteNames: noteNames,
-                          leftHanded: leftHanded,
-                          showTooltips: showTimelineTooltips,
-                          onHideTooltips: _hideTimelineTooltips,
-                        )
-                      : ValueListenableBuilder<double>(valueListenable: p.position, builder: (context, t, _) => _stage(context, p, t)),
-                ),
-                // the count-in: the bar's beats, big, over the lanes
-                if (countingIn)
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WindowHeader(
+              title: trf('Practice: {0}', [m.base!.title.isEmpty ? (m.current?.title ?? '') : m.base!.title]),
+              subtitle: subtitle.isEmpty ? null : subtitle,
+              tr: tr,
+              backKey: const ValueKey('practice-back'),
+              onBack: widget.onBack,
+            ),
+            Expanded(
+              child: Stack(
+                children: [
                   Positioned.fill(
-                    child: IgnorePointer(
-                      child: Center(
-                        child: Container(
-                          key: const ValueKey('practice-count-in'),
-                          padding: const EdgeInsets.symmetric(horizontal: AppSpace.xl, vertical: AppSpace.lg),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.surfaceContainerHigh.withValues(alpha: .94),
-                            borderRadius: BorderRadius.circular(corners(context)),
-                            border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(tr('Count-in'), style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                              Text('$countBeat', style: Theme.of(context).textTheme.displayMedium?.copyWith(fontWeight: FontWeight.w700, color: accentText(context), fontFeatures: const [FontFeature.tabularFigures()])),
-                            ],
+                    child: p.timeline.isEmpty
+                        ? Center(child: Text(tr('This song has no chords to practise yet.'), key: const ValueKey('practice-empty')))
+                        : m.practiceView == PracticeView.timeline
+                        ? TimelineView(
+                            key: const ValueKey('timeline-view'),
+                            controller: p,
+                            model: m,
+                            noteNames: noteNames,
+                            leftHanded: leftHanded,
+                            showTooltips: showTimelineTooltips,
+                            onHideTooltips: _hideTimelineTooltips,
+                          )
+                        : ValueListenableBuilder<double>(valueListenable: p.position, builder: (context, t, _) => _stage(context, p, t)),
+                  ),
+                  // the count-in: the bar's beats, big, over the lanes
+                  if (countingIn)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Center(
+                          child: Container(
+                            key: const ValueKey('practice-count-in'),
+                            padding: const EdgeInsets.symmetric(horizontal: AppSpace.xl, vertical: AppSpace.lg),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.surfaceContainerHigh.withValues(alpha: .94),
+                              borderRadius: BorderRadius.circular(corners(context)),
+                              border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(tr('Count-in'), style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                                Text('$countBeat', style: Theme.of(context).textTheme.displayMedium?.copyWith(fontWeight: FontWeight.w700, color: accentText(context), fontFeatures: const [FontFeature.tabularFigures()])),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-          // a very low window: the controls take at most part of the height and scroll
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: max(96.0, MediaQuery.sizeOf(context).height * .4)),
-            child: SingleChildScrollView(key: const ValueKey('practice-transport'), child: _transport(context, p)),
-          ),
-        ],
+          ],
+        ),
+        // a very low window: the controls take at most part of the height and scroll; in
+        // bottomNavigationBar so any floating SnackBar (even one still open from Library) sits
+        // cleanly above the play line instead of covering it
+        bottomNavigationBar: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: max(96.0, MediaQuery.sizeOf(context).height * .4)),
+          child: SingleChildScrollView(key: const ValueKey('practice-transport'), child: _transport(context, p)),
+        ),
       ),
     );
   }
@@ -571,7 +576,8 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
         builder: (context, box) {
           final textScale = MediaQuery.textScalerOf(context).scale(1);
           final times = box.maxWidth >= 520 * textScale;
-          final singleLine = box.maxWidth >= 1380 * textScale;
+          // 5 presets in wide range make SegmentedButton ~300 px wider (equal-width segments)
+          final singleLine = box.maxWidth >= (p.range.presets.length > 3 ? 1920 : 1600) * textScale;
           final playOnSeekLine = box.maxWidth >= 680 * textScale;
 
           final playButtonList = <Widget>[

@@ -85,14 +85,53 @@ static FlValue* window_geometry(GtkWindow* window) {
   GdkWindowState state = gdk_window != nullptr ? gdk_window_get_state(gdk_window) : (GdkWindowState)0;
   // Hyprland reports every window as maximised and tiled, floating ones too: there only full
   // screen means the size isn't the user's (the maprisma-app rule).
+  GdkWindowState tiled = (GdkWindowState)(GDK_WINDOW_STATE_TILED | GDK_WINDOW_STATE_TOP_TILED |
+      GDK_WINDOW_STATE_RIGHT_TILED | GDK_WINDOW_STATE_BOTTOM_TILED | GDK_WINDOW_STATE_LEFT_TILED);
   GdkWindowState busy = (GdkWindowState)(GDK_WINDOW_STATE_FULLSCREEN |
-      (maprisma_on_hyprland() ? 0 : (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_TILED)));
+      (maprisma_on_hyprland() ? 0 : (GDK_WINDOW_STATE_MAXIMIZED | tiled)));
   gboolean free = gtk_widget_get_visible(GTK_WIDGET(window)) && (state & busy) == 0;
   FlValue* map = fl_value_new_map();
   fl_value_set_string_take(map, "width", fl_value_new_int(width));
   fl_value_set_string_take(map, "height", fl_value_new_int(height));
   fl_value_set_string_take(map, "free", fl_value_new_bool(free));
   return map;
+}
+
+// --- the header bar's colours ----------------------------------------------------
+
+// "#rrggbb" or null.
+static const gchar* hex_arg(FlValue* map, const gchar* key) {
+  FlValue* v = fl_value_lookup_string(map, key);
+  if (v == nullptr || fl_value_get_type(v) != FL_VALUE_TYPE_STRING) return nullptr;
+  const gchar* s = fl_value_get_string(v);
+  if (strlen(s) != 7 || s[0] != '#') return nullptr;
+  for (int i = 1; i < 7; i++) {
+    if (!g_ascii_isxdigit(s[i])) return nullptr;
+  }
+  return s;
+}
+
+// GTK draws the header bar with the GTK theme's colours, read once at start (colors.css written
+// by kde-gtk-config, COSMIC Settings or Maprisma Theme): a theme changed while the window is
+// open, or an in-app appearance/skin switch, would otherwise leave stale colours in it.
+static void set_header_colors(const gchar* bg, const gchar* fg, const gchar* border) {
+  static GtkCssProvider* provider = nullptr;
+  GdkScreen* screen = gdk_screen_get_default();
+  if (screen == nullptr) return;
+  if (provider == nullptr) {
+    provider = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_screen(screen, GTK_STYLE_PROVIDER(provider),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  }
+  g_autofree gchar* css = g_strdup_printf(
+      "headerbar, headerbar:backdrop, .titlebar, .titlebar:backdrop {"
+      " background: %s; background-image: none; color: %s;"
+      " border-color: %s; box-shadow: none; }"
+      " headerbar .title, headerbar button, headerbar button image {"
+      " color: %s; }"
+      " headerbar:backdrop .title, headerbar:backdrop button { color: alpha(%s, 0.7); }",
+      bg, fg, border, fg, fg);
+  gtk_css_provider_load_from_data(provider, css, -1, nullptr);
 }
 
 static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
@@ -104,6 +143,17 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
       g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
                    fl_value_get_bool(args), nullptr);
+    } else if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      // {dark, background, foreground, border}: light/dark and the header's own colours.
+      FlValue* dark = fl_value_lookup_string(args, "dark");
+      if (dark != nullptr && fl_value_get_type(dark) == FL_VALUE_TYPE_BOOL) {
+        g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
+                     fl_value_get_bool(dark), nullptr);
+      }
+      const gchar* bg = hex_arg(args, "background");
+      const gchar* fg = hex_arg(args, "foreground");
+      const gchar* border = hex_arg(args, "border");
+      if (bg != nullptr && fg != nullptr) set_header_colors(bg, fg, border != nullptr ? border : bg);
     }
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "hide") == 0) {

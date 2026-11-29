@@ -8,8 +8,9 @@ typedef UriOpener = Future<bool> Function(String uri);
 Future<bool> openUriWithPortal(String uri) async {
   final u = Uri.tryParse(uri);
   if (u == null || (u.scheme != 'https' && u.scheme != 'http')) return false;
-  final client = DBusClient.session();
+  DBusClient? client;
   try {
+    client = DBusClient.session();
     await client.callMethod(
       destination: 'org.freedesktop.portal.Desktop',
       path: DBusObjectPath('/org/freedesktop/portal/desktop'),
@@ -22,6 +23,6 @@ Future<bool> openUriWithPortal(String uri) async {
   } on Object {
     return false;
   } finally {
-    await client.close();
+    await client?.close();
   }
 }

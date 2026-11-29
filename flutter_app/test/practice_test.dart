@@ -148,4 +148,104 @@ void main() {
     expect(ring.shouldRepaint(CountdownRingPainter(progress: .5, color: Colors.blue, track: Colors.grey)), isFalse);
     expect(ring.shouldRepaint(CountdownRingPainter(progress: .6, color: Colors.blue, track: Colors.grey)), isTrue);
   });
+
+  testWidgets('a SnackBar opened in Library moves above the Practice play line and stays off the sidebar', (tester) async {
+    late String doomed, kept;
+    final w = await openWindow(
+      tester,
+      size: const Size(1600, 900),
+      before: (w) {
+        doomed = addSheet(w, text: '{title: Doomed Song}\n{tempo: 120}\n[G]a [C]b\n');
+        kept = addSheet(w, text: '{title: Kept Song}\n{tempo: 120}\n[Em]a [D]b\n');
+      },
+    );
+    // delete one song on Library so the 12 s Undo SnackBar is showing
+    w.state(tester).model.delete(doomed);
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
+
+    // open another song in Practice while the SnackBar is still up
+    await w.state(tester).model.open(kept);
+    w.state(tester).home.currentState!.open(Section.practice);
+    await tester.pumpAndSettle();
+
+    final snack = tester.getRect(find.byType(SnackBar));
+    final transport = tester.getRect(find.byKey(const ValueKey('practice-transport')));
+    final sidebar = tester.getRect(find.byKey(const ValueKey('sidebar')));
+    expect(snack.bottom, lessThanOrEqualTo(transport.top));
+    expect(snack.left, greaterThanOrEqualTo(sidebar.right));
+
+    // the play line is completely clickable while the SnackBar is visible
+    await tester.tap(find.byKey(const ValueKey('practice-play')));
+    await tester.pump();
+    expect(w.state(tester).model.practice!.playing, isTrue);
+    await tester.tap(find.byKey(const ValueKey('practice-play')));
+    await tester.pump();
+
+    // Undo still works from Practice
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(w.library.get(doomed), isNotNull);
+  });
+
+  testWidgets('a SnackBar on Practice clears a two-line play bar on narrower windows too', (tester) async {
+    late String id;
+    final w = await openWindow(
+      tester,
+      size: const Size(1000, 720),
+      before: (w) => id = addSheet(w, text: '{title: Narrow}\n{tempo: 120}\n[G]a [C]b [D]c\n'),
+    );
+    await w.state(tester).model.open(id);
+    w.state(tester).home.currentState!.open(Section.practice);
+    await tester.pumpAndSettle();
+
+    w.state(tester).model.notice('Timeline tooltips hidden.');
+    await tester.pumpAndSettle();
+
+    final snack = tester.getRect(find.byType(SnackBar));
+    final transport = tester.getRect(find.byKey(const ValueKey('practice-transport')));
+    final sidebar = tester.getRect(find.byKey(const ValueKey('sidebar')));
+    expect(transport.height, greaterThan(76)); // wrapped to two lines
+    expect(snack.bottom, lessThanOrEqualTo(transport.top));
+    expect(snack.left, greaterThanOrEqualTo(sidebar.right));
+
+    // Play button on the top row of the two-line transport stays clickable
+    await tester.tap(find.byKey(const ValueKey('practice-play')));
+    await tester.pump();
+    expect(w.state(tester).model.practice!.playing, isTrue);
+    await tester.tap(find.byKey(const ValueKey('practice-play')));
+    await tester.pumpAndSettle();
+
+    // dark snackBarTheme sets visible closeIconColor and actionTextColor
+    final theme = Theme.of(tester.element(find.byType(SnackBar)));
+    expect(theme.snackBarTheme.closeIconColor, theme.colorScheme.onSurfaceVariant);
+    expect(theme.snackBarTheme.actionTextColor, isNotNull);
+  });
+
+  testWidgets('normal and wide speed ranges never overflow and keep the seek slider spacious across widths', (tester) async {
+    late String id;
+    for (final (range, widths) in [
+      ('normal', [1380.0, 1664.0, 1880.0]),
+      ('wide', [1380.0, 1664.0, 1984.0, 2200.0]),
+    ]) {
+      for (final width in widths) {
+        final w = await openWindow(
+          tester,
+          size: Size(width, 820),
+          settings: {'practice_speed_range': range, 'language': 'de', 'sidebar_collapsed': true},
+          before: (w) => id = addSheet(w, text: '{title: Wide}\n{tempo: 120}\n[G]a [C]b [D]c [Em]d\n'),
+        );
+        await w.state(tester).model.open(id);
+        w.state(tester).home.currentState!.open(Section.practice);
+        await tester.pumpAndSettle();
+        await w.state(tester).model.practice!.setLoopRange(0.0, 4.0);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'range=$range width=$width');
+        final slider = tester.getRect(find.byKey(const ValueKey('practice-seek')));
+        // Even with wide Ahem test glyphs + German labels + active loop, the slider stays usable
+        expect(slider.width, greaterThanOrEqualTo(80), reason: 'range=$range width=$width');
+      }
+    }
+  });
 }

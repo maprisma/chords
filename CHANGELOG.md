@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.1 (2026-11-29)
+
+- **Practice bottom play line (`home.dart`, `practice_page.dart`, `theme.dart`):**
+  - Floating notices (`SnackBar`) — including one already open from the Library such as Delete › *Undo* when switching straight to Practice — now live inside the page pane and always sit cleanly above the Practice bottom play line (`Scaffold.bottomNavigationBar`), clearing both single-line and wrapped two-line transport bars without covering the play controls or the left sidebar.
+  - Raised the single-line transport width threshold for the 5-preset wide speed range so the seek slider stays spacious alongside all controls.
+  - Styled `SnackBarThemeData` with explicit `closeIconColor` (`onSurfaceVariant`), `actionTextColor` and 16 px `insetPadding`, making the close `×` icon clearly visible in dark mode too.
+- **KDE Plasma & COSMIC compatibility (`my_application.cc`, `app.dart`, `window.dart`, `open_uri.dart`, `bar/src/applet/main.rs`):**
+  - GTK3 header bar now follows live KDE/COSMIC palette changes, Light/Dark toggles and App Skins via a `GtkCssProvider` (`titlebar` sends `{dark, background, foreground, border}`), instead of staying stuck on startup `colors.css`.
+  - `window_geometry` checks GTK3's per-edge tiling state flags (`TOP/RIGHT/BOTTOM/LEFT_TILED`) alongside `TILED` for KDE/COSMIC edge tiling.
+  - `openUriWithPortal` guards `DBusClient.session()` inside `try` so a missing or malformed session bus address returns `false` cleanly instead of throwing.
+  - COSMIC panel applet adapts its tooltip position to the panel anchor (`Top`/`Bottom`/`Left`/`Right`).
+- **Tests:** app 288 (+3 regression tests in `practice_test.dart`), core 234.
+
 ## 1.4.0 (2026-11-29)
 
 The **Library** can be filtered and grouped by **artist, style and your own categories**, with scrollable group cards for big libraries; and an optional **Practice speed range** (50–100 % stays the default, 40–120 % can be chosen in Settings).

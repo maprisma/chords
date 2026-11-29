@@ -90,7 +90,13 @@ impl cosmic::Application for Applet {
             .padding(if horizontal { [0, padding] } else { [padding, 0] })
             .on_press_down(Message::Toggle)
             .class(theme::Button::AppletIcon);
-        autosize::autosize(cosmic::widget::tooltip(button, text::body(state::status_line(self.shown)), cosmic::widget::tooltip::Position::Bottom), AUTOSIZE_ID.clone()).into()
+        let tooltip_pos = match self.core.applet.anchor {
+            PanelAnchor::Top => cosmic::widget::tooltip::Position::Bottom,
+            PanelAnchor::Bottom => cosmic::widget::tooltip::Position::Top,
+            PanelAnchor::Left => cosmic::widget::tooltip::Position::Right,
+            PanelAnchor::Right => cosmic::widget::tooltip::Position::Left,
+        };
+        autosize::autosize(cosmic::widget::tooltip(button, text::body(state::status_line(self.shown)), tooltip_pos), AUTOSIZE_ID.clone()).into()
     }
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {

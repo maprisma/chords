@@ -187,7 +187,14 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
 
   void _titlebar() {
     final platform = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    AppWindow.titlebar(theme(platform, 12).brightness == Brightness.dark);
+    final t = theme(platform, 12);
+    final s = t.colorScheme;
+    AppWindow.titlebar(
+      t.brightness == Brightness.dark,
+      background: colorToHex(s.surface),
+      foreground: colorToHex(s.onSurface),
+      border: colorToHex(s.outlineVariant),
+    );
   }
 
   /// A second start's words: `--page <name>`, a file or a link to import.

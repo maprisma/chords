@@ -54,6 +54,7 @@ abstract final class AppWindow {
 
   static Future<void> title(String text) => _channel.title(text);
 
-  /// The title bar follows the palette (dark or light).
-  static Future<void> titlebar(bool dark) => _channel.titlebar(dark);
+  /// The title bar follows the palette (dark or light, plus live GTK header bar colours).
+  static Future<void> titlebar(bool dark, {String? background, String? foreground, String? border}) =>
+      _channel.titlebar(dark, background: background, foreground: foreground, border: border);
 }
