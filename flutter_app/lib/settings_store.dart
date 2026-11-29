@@ -27,6 +27,7 @@ const settingDefaults = <String, Object?>{
   'timeline_bass': true,
   'timeline_drums': true,
   'timeline_split': false,
+  'timeline_tooltips': true,
   'sheet_diagrams': true,
   'sheet_chords': true,
   'sheet_solo': true,
@@ -70,6 +71,7 @@ final class SettingsStore {
         'timeline_bass' ||
         'timeline_drums' ||
         'timeline_split' ||
+        'timeline_tooltips' ||
         'sheet_diagrams' ||
         'sheet_chords' ||
         'sheet_solo' => v is bool,

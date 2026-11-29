@@ -1707,6 +1707,7 @@ class PracticeController extends ChangeNotifier {
   Map<String, List<MelodyNote>> melodyByInstrument = const {};
   List<ViolinNote> violinNotes = const [];
   List<bool> violinInTalk = const [];
+  final Map<String, List<(double, double)>> _activitySpansCache = {};
 
   /// Beats per bar (4/4).
   static const beatsPerBar = 4;
@@ -1848,6 +1849,7 @@ class PracticeController extends ChangeNotifier {
     tabByInstrument = tabsMap;
     inTalkByInstrument = talksMap;
     melodyByInstrument = melMap;
+    _activitySpansCache.clear();
 
     // Reset filter if the previously selected instrument is no longer available.
     final validChannels = audioChannels.toSet();
@@ -1906,6 +1908,8 @@ class PracticeController extends ChangeNotifier {
 
   /// Merged contiguous active time spans `(start, end)` where [instrument] plays (gap <= 2.2 s).
   List<(double, double)> activitySpansFor(String instrument) {
+    final cached = _activitySpansCache[instrument];
+    if (cached != null) return cached;
     final raw = <(double, double)>[];
     if (instrument == 'all') {
       for (final n in tab) {
@@ -1932,7 +1936,10 @@ class PracticeController extends ChangeNotifier {
         raw.add((n.start, n.end));
       }
     }
-    if (raw.isEmpty) return const [];
+    if (raw.isEmpty) {
+      _activitySpansCache[instrument] = const [];
+      return const [];
+    }
     raw.sort((a, b) => a.$1.compareTo(b.$1));
     final out = <(double, double)>[raw.first];
     for (var i = 1; i < raw.length; i++) {
@@ -1944,6 +1951,7 @@ class PracticeController extends ChangeNotifier {
         out.add((s, e));
       }
     }
+    _activitySpansCache[instrument] = out;
     return out;
   }
 

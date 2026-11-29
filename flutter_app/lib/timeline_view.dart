@@ -159,11 +159,21 @@ class TimelineClock extends ChangeNotifier {
 }
 
 class TimelineView extends StatefulWidget {
-  const TimelineView({super.key, required this.controller, required this.model, required this.noteNames, this.leftHanded = false});
+  const TimelineView({
+    super.key,
+    required this.controller,
+    required this.model,
+    required this.noteNames,
+    this.leftHanded = false,
+    this.showTooltips = true,
+    this.onHideTooltips,
+  });
   final PracticeController controller;
   final ChordsModel model;
   final NoteNaming noteNames;
   final bool leftHanded;
+  final bool showTooltips;
+  final VoidCallback? onHideTooltips;
 
   @override
   State<TimelineView> createState() => TimelineViewState();
@@ -890,12 +900,13 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             ),
             if (isEmptyFor(inst))
               _melodyEmptyOverlay(context, primaryKey: idx == 0)
-            else
+            else if (widget.showTooltips)
               _EmptyWindowJumpOverlay(
                 clock: clock,
                 seconds: seconds,
                 instrument: inst,
                 onJump: _seek,
+                onHide: widget.onHideTooltips,
                 primaryKey: idx == 0,
               ),
           ],
@@ -970,12 +981,13 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
               ),
               if (soloEmpty)
                 _melodyEmptyOverlay(context, primaryKey: true)
-              else if (soloInst != 'all')
+              else if (soloInst != 'all' && widget.showTooltips)
                 _EmptyWindowJumpOverlay(
                   clock: clock,
                   seconds: seconds,
                   instrument: soloInst,
                   onJump: _seek,
+                  onHide: widget.onHideTooltips,
                 ),
             ],
           ),
@@ -1046,12 +1058,13 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                   ),
                 ),
               ),
-              if (multiInst)
+              if (multiInst && widget.showTooltips)
                 _EmptyWindowJumpOverlay(
                   clock: clock,
                   seconds: seconds,
                   instrument: 'bass',
                   onJump: _seek,
+                  onHide: widget.onHideTooltips,
                   primaryKey: melodicActive.isEmpty,
                 ),
             ],
@@ -2471,14 +2484,16 @@ class _InstrumentJumpRow extends StatelessWidget {
   }
 }
 
-/// Ghost pill shown inside the Solo lane ONLY when the selected instrument is silent in the
-/// currently visible timeline window, offering one-click jump chips to its previous/next phrase.
-class _EmptyWindowJumpOverlay extends StatelessWidget {
+/// Ghost pill shown inside a quiet instrument lane when the instrument is silent in the
+/// currently visible timeline window, offering live-updating jump chips to its previous/next
+/// phrase and a one-click hide symbol button.
+class _EmptyWindowJumpOverlay extends StatefulWidget {
   const _EmptyWindowJumpOverlay({
     required this.clock,
     required this.seconds,
     required this.instrument,
     required this.onJump,
+    this.onHide,
     this.primaryKey = true,
   });
 
@@ -2486,57 +2501,135 @@ class _EmptyWindowJumpOverlay extends StatelessWidget {
   final double seconds;
   final String instrument;
   final ValueChanged<double> onJump;
+  final VoidCallback? onHide;
   final bool primaryKey;
 
   @override
+  State<_EmptyWindowJumpOverlay> createState() => _EmptyWindowJumpOverlayState();
+}
+
+class _EmptyWindowJumpOverlayState extends State<_EmptyWindowJumpOverlay> {
+  bool _visible = false;
+  double? _prev;
+  double? _next;
+  int _remainingSec = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.clock.addListener(_onTick);
+    widget.clock.p.addListener(_onTick);
+    _sync(rebuild: false);
+  }
+
+  @override
+  void didUpdateWidget(_EmptyWindowJumpOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clock != widget.clock) {
+      oldWidget.clock.removeListener(_onTick);
+      oldWidget.clock.p.removeListener(_onTick);
+      widget.clock.addListener(_onTick);
+      widget.clock.p.addListener(_onTick);
+    }
+    _sync(rebuild: false);
+  }
+
+  @override
+  void dispose() {
+    widget.clock.removeListener(_onTick);
+    widget.clock.p.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() => _sync(rebuild: true);
+
+  void _sync({required bool rebuild}) {
+    final clock = widget.clock;
+    final from = clock.t - widget.seconds * playLineAt;
+    final to = clock.t + widget.seconds * (1 - playLineAt);
+    final visible = !clock.p.hasNotesInWindow(widget.instrument, from, to);
+    double? prev;
+    double? next;
+    var rem = 0;
+    if (visible) {
+      final adj = clock.p.adjacentSpans(widget.instrument, clock.highlight);
+      prev = adj.$1;
+      next = adj.$2;
+      if (next != null) {
+        rem = max(0, (next - clock.t).ceil());
+      }
+    }
+    if (visible == _visible && prev == _prev && next == _next && rem == _remainingSec) return;
+    _visible = visible;
+    _prev = prev;
+    _next = next;
+    _remainingSec = rem;
+    if (rebuild && mounted) setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (!_visible) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    return AnimatedBuilder(
-      animation: clock,
-      builder: (context, _) {
-        final from = clock.t - seconds * playLineAt;
-        final to = clock.t + seconds * (1 - playLineAt);
-        if (clock.p.hasNotesInWindow(instrument, from, to)) return const SizedBox.shrink();
-        final (prev, next) = clock.p.adjacentSpans(instrument, clock.highlight);
-        final name = instrumentDisplayName(instrument);
-        return Center(
-          child: Container(
-            key: primaryKey ? const ValueKey('solo-window-jump') : ValueKey('solo-window-jump-$instrument'),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainer.withValues(alpha: .92),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: scheme.outlineVariant),
+    final prev = _prev;
+    final next = _next;
+    final name = instrumentDisplayName(widget.instrument);
+    final primaryKey = widget.primaryKey;
+    return Center(
+      child: Container(
+        key: primaryKey ? const ValueKey('solo-window-jump') : ValueKey('solo-window-jump-${widget.instrument}'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainer.withValues(alpha: .92),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              trf('{0} not playing here', [name]),
+              style: text.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  trf('{0} not playing here', [name]),
-                  style: text.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
+            if (prev != null)
+              ActionChip(
+                key: primaryKey ? const ValueKey('solo-jump-prev') : ValueKey('solo-jump-prev-${widget.instrument}'),
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  '◂ ${durationLabel(prev)}',
+                  style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
                 ),
-                if (prev != null)
-                  ActionChip(
-                    key: primaryKey ? const ValueKey('solo-jump-prev') : ValueKey('solo-jump-prev-$instrument'),
-                    visualDensity: VisualDensity.compact,
-                    label: Text('◂ ${durationLabel(prev)}'),
-                    onPressed: () => onJump(prev),
+                onPressed: () => widget.onJump(prev),
+              ),
+            if (next != null)
+              ActionChip(
+                key: primaryKey ? const ValueKey('solo-jump-next') : ValueKey('solo-jump-next-${widget.instrument}'),
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  trf('Next {0} · {1} (in {2}) ▸', [name, durationLabel(next), durationLabel(_remainingSec.toDouble())]),
+                  style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+                ),
+                onPressed: () => widget.onJump(next),
+              ),
+            if (widget.onHide != null)
+              Tooltip(
+                message: tr('Hide timeline tooltips'),
+                child: InkWell(
+                  key: primaryKey ? const ValueKey('solo-window-hide') : ValueKey('solo-window-hide-${widget.instrument}'),
+                  onTap: widget.onHide,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(Icons.visibility_off_outlined, size: 16, color: scheme.onSurfaceVariant),
                   ),
-                if (next != null)
-                  ActionChip(
-                    key: primaryKey ? const ValueKey('solo-jump-next') : ValueKey('solo-jump-next-$instrument'),
-                    visualDensity: VisualDensity.compact,
-                    label: Text(trf('Next {0} · {1} ▸', [name, durationLabel(next)])),
-                    onPressed: () => onJump(next),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -358,7 +358,13 @@ class ChordsHomeState extends State<ChordsHome> {
       onPractice: () => open(Section.practice),
       onAskAi: openAskAi,
     ),
-    Section.practice => PracticePage(key: const ValueKey('practice-page'), model: model, settings: widget.settings, onBack: back),
+    Section.practice => PracticePage(
+      key: const ValueKey('practice-page'),
+      model: model,
+      settings: widget.settings,
+      onSetting: widget.onSetting,
+      onBack: back,
+    ),
     Section.askAi => AskAiPage(
       key: const ValueKey('ask-ai-page-view'),
       model: model,

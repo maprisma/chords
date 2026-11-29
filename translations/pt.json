@@ -208,7 +208,6 @@
   "New loop": "Novo ciclo",
   "Newest first": "Mais recentes primeiro",
   "Next": "Seguinte",
-  "Next {0} · {1} ▸": "Próximo {0} · {1} ▸",
   "No AI helper is ready. Choose one in Maprisma Settings › AI.": "Nenhum assistente de IA está pronto. Escolhe um em Maprisma Settings › AI.",
   "No audio: a clock plays the chords at {0} BPM": "Sem áudio: um relógio toca os acordes a {0} BPM",
   "No chord": "Sem acorde",
@@ -436,5 +435,10 @@
   "Retry": "Tentar novamente",
   "Drag to reorder": "Arrasta para reordenar",
   "Reanalyse": "Voltar a analisar",
-  "Song reanalysed.": "Música analisada novamente."
+  "Song reanalysed.": "Música analisada novamente.",
+  "Next {0} · {1} (in {2}) ▸": "Próximo {0} · {1} (em {2}) ▸",
+  "Timeline tooltips": "Dicas da linha do tempo",
+  "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Mostra avisos «não está a tocar aqui» com saltos rápidos nas faixas em silêncio.",
+  "Hide timeline tooltips": "Ocultar dicas da linha do tempo",
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Dicas da linha do tempo ocultadas. Pode voltar a ativá-las nas Definições."
 }

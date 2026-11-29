@@ -26,10 +26,11 @@ import 'theme.dart';
 import 'timeline_view.dart';
 
 class PracticePage extends StatefulWidget {
-  const PracticePage({super.key, required this.model, required this.settings, required this.onBack});
+  const PracticePage({super.key, required this.model, required this.settings, required this.onBack, this.onSetting});
   final ChordsModel model;
   final Map<String, dynamic> settings;
   final VoidCallback onBack;
+  final void Function(String key, Object? value)? onSetting;
   @override
   State<PracticePage> createState() => PracticePageState();
 }
@@ -40,9 +41,25 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
   late final flash = AnimationController(vsync: this, duration: const Duration(milliseconds: 450));
   final focus = FocusNode(debugLabel: 'practice');
   int _shown = -2;
+  bool _tooltipsHiddenLocally = false;
 
   NoteNaming get noteNames => namingOf(widget.settings['note_names'] as String?);
   bool get leftHanded => widget.settings['left_handed'] == true;
+  bool get showTimelineTooltips => widget.settings['timeline_tooltips'] != false && !_tooltipsHiddenLocally;
+
+  void _hideTimelineTooltips() {
+    if (widget.onSetting != null) {
+      widget.onSetting!('timeline_tooltips', false);
+    } else {
+      try {
+        widget.model.services.settings.set('timeline_tooltips', false);
+      } on Object {
+        // ignore if store unavailable in standalone tests
+      }
+      if (mounted) setState(() => _tooltipsHiddenLocally = true);
+    }
+    widget.model.notice(tr('Timeline tooltips hidden. Turn them back on in Settings.'));
+  }
 
   @override
   void initState() {
@@ -157,7 +174,15 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
             child: p.timeline.isEmpty
                 ? Center(child: Text(tr('This song has no chords to practise yet.'), key: const ValueKey('practice-empty')))
                 : m.practiceView == PracticeView.timeline
-                ? TimelineView(key: const ValueKey('timeline-view'), controller: p, model: m, noteNames: noteNames, leftHanded: leftHanded)
+                ? TimelineView(
+                    key: const ValueKey('timeline-view'),
+                    controller: p,
+                    model: m,
+                    noteNames: noteNames,
+                    leftHanded: leftHanded,
+                    showTooltips: showTimelineTooltips,
+                    onHideTooltips: _hideTimelineTooltips,
+                  )
                 : ValueListenableBuilder<double>(valueListenable: p.position, builder: (context, t, _) => _stage(context, p, t)),
           ),
           // a very low window: the controls take at most part of the height and scroll

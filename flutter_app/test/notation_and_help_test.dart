@@ -534,5 +534,62 @@ void main() {
       expect(find.byKey(const ValueKey('solo-window-jump')), findsNothing);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('Timeline tooltips update live countdown, can be hidden from the tooltip, and toggled in Settings', (tester) async {
+      late String id;
+      final a = TestEngine.demoAnalysis().copyWith(
+        melody: Melody(
+          version: 8,
+          instruments: const ['guitar', 'violin'],
+          notes: [
+            MelodyNote(start: 0.2, end: 0.9, midi: 64, velocity: 0.85, confidence: 0.9, instrument: 'guitar'),
+            MelodyNote(start: 20.0, end: 22.0, midi: 76, velocity: 0.9, confidence: 0.95, instrument: 'violin'),
+          ],
+          sections: [
+            MelodySection(start: 0.0, end: 1.5, kind: MelodySectionKind.solo, instrument: 'guitar'),
+            MelodySection(start: 20.0, end: 22.0, kind: MelodySectionKind.solo, instrument: 'violin'),
+          ],
+        ),
+      );
+      final w = await openWindow(tester, size: const Size(1280, 820), before: (w) => id = addAudioSong(w, title: 'Countdown Song', analysis: a));
+      await w.state(tester).model.open(id);
+      w.state(tester).home.currentState!.open(Section.practice);
+      await tester.pumpAndSettle();
+
+      w.state(tester).model.setSoloInstrument('violin');
+      await w.state(tester).model.practice!.seek(0.0);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('solo-window-jump')), findsOneWidget);
+      expect(find.text('Next Violin · 0:20 (in 0:20) ▸'), findsOneWidget);
+      expect(find.byKey(const ValueKey('solo-window-hide')), findsOneWidget);
+
+      // Moving the playhead updates the countdown live.
+      await w.state(tester).model.practice!.seek(5.0);
+      await tester.pumpAndSettle();
+      expect(find.text('Next Violin · 0:20 (in 0:15) ▸'), findsOneWidget);
+
+      // Tapping the hide icon on the tooltip hides it and persists timeline_tooltips = false.
+      await tester.tap(find.byKey(const ValueKey('solo-window-hide')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('solo-window-jump')), findsNothing);
+      expect(w.state(tester).settings['timeline_tooltips'], isFalse);
+
+      // Settings has the toggle and turning it back on restores the tooltip.
+      w.state(tester).home.currentState!.open(Section.settings);
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('settings-timeline-tooltips'));
+      await tester.scrollUntilVisible(toggle, 200, scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      expect(toggle, findsOneWidget);
+      await tester.tap(find.descendant(of: toggle, matching: find.byType(Switch)));
+      await tester.pumpAndSettle();
+      expect(w.state(tester).settings['timeline_tooltips'], isTrue);
+
+      w.state(tester).home.currentState!.open(Section.practice);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('solo-window-jump')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

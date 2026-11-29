@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.4 (2026-11-29)
+
+Live-updating timeline tooltips with remaining-time countdown, inline hide symbol button, and an optional Settings toggle.
+
+- **Live-Updating Timeline Tooltips (`timeline_view.dart`, `model.dart`):**
+  - Cached per-instrument activity spans in `PracticeController` (invalidated automatically on retime/reanalysis) and converted `_EmptyWindowJumpOverlay` into a stateful listener subscribed to both `TimelineClock` and `PracticeController` so tooltips always stay in sync across playback, scrubbing, seeking, zoom changes, and reanalysis without 60 fps rebuild thrash.
+  - Added a live countdown (`(in m:ss)`) on the next-phrase jump chip (e.g. `Next Saxophone · 3:18 (in 0:36) ▸`) that ticks down every second as the track progresses.
+- **Optional Timeline Tooltips in Settings & Inline Hide Symbol (`settings_store.dart`, `settings_page.dart`, `practice_page.dart`, `timeline_view.dart`):**
+  - Added the **Timeline tooltips** (`timeline_tooltips`, default `true`) switch in **Settings › Practice and export** across all 8 languages.
+  - Added a compact hide icon button (`Icons.visibility_off_outlined`) directly on each timeline tooltip pill so you can dismiss them in one click and re-enable them anytime in Settings.
+
 ## 1.2.3 (2026-11-29)
 
 Accurate Bass & Drums detection on 3/4 jazz waltzes and vintage hard-panned stereo recordings (such as John Coltrane's *My Favorite Things*), plus an independently scrollable lane section keeping the right sidebar and bottom play bar pinned.

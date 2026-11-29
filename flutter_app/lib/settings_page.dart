@@ -122,6 +122,13 @@ class ChordsSettingsPage extends StatelessWidget {
                     choices: const [(50, '50 %'), (75, '75 %'), (100, '100 %')],
                     onChanged: (v) => onSetting('default_speed', v),
                   ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-timeline-tooltips'),
+                    title: tr('Timeline tooltips'),
+                    description: tr('Show “not playing here” hints with quick-jump times on quiet instrument lanes.'),
+                    value: settings['timeline_tooltips'] != false,
+                    onChanged: (v) => onSetting('timeline_tooltips', v),
+                  ),
                   SettingsChoice<String>(
                     key: const ValueKey('settings-paper'),
                     title: tr('Paper size'),
