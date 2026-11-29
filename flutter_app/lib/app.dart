@@ -146,8 +146,12 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       model.windowHidden = true;
       unawaited(model.practice?.hold());
     }
-    // shown again: notices are seen in the window
-    if (state == AppLifecycleState.resumed) model.windowHidden = false;
+    // shown again: notices are seen in the window, and songs changed meanwhile from outside
+    // (the CLI, the Python app) are read again (the Library's filters work from memory)
+    if (state == AppLifecycleState.resumed) {
+      if (model.windowHidden) model.refresh();
+      model.windowHidden = false;
+    }
     if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
   }
 
@@ -180,7 +184,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
 
   /// A second start's words: `--page <name>`, a file or a link to import.
   void openWords(List<String> words) {
-    // a second start shows the window
+    // a second start shows the window (with the library as it is now)
+    if (model.windowHidden) model.refresh();
     model.windowHidden = false;
     home.currentState?.openWords(words);
   }
@@ -224,6 +229,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       }
     });
     if (key.startsWith('ai_')) model.aiSettingsChanged(key);
+    // style groups sort by their translated names
+    if (key == 'language') model.languageChanged();
     if (key == 'appearance' || key == skinKey) _titlebar();
   }
 

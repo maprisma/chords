@@ -76,8 +76,8 @@ class LibraryFilterBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final artist = model.filterArtist == null ? null : model.artistValues.where((f) => f.key == model.filterArtist).firstOrNull;
-    final style = model.filterStyle == null ? null : model.styleValues.where((f) => f.key == model.filterStyle).firstOrNull;
+    final artist = model.filterArtist == null ? null : model.artistFacet(model.filterArtist!);
+    final style = model.filterStyle == null ? null : model.styleFacet(model.filterStyle!);
     final category = model.filterCategory == null ? null : model.categoryById(model.filterCategory!);
     return Wrap(
       spacing: AppSpace.xs,
@@ -89,7 +89,7 @@ class LibraryFilterBar extends StatelessWidget {
           icon: Icons.person_outline,
           label: tr('Artist'),
           value: artist?.name,
-          items: [
+          items: () => [
             _allItem('artist', model.filterArtist == null),
             for (final f in model.artistValues) _valueItem('artist', f.key, Text(f.name, overflow: TextOverflow.ellipsis), f.count, model.filterArtist == f.key),
           ],
@@ -100,7 +100,7 @@ class LibraryFilterBar extends StatelessWidget {
           icon: Icons.music_note_outlined,
           label: tr('Style'),
           value: style == null ? null : styleLabel(style.name),
-          items: [
+          items: () => [
             _allItem('style', model.filterStyle == null),
             for (final f in [...model.styleValues]..sort((a, b) => styleLabel(a.name).toLowerCase().compareTo(styleLabel(b.name).toLowerCase())))
               _valueItem('style', f.key, Text(styleLabel(f.name), overflow: TextOverflow.ellipsis), f.count, model.filterStyle == f.key),
@@ -113,7 +113,7 @@ class LibraryFilterBar extends StatelessWidget {
           label: tr('Category'),
           value: category?.name,
           dot: category,
-          items: [
+          items: () => [
             _allItem('category', model.filterCategory == null),
             for (final f in model.categoryValues)
               _valueItem(
@@ -144,7 +144,7 @@ class LibraryFilterBar extends StatelessWidget {
           label: tr('Group by'),
           value: model.groupBy == LibraryGroupBy.none ? null : groupByLabel(model.groupBy),
           showAll: false,
-          items: [
+          items: () => [
             for (final g in LibraryGroupBy.values)
               CheckedPopupMenuItem<String>(key: ValueKey('group-${g.name}'), value: g.name, checked: model.groupBy == g, child: Text(groupByLabel(g))),
           ],
@@ -179,7 +179,8 @@ class _DropDown extends StatelessWidget {
   final String? value;
   final LibraryCategory? dot;
   final bool showAll;
-  final List<PopupMenuEntry<String>> items;
+  /// The menu's entries, made when it opens (not on every rebuild of the Library).
+  final List<PopupMenuEntry<String>> Function() items;
   final ValueChanged<String> onSelected;
 
   @override
@@ -191,7 +192,7 @@ class _DropDown extends StatelessWidget {
     return PopupMenuButton<String>(
       tooltip: label,
       onSelected: onSelected,
-      itemBuilder: (_) => items,
+      itemBuilder: (_) => items(),
       constraints: const BoxConstraints(minWidth: 220, maxWidth: 340),
       child: Container(
         constraints: const BoxConstraints(maxWidth: 280),

@@ -11,7 +11,7 @@ The **Library** can be filtered and grouped by **artist, style and your own cate
   - **⋮ › Style…**: the 20 built-in styles (Rock … Other, shown translated), an own style (1–40 characters) or None. **⋮ › Categories…**: a check list of the categories with *New category…* inline (at most 20 per song). Song rows show the style and the categories.
   - **Category › Manage categories…**: add, rename, colour (11 colours or the accent), reorder (up/down) and delete — deleting asks first and says how many songs lose the category.
   - Style from the file: an imported audio file's **genre tag** becomes its style (a known genre maps to a built-in style — "Hard Rock" → Rock, "R&B" → Soul / R&B — anything else short and printable is kept as own text). A song looked up with **Ask AI** keeps the style the AI names.
-  - 69 new texts in all 8 languages (543 keys).
+  - 70 new texts in all 8 languages (544 keys).
 - **Library format (`maprisma_chords_core`, shared with *Chords* for Omarchy, see `docs/library-groups.md`):**
   - `entry.json` gets the optional `"style"` (a built-in key or own text) and `"categories"` (category ids, at most 20; unknown ids are ignored when shown and dropped on the entry's next write). Broken values read as none, never as a broken entry.
   - `<library>/categories.json` — `{"version": 1, "categories": [{"id": "c-…", "name": "…", "color": "#rrggbb" | null}]}`, at most 200, unique names in any case, file order = display order — written atomically, 0600, under the library lock; read bounded and never through a symlink. A broken file reads as no categories and is neither pruned against nor overwritten until the categories are changed. Deleting a category takes it off every song in one locked pass.
@@ -25,7 +25,16 @@ The **Library** can be filtered and grouped by **artist, style and your own cate
   - Back to normal, a speed outside 50–100 % plays clamped into it; `practice.json` keeps the song's own speed (no needless rewrite), so widening the range again brings it back. A saved 40–120 % speed opens clamped the same way.
   - Engine: `speed` accepts `factor` 0.4…1.2 (was 0.5…1.0). Every speed except 1.0 goes through WSOLA with the same frame, hop and search sizes (the source hop is 0.4–1.2 × half a frame, always overlapping). Output for 0.5…1.0 is sample-for-sample identical to 1.3.0 (checked over 12 speeds, mono and stereo, with and without an A–B loop).
   - Core: `PracticeState` keeps speeds 0.4…1.2 (`practiceSpeedMin`/`practiceSpeedMax`); `EngineClient.setSpeed` and `FakeEngine` check `engineSpeedMin`…`engineSpeedMax` (0.4…1.2).
-- **Tests:** engine 162, core 226, app 276.
+- **Review fixes (Antigravity, round 2):**
+  - The Library keeps its songs in memory: search, sort, the chips, the drop-downs and Group by filter, sort and group that list without touching the disk (before, every keystroke and click read every `entry.json` three times). The library is read again — one pass, with the disk usage from the same listing — after a change (add, delete, Undo, rename, tags, style, categories, favourite) and when the window is shown again (changes from the CLI or *Chords*); playing a song updates its *Last played* in memory. `SongLibrary.queryEntries` is `list()`'s search, filters and sort over entries already read; `totalSizeBytes(ids:)` measures listed entries.
+  - `library category list` counts all categories in one pass (`SongLibrary.categorySongCounts`), not one library scan per category.
+  - The CLI resolves category names under the library lock that makes the change: `library categories <id> <name>…` (`setCategories(…, byName: true)`) and `library category delete <name>` (`removeCategory`, which returns the category and the song count), so a rename meanwhile can't send the change to another category.
+  - Mutators return the entry as written (category ids that are gone pruned), so the CLI's JSON matches `entry.json`; deleting a category reads `categories.json` once, not once per song.
+  - Artist groups sort by the artist as written (an artist called "other" no longer sorts as the translated style *Other*); a language change re-sorts style groups at once.
+  - Drop-down menus are built when they open; category and facet look-ups use maps.
+  - A category deleted elsewhere while a dialog is open is said in words ("This category no longer exists…", all 8 languages) instead of the raw message with its id.
+  - `parseCategoriesJson`: an item skipped for a repeated name no longer takes its id from a later valid item. Engine `clean_tag` streams the tag and copies at most 80 characters of a huge one.
+- **Tests:** engine 162, core 234, app 280.
 
 ## 1.3.0 (2026-11-29)
 

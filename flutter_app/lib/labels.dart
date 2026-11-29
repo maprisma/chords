@@ -92,6 +92,7 @@ String errorText(Object e) => switch (e) {
   FormatException() => tr('The AI’s answer could not be used.'),
   LibraryError(code: 'audio_too_large') => tr('The file is larger than the maximum import length allows.'),
   LibraryError(code: 'cancelled') => tr('Import cancelled.'),
+  LibraryError(code: 'category_not_found') => tr('This category no longer exists. It may have been deleted elsewhere.'),
   LibraryError(code: 'category_exists') => tr('There is a category with this name already.'),
   LibraryError(code: 'invalid_category_name') => tr('A category name has 1 to 40 characters.'),
   LibraryError(code: 'invalid_style') => tr('A style has 1 to 40 characters.'),

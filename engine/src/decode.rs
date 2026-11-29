@@ -58,12 +58,18 @@ pub const MAX_GENRE_CHARS: usize = 80;
 /// A tag value fit for a reply: control characters removed, whitespace trimmed, at most
 /// `max` characters; `None` when nothing is left.
 pub fn clean_tag(raw: &str, max: usize) -> Option<String> {
-    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let trimmed = cleaned.trim();
+    // streamed: a huge crafted tag never gets copied, only its first `max` characters
+    let taken: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .skip_while(|c| c.is_whitespace())
+        .take(max)
+        .collect();
+    let trimmed = taken.trim_end();
     if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.chars().take(max).collect::<String>().trim_end().to_string())
+    Some(trimmed.to_string())
 }
 
 impl Decoded {
@@ -401,6 +407,12 @@ pub mod tests {
         assert_eq!(clean_tag("\u{1b}[31mRock\n", 80).as_deref(), Some("[31mRock"));
         assert_eq!(clean_tag("  \t ", 80), None);
         assert_eq!(clean_tag("Singer / Songwriter", 6).as_deref(), Some("Singer"));
+        assert_eq!(clean_tag("  \u{7}Folk  Rock \t", 80).as_deref(), Some("Folk  Rock"));
+        assert_eq!(clean_tag(" Folk Rock", 5).as_deref(), Some("Folk"));
+        assert_eq!(clean_tag("", 80), None);
+        assert_eq!(clean_tag("Rock", 0), None);
+        let huge = format!("   {}", "\u{1}é".repeat(1_000_000));
+        assert_eq!(clean_tag(&huge, MAX_GENRE_CHARS).map(|t| t.chars().count()), Some(MAX_GENRE_CHARS));
     }
 
     pub fn temp_dir(name: &str) -> std::path::PathBuf {

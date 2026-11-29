@@ -608,5 +608,6 @@
   "{0} (Ctrl+{1})": "{0} (Ctrl+{1})",
   "{0} · {1} BPM": "{0} · {1} BPM",
   "“{0}” could not be imported": "“{0}” kon niet worden geïmporteerd",
-  "“{0}” is ready": "“{0}” is klaar"
+  "“{0}” is ready": "“{0}” is klaar",
+  "This category no longer exists. It may have been deleted elsewhere.": "Deze categorie bestaat niet meer. Misschien is ze ergens anders verwijderd."
 }

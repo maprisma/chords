@@ -276,49 +276,111 @@ class ChordsModel extends ChangeNotifier {
   /// [entries] in [groupBy] groups (one group of all when not grouped).
   List<LibraryGroup> groups = const [];
 
-  /// A category by id, or null.
-  LibraryCategory? categoryById(String id) {
-    for (final c in categories) {
-      if (c.id == id) return c;
-    }
-    return null;
-  }
+  /// [categories] by id.
+  Map<String, LibraryCategory> _categoryIndex = const {};
 
+  /// A category by id, or null.
+  LibraryCategory? categoryById(String id) => _categoryIndex[id];
+
+  /// [artistValues] and [styleValues] by key.
+  Map<String, FacetValue> _artistIndex = const {}, _styleIndex = const {};
+
+  /// The Artist drop-down's value with [key], or null.
+  FacetValue? artistFacet(String key) => _artistIndex[key];
+
+  /// The Style drop-down's value with [key], or null.
+  FacetValue? styleFacet(String key) => _styleIndex[key];
+
+  /// Every song of the library as last read ([refresh]); the search, filters, sort and groups
+  /// are made from it in memory ([_applyView]), without reading the disk again.
+  List<LibraryEntry> _all = const [];
+
+  /// Reads the library again (after a change to it, or one from outside: the CLI, the Python
+  /// app): one pass over the song folders, then the view in memory.
   void refresh() {
     try {
-      // a tag nobody has any more stops filtering first
       final all = library.list();
+      _all = all;
+      categories = library.categories();
+      _categoryIndex = {for (final c in categories) c.id: c};
+      diskUsage = library.totalSizeBytes(ids: [for (final e in all) e.id]);
+    } on Object {
+      _all = const [];
+      categories = const [];
+      _categoryIndex = const {};
+    }
+    _applyView();
+  }
+
+  /// The song [e] changed on disk (its entry as written): the in-memory list takes it without
+  /// reading the library again.
+  void _cacheEntry(LibraryEntry? e) {
+    if (e == null) return;
+    final i = _all.indexWhere((x) => x.id == e.id);
+    if (i < 0) return;
+    _all = [..._all]..[i] = e;
+    _applyView();
+  }
+
+  /// The view from [_all]: the facets, the search, filters, sort and groups (no disk access).
+  void _applyView() {
+    try {
+      final all = _all;
+      // a tag nobody has any more stops filtering first
       allTags = {for (final e in all) ...e.tags};
       allKinds = {for (final e in all) e.source.kind};
       hasFavourites = all.any((e) => e.favourite);
       if (tag != null && !allTags.contains(tag)) tag = null;
-      categories = library.categories();
       final facets = libraryFacets(all, categories);
       artistValues = facets.artists;
       styleValues = facets.styles;
       categoryValues = facets.categories;
+      _artistIndex = {for (final f in artistValues) f.key: f};
+      _styleIndex = {for (final f in styleValues) f.key: f};
       // a drop-down value no song has any more is cleared (and forgotten)
-      if (filterArtist != null && !artistValues.any((f) => f.key == filterArtist)) _setFilterValue('library_filter_artist', null);
-      if (filterStyle != null && !styleValues.any((f) => f.key == filterStyle)) _setFilterValue('library_filter_style', null);
+      if (filterArtist != null && !_artistIndex.containsKey(filterArtist)) _setFilterValue('library_filter_artist', null);
+      if (filterStyle != null && !_styleIndex.containsKey(filterStyle)) _setFilterValue('library_filter_style', null);
       if (filterCategory != null && !categoryValues.any((f) => f.key == filterCategory)) _setFilterValue('library_filter_category', null);
       final importing = job?.entryId;
       entries = [
-        for (final e in SongLibrary.filterEntries(
-          library.list(search: query, sort: sort, tag: tag, source: source, favouriteOnly: favourites),
+        for (final e in SongLibrary.queryEntries(
+          all,
+          search: query,
+          sort: sort,
+          tag: tag,
+          source: source,
+          favouriteOnly: favourites,
           artist: filterArtist,
           style: filterStyle,
           category: filterCategory,
         ))
           if (e.id != importing) e,
       ];
-      groups = groupEntries(entries, groupBy, categories: categories, sortName: (g) => styleLabel(g.name));
-      diskUsage = library.totalSizeBytes();
+      _group();
     } on Object {
       entries = [];
       groups = const [];
       allKinds = {};
       hasFavourites = false;
     }
+    notifyListeners();
+  }
+
+  /// [entries] in groups: style groups sort by their shown (translated) name, artist groups by
+  /// the artist as written.
+  void _group() {
+    groups = groupEntries(
+      entries,
+      groupBy,
+      categories: categories,
+      sortName: groupBy == LibraryGroupBy.style ? (g) => styleLabel(g.name) : null,
+    );
+  }
+
+  /// The interface language changed: style groups take their new A–Z order.
+  void languageChanged() {
+    if (groupBy != LibraryGroupBy.style) return;
+    _group();
     notifyListeners();
   }
 
@@ -337,25 +399,25 @@ class ChordsModel extends ChangeNotifier {
   /// The Artist drop-down: an artist key ([artistKey]) or null for All.
   void setArtistFilter(String? key) {
     _setFilterValue('library_filter_artist', key);
-    refresh();
+    _applyView();
   }
 
   /// The Style drop-down: a style key ([styleKey]) or null for All.
   void setStyleFilter(String? key) {
     _setFilterValue('library_filter_style', key);
-    refresh();
+    _applyView();
   }
 
   /// The Category drop-down: a category id or null for All.
   void setCategoryFilter(String? id) {
     _setFilterValue('library_filter_category', id);
-    refresh();
+    _applyView();
   }
 
   void setGroupBy(LibraryGroupBy by) {
     groupBy = by;
     _save('library_group', by.name);
-    refresh();
+    _applyView();
   }
 
   bool isCollapsed(LibraryGroup g) => collapsedGroups.contains(g.collapseKey);
@@ -377,7 +439,7 @@ class ChordsModel extends ChangeNotifier {
 
   void setQuery(String q) {
     query = q;
-    refresh();
+    _applyView();
   }
 
   void setSort(LibrarySort s) {
@@ -387,7 +449,7 @@ class ChordsModel extends ChangeNotifier {
       LibrarySort.lastPlayedDesc => 'lastPlayed',
       _ => 'added',
     });
-    refresh();
+    _applyView();
   }
 
   void setFilter({String? tag, SourceKind? source, bool? favourites, bool clearTag = false, bool clearSource = false}) {
@@ -396,7 +458,7 @@ class ChordsModel extends ChangeNotifier {
     this.tag = tag ?? this.tag;
     this.source = source ?? this.source;
     this.favourites = favourites ?? this.favourites;
-    refresh();
+    _applyView();
   }
 
   // --- notices --------------------------------------------------------------------------------
@@ -1157,13 +1219,8 @@ class ChordsModel extends ChangeNotifier {
     return count;
   }
 
-  int categorySongCount(String id) {
-    try {
-      return library.categorySongCount(id);
-    } on Object {
-      return 0;
-    }
-  }
+  /// How many songs are in the category [id] (from the list in memory).
+  int categorySongCount(String id) => _all.where((e) => e.categories.contains(id)).length;
 
   bool _categoryChange(void Function() change) {
     try {
@@ -1325,6 +1382,8 @@ class ChordsModel extends ChangeNotifier {
     final id = currentId;
     if (id == null || library.get(id) == null) return;
     _load(id);
+    // the list shows what was just saved (its title, key, style …)
+    _cacheEntry(current);
     practice?.retime(this);
     notifyListeners();
   }
@@ -2142,7 +2201,11 @@ class ChordsModel extends ChangeNotifier {
     final a = c.loopA;
     if (a != null && a < c.duration) c.position.value = a;
     try {
-      current = library.markPlayed(currentId!);
+      final played = current = library.markPlayed(currentId!);
+      // Last played sorts by it (after this build: the Practice page asks during its initState)
+      scheduleMicrotask(() {
+        if (!_disposed) _cacheEntry(played);
+      });
     } on Object {
       // not remembered
     }

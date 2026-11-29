@@ -429,13 +429,9 @@ Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library, ChordsPa
       final id = requireId();
       if (args.words.length < 4) throw UsageError('library categories <id> <category id|name>... (none clears)');
       final names = args.words.sublist(3);
-      final ids = names.length == 1 && names.first.trim().toLowerCase() == 'none'
-          ? const <String>[]
-          : [
-              for (final n in names)
-                (library.findCategory(n) ?? (throw LibraryError('category_not_found', 'No such category: $n'))).id,
-            ];
-      final updated = library.setCategories(id, ids);
+      final clear = names.length == 1 && names.first.trim().toLowerCase() == 'none';
+      // names are resolved under the lock that writes the song (a rename meanwhile can't mix in)
+      final updated = library.setCategories(id, clear ? const <String>[] : names, byName: true);
       return {'entry': updated.toJson()};
 
     case 'category':
@@ -482,9 +478,11 @@ Map<String, Object?> _categoryCommand(CliArgs args, SongLibrary library) {
 
   Map<String, Object?> listing() {
     final read = library.readCategories();
+    // one pass over the library counts every category
+    final counts = read.categories.isEmpty ? const <String, int>{} : library.categorySongCounts();
     return {
       'categories': [
-        for (final c in read.categories) {...c.toJson(), 'songs': library.categorySongCount(c.id)},
+        for (final c in read.categories) {...c.toJson(), 'songs': counts[c.id] ?? 0},
       ],
       if (!read.ok) 'broken': true,
     };
@@ -512,10 +510,9 @@ Map<String, Object?> _categoryCommand(CliArgs args, SongLibrary library) {
       return {'category': library.setCategoryColor(which, color.toLowerCase() == 'none' ? null : color).toJson()};
     case 'delete':
       final which = word(3, 'library category delete <id|name>');
-      final c = library.findCategory(which);
-      if (c == null) throw LibraryError('category_not_found', 'No such category: $which');
-      final songs = library.deleteCategory(c.id);
-      return {'deleted': c.id, 'songs': songs};
+      // resolved under the lock that deletes it (never a category renamed meanwhile)
+      final gone = library.removeCategory(which);
+      return {'deleted': gone.category.id, 'songs': gone.songs};
     default:
       throw UsageError('Unknown library category subcommand "$sub" (expected list|add|rename|color|delete)');
   }

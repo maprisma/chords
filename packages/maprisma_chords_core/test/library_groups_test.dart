@@ -346,6 +346,134 @@ void main() {
     });
   });
 
+  group('review round 2', () {
+    tearDown(() => SongLibrary.debugOnDiskRead = null);
+
+    test('#2 categorySongCounts counts every category in one pass over the library', () {
+      final camp = lib.addCategory('Campfire'), wed = lib.addCategory('Wedding'), empty = lib.addCategory('Empty');
+      final a = song('A'), b = song('B');
+      song('C');
+      lib.setCategories(a.id, [camp.id, wed.id]);
+      lib.setCategories(b.id, [camp.id]);
+      var scans = 0;
+      SongLibrary.debugOnDiskRead = (path) {
+        if (path == lib.rootDir) scans++;
+      };
+      final counts = lib.categorySongCounts();
+      expect(scans, 1);
+      expect(counts, {camp.id: 2, wed.id: 1});
+      expect(counts[empty.id], isNull);
+    });
+
+    test('#3 setCategories(byName) and removeCategory resolve names under the lock', () {
+      final camp = lib.addCategory('Campfire');
+      final wed = lib.addCategory('Wedding');
+      final a = song('A');
+      expect(lib.setCategories(a.id, ['campfire', wed.id], byName: true).categories, [camp.id, wed.id]);
+      expect(
+        () => lib.setCategories(a.id, ['Nope'], byName: true),
+        throwsA(isA<LibraryError>().having((e) => e.code, 'code', 'category_not_found')),
+      );
+      // without byName a name is not an id
+      expect(() => lib.setCategories(a.id, ['Campfire']), throwsA(isA<LibraryError>()));
+      final gone = lib.removeCategory('CAMPFIRE');
+      expect((gone.category.id, gone.songs), (camp.id, 1));
+      expect(lib.get(a.id)!.categories, [wed.id]);
+      expect(() => lib.removeCategory('Campfire'), throwsA(isA<LibraryError>().having((e) => e.code, 'code', 'category_not_found')));
+    });
+
+    test('#3 removeCategory resolves the name as it is when it runs (a rename before it is seen)', () {
+      final camp = lib.addCategory('Campfire');
+      final a = song('A');
+      lib.setCategories(a.id, [camp.id]);
+      // what another process does between an unlocked look-up and the locked delete
+      lib.renameCategory(camp.id, 'Bonfire');
+      final fresh = lib.addCategory('Campfire');
+      final gone = lib.removeCategory('Campfire');
+      expect(gone.category.id, fresh.id);
+      expect(gone.songs, 0);
+      expect([for (final c in lib.categories()) c.name], ['Bonfire']);
+      expect(lib.get(a.id)!.categories, [camp.id]);
+    });
+
+    test('#4 mutators return the entry as written (unknown category ids pruned)', () {
+      final camp = lib.addCategory('Campfire');
+      final e = song('A');
+      final file = File(p.join(lib.entryDir(e.id), 'entry.json'));
+      void plant() {
+        final raw = jsonDecode(file.readAsStringSync()) as Map;
+        file.writeAsStringSync(jsonEncode({...raw, 'categories': ['c-999999999999', camp.id]}));
+      }
+
+      for (final change in <LibraryEntry Function()>[
+        () => lib.markPlayed(e.id),
+        () => lib.setStyle(e.id, 'rock'),
+        () => lib.setFavourite(e.id, true),
+        () => lib.toggleFavourite(e.id),
+        () => lib.rename(e.id, title: 'B'),
+        () => lib.setNotes(e.id, 'x'),
+        () => lib.setTags(e.id, ['t']),
+        () => lib.addTag(e.id, 'u'),
+        () => lib.removeTag(e.id, 'u'),
+        () => lib.removeAudio(e.id),
+      ]) {
+        plant();
+        final returned = change();
+        expect(returned.categories, [camp.id]);
+        expect(lib.get(e.id)!.categories, [camp.id]);
+      }
+      plant();
+      lib.delete(e.id);
+      expect(lib.undoDelete(e.id).categories, [camp.id]);
+    });
+
+    test('#6 deleteCategory reads categories.json once, not once per song', () {
+      final camp = lib.addCategory('Campfire'), wed = lib.addCategory('Wedding');
+      for (var i = 0; i < 5; i++) {
+        lib.setCategories(song('S$i').id, [camp.id, wed.id]);
+      }
+      var reads = 0;
+      SongLibrary.debugOnDiskRead = (path) {
+        if (path == lib.categoriesFile) reads++;
+      };
+      expect(lib.deleteCategory(camp.id), 5);
+      expect(reads, 1);
+      expect({for (final e in lib.list()) ...e.categories}, {wed.id});
+    });
+
+    test('#1 queryEntries filters, searches and sorts entries in memory like list()', () {
+      final camp = lib.addCategory('Campfire');
+      final a = song('Wonderwall', artist: 'Oasis', style: 'rock');
+      song('Jolene', artist: 'Dolly Parton', style: 'country');
+      lib.setCategories(a.id, [camp.id]);
+      lib.setFavourite(a.id, true);
+      final all = lib.list();
+      var reads = 0;
+      SongLibrary.debugOnDiskRead = (_) => reads++;
+      for (final sort in LibrarySort.values) {
+        expect([for (final e in SongLibrary.queryEntries(all, sort: sort)) e.id], [for (final e in lib.list(sort: sort)) e.id]);
+      }
+      reads = 0;
+      expect([for (final e in SongLibrary.queryEntries(all, search: 'won', category: camp.id, style: 'Rock', artist: ' oasis', favouriteOnly: true)) e.id], [a.id]);
+      expect(SongLibrary.queryEntries(all, artist: 'nobody'), isEmpty);
+      expect(reads, 0);
+      expect(lib.totalSizeBytes(ids: [for (final e in all) e.id]), lib.totalSizeBytes());
+    });
+
+    test('#8 a repeated name does not take the id from a later valid item', () {
+      final cats = parseCategoriesJson(jsonEncode({
+        'version': 1,
+        'categories': [
+          {'id': 'c-111111111111', 'name': 'Campfire'},
+          {'id': 'c-222222222222', 'name': 'campfire'},
+          {'id': 'c-222222222222', 'name': 'Wedding'},
+          {'id': 'c-111111111111', 'name': 'Other'},
+        ],
+      }));
+      expect([for (final c in cats) (c.id, c.name)], [('c-111111111111', 'Campfire'), ('c-222222222222', 'Wedding')]);
+    });
+  });
+
   group('CLI', () {
     Future<(int, Map<String, dynamic>)> exec(List<String> args) async {
       final buf = StringBuffer();
@@ -412,6 +540,51 @@ void main() {
       expect((j['entry'] as Map).containsKey('categories'), isFalse);
       (code, j) = await exec(['library', 'category', 'frobnicate']);
       expect(code, 2);
+    });
+
+    test('category list counts in one pass; delete of an unknown name fails clearly', () async {
+      var (code, j) = await exec(['library', 'category', 'add', 'Campfire']);
+      final campId = (j['category'] as Map)['id'] as String;
+      for (final n in ['Wedding', 'Empty']) {
+        await exec(['library', 'category', 'add', n]);
+      }
+      (code, j) = await exec(['library', 'add', '--title', 'Jolene']);
+      final jolene = (j['entry'] as Map)['id'] as String;
+      await exec(['library', 'categories', jolene, 'Campfire', 'wedding']);
+      final root = p.join(tmp.path, 'data', 'library');
+      var scans = 0;
+      SongLibrary.debugOnDiskRead = (path) {
+        if (path == root) scans++;
+      };
+      try {
+        (code, j) = await exec(['library', 'category', 'list']);
+      } finally {
+        SongLibrary.debugOnDiskRead = null;
+      }
+      expect(code, 0, reason: '$j');
+      expect([for (final c in j['categories'] as List) (c['name'], c['songs'])], [('Campfire', 1), ('Wedding', 1), ('Empty', 0)]);
+      expect(scans, 1);
+      // #3: the name → id look-up and the change read one categories.json snapshot (under the lock)
+      final catsFile = p.join(root, 'categories.json');
+      var catReads = 0;
+      SongLibrary.debugOnDiskRead = (path) {
+        if (path == catsFile) catReads++;
+      };
+      try {
+        (code, j) = await exec(['library', 'categories', jolene, 'campfire', 'Wedding', 'empty']);
+        expect(code, 0, reason: '$j');
+        expect(catReads, 1);
+        catReads = 0;
+        (code, j) = await exec(['library', 'category', 'delete', 'Empty']);
+        expect(code, 0, reason: '$j');
+        expect(catReads, 1);
+      } finally {
+        SongLibrary.debugOnDiskRead = null;
+      }
+      (code, j) = await exec(['library', 'category', 'delete', 'Nope']);
+      expect((code, j['error']), (1, 'category_not_found'));
+      (code, j) = await exec(['library', 'category', 'delete', 'campfire']);
+      expect(j, {'ok': true, 'deleted': campId, 'songs': 1});
     });
   });
 }

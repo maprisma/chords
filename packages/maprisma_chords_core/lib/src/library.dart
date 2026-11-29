@@ -981,7 +981,11 @@ List<LibraryCategory> parseCategoriesJson(String text) {
     final id = item['id'], name = normalizeCategoryName(item['name']), color = item['color'];
     if (id is! String || !validCategoryId(id) || name == null) continue;
     if (color != null && (color is! String || !_colorPattern.hasMatch(color))) continue;
-    if (!ids.add(id) || !names.add(name.toLowerCase())) continue;
+    // a repeated id or name skips the item without taking its id or name from a later one
+    final low = name.toLowerCase();
+    if (ids.contains(id) || names.contains(low)) continue;
+    ids.add(id);
+    names.add(low);
     out.add(LibraryCategory(id: id, name: name, color: (color as String?)?.toLowerCase()));
   }
   return out;
@@ -1314,6 +1318,7 @@ final class SongLibrary {
   }
 
   LibraryEntry? _readEntryFromDir(String dir, {String? folderId}) {
+    debugOnDiskRead?.call(p.join(dir, 'entry.json'));
     final raw = readRegularNoFollow(p.join(dir, 'entry.json'), maxBytes: _maxMetaBytes);
     if (raw.isEmpty) return null;
     try {
@@ -1332,21 +1337,27 @@ final class SongLibrary {
     }
   }
 
-  void _writeEntry(LibraryEntry entry) {
+  /// Writes `entry.json` and returns the entry as written. [knownCategories] are the category
+  /// ids that exist (read from `categories.json` when not given).
+  LibraryEntry _writeEntry(LibraryEntry entry, {Set<String>? knownCategories}) {
     final dir = prepareEntryDir(entry.id);
     debugBeforeEntryWrite?.call(entry.id);
     // ids of categories that are gone are dropped here (not while a broken categories.json
     // reads as none: the songs keep them until the file is fixed or the user changes categories)
     if (entry.categories.isNotEmpty) {
-      final read = readCategories();
-      if (read.ok) {
-        final known = {for (final c in read.categories) c.id};
+      Set<String>? known = knownCategories;
+      if (known == null) {
+        final read = readCategories();
+        if (read.ok) known = {for (final c in read.categories) c.id};
+      }
+      if (known != null) {
         final kept = [for (final id in entry.categories) if (known.contains(id)) id];
         if (kept.length != entry.categories.length) entry = entry.copyWith(categories: kept);
       }
     }
     final jsonText = '${const JsonEncoder.withIndent('  ').convert(entry.toJson())}\n';
     _atomicWriteText(p.join(dir, 'entry.json'), jsonText);
+    return entry;
   }
 
   // --- categories --------------------------------------------------------------------------------
@@ -1358,6 +1369,7 @@ final class SongLibrary {
   /// file is fine: no categories). Bounded, never through a symlink.
   CategoriesRead readCategories() {
     final path = categoriesFile;
+    debugOnDiskRead?.call(path);
     if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
       return (categories: const <LibraryCategory>[], ok: true);
     }
@@ -1469,19 +1481,37 @@ final class SongLibrary {
   /// How many songs are in the category [id].
   int categorySongCount(String id) => _allEntries(rootDir).where((e) => e.categories.contains(id)).length;
 
+  /// How many songs each category id has, from one pass over the library (ids no song has are
+  /// missing).
+  Map<String, int> categorySongCounts() {
+    final counts = <String, int>{};
+    for (final e in _allEntries(rootDir)) {
+      for (final id in e.categories.toSet()) {
+        counts[id] = (counts[id] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
   /// Deletes a category and takes its id off every song, in one locked pass. Returns how many
   /// songs lost it.
-  int deleteCategory(String idOrName) => lock(() {
+  int deleteCategory(String idOrName) => removeCategory(idOrName).songs;
+
+  /// [deleteCategory] that also tells which category went: [idOrName] is resolved under the
+  /// same lock that deletes it.
+  ({LibraryCategory category, int songs}) removeCategory(String idOrName) => lock(() {
     final all = categories();
     final gone = _requireCategory(all, idOrName);
-    _writeCategories([for (final c in all) if (c.id != gone.id) c]);
+    final rest = [for (final c in all) if (c.id != gone.id) c];
+    _writeCategories(rest);
+    final known = {for (final c in rest) c.id};
     var count = 0;
     for (final e in _allEntries(rootDir)) {
       if (!e.categories.contains(gone.id)) continue;
-      _writeEntry(e.copyWith(categories: [for (final id in e.categories) if (id != gone.id) id]));
+      _writeEntry(e.copyWith(categories: [for (final id in e.categories) if (id != gone.id) id]), knownCategories: known);
       count++;
     }
-    return count;
+    return (category: gone, songs: count);
   });
 
   /// Sets the song's style ([normalizeStyle]; `null` or empty clears it).
@@ -1492,16 +1522,19 @@ final class SongLibrary {
       throw LibraryError('invalid_style', 'A style has 1 to $maxStyleChars characters');
     }
     final updated = clean == null ? entry.copyWith(clearStyle: true) : entry.copyWith(style: clean);
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
   /// Sets the song's categories (ids of existing categories, at most [maxSongCategories]).
-  LibraryEntry setCategories(String id, List<String> categoryIds) => lock(() {
+  /// With [byName], each of [categoryIds] may also be a category's name (any case), resolved
+  /// under the same lock that writes the song.
+  LibraryEntry setCategories(String id, List<String> categoryIds, {bool byName = false}) => lock(() {
     final entry = _require(id);
-    final known = {for (final c in categories()) c.id};
+    final all = categories();
+    final known = {for (final c in all) c.id};
     final ids = <String>[];
-    for (final c in categoryIds) {
+    for (final raw in categoryIds) {
+      final c = byName ? _requireCategory(all, raw).id : raw;
       if (!known.contains(c)) throw LibraryError('category_not_found', 'No such category: $c');
       if (!ids.contains(c)) ids.add(c);
     }
@@ -1509,8 +1542,7 @@ final class SongLibrary {
       throw LibraryError('too_many_categories', 'A song is in at most $maxSongCategories categories');
     }
     final updated = entry.copyWith(categories: ids);
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated, knownCategories: known);
   });
 
   /// Finds an existing library entry matching a YouTube [videoId].
@@ -1545,8 +1577,34 @@ final class SongLibrary {
     String? style,
     String? category,
   }) {
+    return queryEntries(
+      _allEntries(rootDir),
+      search: search,
+      sort: sort,
+      tag: tag,
+      source: source,
+      favouriteOnly: favouriteOnly,
+      artist: artist,
+      style: style,
+      category: category,
+    );
+  }
+
+  /// [list]'s search, filters and sort over entries already read (no disk access): the window
+  /// keeps the library's entries in memory and asks this on every filter or search change.
+  static List<LibraryEntry> queryEntries(
+    Iterable<LibraryEntry> all, {
+    String? search,
+    LibrarySort sort = LibrarySort.addedDesc,
+    String? tag,
+    SourceKind? source,
+    bool? favouriteOnly,
+    String? artist,
+    String? style,
+    String? category,
+  }) {
     // a growable copy: an empty library answers a constant list, which can't be sorted
-    var entries = [..._allEntries(rootDir)];
+    var entries = [...all];
     entries = filterEntries(entries, artist: artist, style: style, category: category);
 
     if (source != null) {
@@ -1607,7 +1665,12 @@ final class SongLibrary {
     return bp.compareTo(ap);
   }
 
+  /// Tests only: called with each path the library reads to list songs or categories (a folder
+  /// scanned, an `entry.json`, `categories.json`, a song folder measured).
+  static void Function(String path)? debugOnDiskRead;
+
   List<LibraryEntry> _allEntries(String baseDir) {
+    debugOnDiskRead?.call(baseDir);
     if (FileSystemEntity.typeSync(baseDir, followLinks: false) !=
         FileSystemEntityType.directory) {
       return const [];
@@ -1807,8 +1870,7 @@ final class SongLibrary {
     if (analysis != null) {
       _atomicWriteText(p.join(dir, 'analysis.json'), '${const JsonEncoder.withIndent('  ').convert(analysis.toJson())}\n');
     }
-    _writeEntry(entry);
-    return entry;
+    return _writeEntry(entry);
   });
 
   /// Registers an audio file already written inside [entryDir] (e.g. `audio.m4a`
@@ -1837,8 +1899,7 @@ final class SongLibrary {
       audioFile: fileName,
       durationSeconds: durationSeconds ?? entry.durationSeconds,
     );
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
   LibraryEntry rename(String id, {String? title, String? artist}) => lock(() {
@@ -1851,24 +1912,21 @@ final class SongLibrary {
       title: nextTitle,
       artist: artist == null ? entry.artist : artist.trim(),
     );
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
 
   LibraryEntry setNotes(String id, String notes) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(notes: notes);
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
 
   LibraryEntry setTags(String id, List<String> tags) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(tags: _normalizeTags(tags));
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
 
@@ -1891,8 +1949,7 @@ final class SongLibrary {
   LibraryEntry setFavourite(String id, bool favourite) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(favourite: favourite);
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
 
@@ -1905,8 +1962,7 @@ final class SongLibrary {
   LibraryEntry markPlayed(String id) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(lastPlayedAt: _clock().toUtc());
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
 
@@ -2025,8 +2081,7 @@ final class SongLibrary {
       }
     }
     final updated = entry.copyWith(clearAudioFile: true);
-    _writeEntry(updated);
-    return updated;
+    return _writeEntry(updated);
   });
 
 
@@ -2081,8 +2136,7 @@ final class SongLibrary {
           next = next.copyWith(audioFile: name);
         }
       }
-      _writeEntry(next);
-      return next;
+      return _writeEntry(next);
     });
 
     if (updateSheet) {
@@ -2179,8 +2233,7 @@ final class SongLibrary {
     try {
       final restored = _require(id);
       // Ensure entry.json id matches folder id if restored from an archived trash slot.
-      _writeEntry(restored);
-      return restored;
+      return _writeEntry(restored);
     } catch (_) {
       // not restored after all: back into the trash, so a later undo can try again
       try {
@@ -2304,10 +2357,12 @@ final class SongLibrary {
   }
 
   /// Total disk usage in bytes across all active library entries (excludes trash by default).
-  int totalSizeBytes({bool includeTrash = false}) {
+  /// [ids] are the entries when they were just listed (the library is then not read again).
+  int totalSizeBytes({bool includeTrash = false, Iterable<String>? ids}) {
     var total = 0;
-    for (final e in _allEntries(rootDir)) {
-      total += _dirSizeBytes(entryDir(e.id));
+    for (final id in ids ?? [for (final e in _allEntries(rootDir)) e.id]) {
+      if (!_validEntryId.hasMatch(id)) continue;
+      total += _dirSizeBytes(entryDir(id));
     }
     if (includeTrash) {
       for (final e in _allEntries(trashDir)) {
@@ -2318,6 +2373,7 @@ final class SongLibrary {
   }
 
   static int _dirSizeBytes(String dir) {
+    debugOnDiskRead?.call(dir);
     if (FileSystemEntity.typeSync(dir, followLinks: false) != FileSystemEntityType.directory) {
       return 0;
     }
