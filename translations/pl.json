@@ -440,5 +440,9 @@
   "Timeline tooltips": "Podpowiedzi osi czasu",
   "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Pokazuje komunikaty „tu nie gra” z szybkim przeskokiem na cichych ścieżkach.",
   "Hide timeline tooltips": "Ukryj podpowiedzi osi czasu",
-  "Timeline tooltips hidden. Turn them back on in Settings.": "Podpowiedzi osi czasu ukryte. Możesz je ponownie włączyć w Ustawieniach."
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Podpowiedzi osi czasu ukryte. Możesz je ponownie włączyć w Ustawieniach.",
+  "Live": "Na żywo",
+  "Live (0 s)": "Na żywo (0 s)",
+  "Timeline interval": "Zakres osi czasu",
+  "Time span shown across the Practice timeline lanes (Live = 0 s).": "Zakres czasu pokazywany na ścieżkach w Ćwiczeniu (Na żywo = 0 s)."
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.6 (2026-11-29)
+
+Live (`0 s`) and `2 s` Practice timeline zoom intervals, configurable and persisted in Settings (default: `Live (0 s)`).
+
+- **Live (`0 s`) & `2 s` Timeline Intervals (`timeline_view.dart`, `model.dart`, `settings_store.dart`, `settings_page.dart`, `app.dart`):**
+  - Expanded the top-right Practice timeline interval switcher to **`Live` (`0 s`) · `2 s` · `4 s` · `8 s` · `16 s`**, with `Live (0 s)` defaulting to an immediate real-time 1 s view.
+  - Persisted `timeline_seconds` (default `0`) and added a matching **Timeline interval** choice under **Settings › Practice and export** across all 8 languages.
+
 ## 1.2.5 (2026-11-29)
 
 Hand-percussion & acoustic/flamenco Bass detection (e.g. Paco de Lucía's *Entre dos aguas* and Zakir Hussain's tabla on *Lotus Feet*), inline per-instrument Notation filtering, and 4-string Bass chord previews across Practice and Sheet.

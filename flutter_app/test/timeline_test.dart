@@ -110,13 +110,18 @@ void main() {
     expect(chordsPainter(tester).current, 5);
   });
 
-  testWidgets('zoom 4 / 8 / 16 s; dragging scrubs, a click jumps', (tester) async {
+  testWidgets('zoom Live (0 s) / 2 / 4 / 8 / 16 s; dragging scrubs, a click jumps', (tester) async {
     late String id;
     final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
     await openTimeline(tester, w, id);
     final m = w.state(tester).model;
     final p = m.practice!;
-    expect(chordsPainter(tester).seconds, 8);
+    expect(m.timelineSeconds, 0);
+    expect(chordsPainter(tester).seconds, ChordsModel.liveWindowSeconds);
+    await tester.tap(find.text('2 s'));
+    await tester.pumpAndSettle();
+    expect(m.timelineSeconds, 2);
+    expect(chordsPainter(tester).seconds, 2);
     await tester.tap(find.text('4 s'));
     await tester.pumpAndSettle();
     expect(m.timelineSeconds, 4);
@@ -125,6 +130,7 @@ void main() {
     await tester.tap(find.text('16 s'));
     await tester.pumpAndSettle();
     expect(chordsPainter(tester).seconds, 16);
+    expect(w.services.settings.read()['timeline_seconds'], 16);
 
     final width = tester.getSize(find.byKey(const ValueKey('timeline-chords'))).width;
     final perSecond = width / 16;
@@ -158,7 +164,7 @@ void main() {
     await tester.pumpAndSettle();
     expect((p.loopA, p.loopB), (2.0, 6.0));
     final size = tester.getSize(find.byKey(const ValueKey('timeline-chords')));
-    final g = TimelineGeometry(size.width, 8, 3);
+    final g = TimelineGeometry(size.width, w.state(tester).model.effectiveTimelineSeconds, 3);
     for (final lane in ['timeline-chords', 'timeline-solo']) {
       final h = tester.getSize(find.byKey(ValueKey(lane))).height;
       final top = lane == 'timeline-chords' ? chordsPainter(tester).rulerHeight() : 0.0;
@@ -615,8 +621,8 @@ void main() {
       await tester.tapAt(Offset(lane().left + lane().width * .7, lane().center.dy));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
-      // 70 % of the width at 8 s, the play line at 30 %: 3.2 s on
-      expect(pb.position.value, closeTo(3.2, .05));
+      // 70 % of the width, the play line at 30 %: 0.4 × effectiveTimelineSeconds on
+      expect(pb.position.value, closeTo(0.4 * m.effectiveTimelineSeconds, .05));
     });
 
     testWidgets('2: reduced motion: a note starting inside a beat lights at once', (tester) async {

@@ -440,5 +440,9 @@
   "Timeline tooltips": "Tijdlijn-tooltips",
   "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Toont meldingen ‘speelt hier niet’ met snelsprong-tijden op stille sporen.",
   "Hide timeline tooltips": "Tijdlijn-tooltips verbergen",
-  "Timeline tooltips hidden. Turn them back on in Settings.": "Tijdlijn-tooltips verborgen. Je kunt ze weer aanzetten in Instellingen."
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Tijdlijn-tooltips verborgen. Je kunt ze weer aanzetten in Instellingen.",
+  "Live": "Live",
+  "Live (0 s)": "Live (0 s)",
+  "Timeline interval": "Tijdlijn-interval",
+  "Time span shown across the Practice timeline lanes (Live = 0 s).": "Tijdspanne die op de Oefenen-tijdlijnen wordt getoond (Live = 0 s)."
 }

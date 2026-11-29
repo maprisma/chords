@@ -28,6 +28,7 @@ const settingDefaults = <String, Object?>{
   'timeline_drums': true,
   'timeline_split': false,
   'timeline_tooltips': true,
+  'timeline_seconds': 0,
   'sheet_diagrams': true,
   'sheet_chords': true,
   'sheet_solo': true,
@@ -62,6 +63,7 @@ final class SettingsStore {
     'library_sort' => v is String && const {'added', 'title', 'lastPlayed'}.contains(v),
     'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
     'default_speed' => v is int && const {50, 75, 100}.contains(v),
+    'timeline_seconds' => v is int && const {0, 2, 4, 8, 16}.contains(v),
     'screenshot_key' ||
         'sidebar_collapsed' ||
         'left_handed' ||

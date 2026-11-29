@@ -440,5 +440,9 @@
   "Timeline tooltips": "Dicas da linha do tempo",
   "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Mostra avisos «não está a tocar aqui» com saltos rápidos nas faixas em silêncio.",
   "Hide timeline tooltips": "Ocultar dicas da linha do tempo",
-  "Timeline tooltips hidden. Turn them back on in Settings.": "Dicas da linha do tempo ocultadas. Pode voltar a ativá-las nas Definições."
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Dicas da linha do tempo ocultadas. Pode voltar a ativá-las nas Definições.",
+  "Live": "Ao vivo",
+  "Live (0 s)": "Ao vivo (0 s)",
+  "Timeline interval": "Intervalo da linha do tempo",
+  "Time span shown across the Practice timeline lanes (Live = 0 s).": "Intervalo de tempo mostrado nas faixas de Prática (Ao vivo = 0 s)."
 }

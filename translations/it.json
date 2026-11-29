@@ -440,5 +440,9 @@
   "Timeline tooltips": "Suggerimenti della timeline",
   "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Mostra avvisi «non suona qui» con salti rapidi sulle tracce silenziose.",
   "Hide timeline tooltips": "Nascondi suggerimenti della timeline",
-  "Timeline tooltips hidden. Turn them back on in Settings.": "Suggerimenti della timeline nascosti. Puoi riattivarli nelle Impostazioni."
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Suggerimenti della timeline nascosti. Puoi riattivarli nelle Impostazioni.",
+  "Live": "Live",
+  "Live (0 s)": "Live (0 s)",
+  "Timeline interval": "Intervallo della timeline",
+  "Time span shown across the Practice timeline lanes (Live = 0 s).": "Intervallo di tempo mostrato sulle tracce di Pratica (Live = 0 s)."
 }

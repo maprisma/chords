@@ -184,6 +184,8 @@ class ChordsModel extends ChangeNotifier {
     showBassLane = s['timeline_bass'] != false;
     showDrumsLane = s['timeline_drums'] != false;
     timelineSplit = s['timeline_split'] == true;
+    final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 0.0;
+    timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 0.0;
     final rawOrder = s['timeline_lane_order'];
     if (rawOrder is List) {
       laneOrder = [for (final x in rawOrder) if (x is String && x.isNotEmpty) x];
@@ -1016,9 +1018,11 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The timeline's zoom: seconds visible (4, 8 or 16), for this session.
-  static const timelineZooms = [4.0, 8.0, 16.0];
-  double timelineSeconds = 8;
+  /// The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s; persisted).
+  static const timelineZooms = [0.0, 2.0, 4.0, 8.0, 16.0];
+  static const double liveWindowSeconds = 1.0;
+  double timelineSeconds = 0.0;
+  double get effectiveTimelineSeconds => timelineSeconds <= 0 ? liveWindowSeconds : timelineSeconds;
 
   /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).
   late bool showChordsLane, showSoloLane, showNotationLane, showBassLane, showDrumsLane, timelineSplit;
@@ -1281,9 +1285,16 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  void setTimelineSeconds(double s) {
+  void setTimelineSeconds(double s, {bool persist = true}) {
     if (!timelineZooms.contains(s) || s == timelineSeconds) return;
     timelineSeconds = s;
+    if (persist) {
+      try {
+        services.settings.set('timeline_seconds', s.round());
+      } on Object {
+        // kept for this session
+      }
+    }
     notifyListeners();
   }
 

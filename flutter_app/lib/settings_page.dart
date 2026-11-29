@@ -129,6 +129,20 @@ class ChordsSettingsPage extends StatelessWidget {
                     value: settings['timeline_tooltips'] != false,
                     onChanged: (v) => onSetting('timeline_tooltips', v),
                   ),
+                  SettingsChoice<int>(
+                    key: const ValueKey('settings-timeline-interval'),
+                    title: tr('Timeline interval'),
+                    description: tr('Time span shown across the Practice timeline lanes (Live = 0 s).'),
+                    value: const {0, 2, 4, 8, 16}.contains(settings['timeline_seconds']) ? settings['timeline_seconds'] as int : 0,
+                    choices: [
+                      (0, tr('Live (0 s)')),
+                      (2, trf('{0} s', [2])),
+                      (4, trf('{0} s', [4])),
+                      (8, trf('{0} s', [8])),
+                      (16, trf('{0} s', [16])),
+                    ],
+                    onChanged: (v) => onSetting('timeline_seconds', v),
+                  ),
                   SettingsChoice<String>(
                     key: const ValueKey('settings-paper'),
                     title: tr('Paper size'),

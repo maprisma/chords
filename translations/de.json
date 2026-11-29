@@ -440,5 +440,9 @@
   "Timeline tooltips": "Zeitachsen-Hinweise",
   "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Zeigt auf ruhigen Instrumentenspuren Hinweise („spielt hier nicht“) mit Sprungzeiten an.",
   "Hide timeline tooltips": "Zeitachsen-Hinweise ausblenden",
-  "Timeline tooltips hidden. Turn them back on in Settings.": "Zeitachsen-Hinweise ausgeblendet. Du kannst sie in den Einstellungen wieder einschalten."
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Zeitachsen-Hinweise ausgeblendet. Du kannst sie in den Einstellungen wieder einschalten.",
+  "Live": "Live",
+  "Live (0 s)": "Live (0 s)",
+  "Timeline interval": "Zeitachsen-Intervall",
+  "Time span shown across the Practice timeline lanes (Live = 0 s).": "Zeitspanne, die in den Üben-Zeitachsen angezeigt wird (Live = 0 s)."
 }

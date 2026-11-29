@@ -440,5 +440,9 @@
   "Timeline tooltips": "Infobulles de la timeline",
   "Show “not playing here” hints with quick-jump times on quiet instrument lanes.": "Affiche les indications « ne joue pas ici » avec accès rapide sur les pistes silencieuses.",
   "Hide timeline tooltips": "Masquer les infobulles de la timeline",
-  "Timeline tooltips hidden. Turn them back on in Settings.": "Infobulles de la timeline masquées. Vous pouvez les réactiver dans les Paramètres."
+  "Timeline tooltips hidden. Turn them back on in Settings.": "Infobulles de la timeline masquées. Vous pouvez les réactiver dans les Paramètres.",
+  "Live": "Direct",
+  "Live (0 s)": "Direct (0 s)",
+  "Timeline interval": "Intervalle de la timeline",
+  "Time span shown across the Practice timeline lanes (Live = 0 s).": "Durée affichée sur les pistes de Pratique (Direct = 0 s)."
 }

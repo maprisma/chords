@@ -182,6 +182,9 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     setState(() {
       settings = widget.services.settings.read();
       if (key == 'language') configureLanguage(settings['language'] as String?);
+      if (key == 'timeline_seconds' && value is num) {
+        model.setTimelineSeconds(value.toDouble(), persist: false);
+      }
     });
     if (key == 'appearance' || key == skinKey) _titlebar();
   }

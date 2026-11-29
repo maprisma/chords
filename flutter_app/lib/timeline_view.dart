@@ -245,7 +245,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final m = widget.model;
-    final seconds = m.timelineSeconds;
+    final zoomValue = m.timelineSeconds;
+    final seconds = m.effectiveTimelineSeconds;
     final radius = cornerSizes(context).control;
     final names = [for (final x in p.timeline) x.chord == null ? '' : chordName(x.chord!, widget.noteNames)];
     final muted = text.labelLarge?.copyWith(color: scheme.onSurfaceVariant);
@@ -277,9 +278,14 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         showSelectedIcon: false,
         style: const ButtonStyle(visualDensity: VisualDensity.compact),
         segments: [
-          for (final z in ChordsModel.timelineZooms) ButtonSegment(value: z, label: Text(trf('{0} s', [z.round()]))),
+          for (final z in ChordsModel.timelineZooms)
+            ButtonSegment(
+              value: z,
+              label: Text(z == 0 ? tr('Live') : trf('{0} s', [z.round()])),
+              tooltip: z == 0 ? tr('Live (0 s)') : null,
+            ),
         ],
-        selected: {seconds},
+        selected: {zoomValue},
         onSelectionChanged: (v) => m.setTimelineSeconds(v.first),
       ),
     );
