@@ -641,7 +641,7 @@ impl BandRaw {
         let speech_share = if duration > 0.0 { speech_secs / duration } else { 0.0 };
 
         // ---- 1. Drum hits & has_drums gate ----
-        let neural_drums = tag.is_some_and(|t| t.drums.p95 >= 0.25 && t.drums.max >= 0.35);
+        let neural_drums = tag.is_some_and(|t| t.allows_drums());
         let (dsp_drums, drums) = self.detect_drums(&active_a, active_secs, speech_share, beats, duration, neural_drums);
         let has_drums = dsp_drums && tag.is_none_or(|t| t.allows_drums());
 

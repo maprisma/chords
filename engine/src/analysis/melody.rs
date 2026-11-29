@@ -159,7 +159,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 7;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 8;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {

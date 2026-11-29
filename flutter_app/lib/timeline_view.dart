@@ -335,7 +335,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         final availH = max(0.0, innerH - controlsH - AppSpace.sm);
         final wideDock = innerW >= 760 * scaler.scale(1) && availH >= 240;
         final dockW = wideDock ? (innerW * .21).clamp(184.0, 224.0) : 0.0;
-        final lanesW = wideDock ? max(220.0, innerW - dockW - AppSpace.sm) : innerW;
+        final lanesW = wideDock ? max(220.0, innerW - dockW - AppSpace.sm - 10) : max(200.0, innerW - 10);
         final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
         final compactFilterH = (!wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
         final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
@@ -348,42 +348,64 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           leftHanded: widget.leftHanded,
           vertical: wideDock,
         );
-        final pageContent = wideDock
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  controls,
-                  const SizedBox(height: AppSpace.sm),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        final scrollableLanes = Scrollbar(
+          controller: _lanesScroll,
+          thumbVisibility: true,
+          interactive: true,
+          child: SingleChildScrollView(
+            key: const ValueKey('timeline-scroll'),
+            controller: _lanesScroll,
+            primary: false,
+            padding: const EdgeInsets.only(right: 10),
+            child: lanes,
+          ),
+        );
+        if (wideDock) {
+          // Keep top controls and right sidebar pinned; the lane section itself scrolls smoothly whenever lanes overflow.
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                controls,
+                const SizedBox(height: AppSpace.sm),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(child: lanes),
+                      Expanded(child: scrollableLanes),
                       const SizedBox(width: AppSpace.sm),
                       SizedBox(width: dockW, child: dock),
                     ],
                   ),
+                ),
+              ],
+            ),
+          );
+        }
+        if (lanesAvailH >= 140) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                controls,
+                const SizedBox(height: AppSpace.sm),
+                SizedBox(height: compactDockH, child: dock),
+                if (compactFilterH > 0) ...[
+                  const SizedBox(height: AppSpace.xs),
+                  SizedBox(
+                    height: compactFilterH,
+                    child: _CompactInstrumentBar(model: m, controller: p),
+                  ),
                 ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  controls,
-                  const SizedBox(height: AppSpace.sm),
-                  SizedBox(height: compactDockH, child: dock),
-                  if (compactFilterH > 0) ...[
-                    const SizedBox(height: AppSpace.xs),
-                    SizedBox(
-                      height: compactFilterH,
-                      child: _CompactInstrumentBar(model: m, controller: p),
-                    ),
-                  ],
-                  const SizedBox(height: AppSpace.sm),
-                  lanes,
-                ],
-              );
-        // The whole timeline lane page scrolls smoothly inside one viewport while the bottom play bar stays fixed.
+                const SizedBox(height: AppSpace.sm),
+                Expanded(child: scrollableLanes),
+              ],
+            ),
+          );
+        }
+        // Ultra-short narrow window: scroll the whole view so nothing overflows.
         return Scrollbar(
           controller: _lanesScroll,
           thumbVisibility: true,
@@ -393,7 +415,24 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             controller: _lanesScroll,
             primary: false,
             padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
-            child: pageContent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                controls,
+                const SizedBox(height: AppSpace.sm),
+                SizedBox(height: compactDockH, child: dock),
+                if (compactFilterH > 0) ...[
+                  const SizedBox(height: AppSpace.xs),
+                  SizedBox(
+                    height: compactFilterH,
+                    child: _CompactInstrumentBar(model: m, controller: p),
+                  ),
+                ],
+                const SizedBox(height: AppSpace.sm),
+                lanes,
+              ],
+            ),
           ),
         );
       },
@@ -2114,39 +2153,42 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                 builder: (context, box) {
                   final diagW = (box.maxWidth - 40).clamp(76.0, 94.0);
                   final ringSize = (box.maxWidth - 48).clamp(66.0, 82.0);
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(isPiano ? Icons.piano_outlined : Icons.grid_on_outlined, size: 13, color: scheme.primary),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              tr('Chords'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: text.labelSmall?.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
+                  return SingleChildScrollView(
+                    primary: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(isPiano ? Icons.piano_outlined : Icons.grid_on_outlined, size: 13, color: scheme.primary),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                tr('Chords'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.labelSmall?.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
+                              ),
                             ),
-                          ),
-                          _ChordModeMiniToggle(
-                            key: const ValueKey('dock-chord-mode'),
-                            mode: m.chordDiagramMode,
-                            onChanged: m.setChordDiagramMode,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Center(
-                        child: FittedBox(fit: BoxFit.scaleDown, child: currentDiagram(diagW)),
-                      ),
-                      const SizedBox(height: 6),
-                      Center(
-                        child: FittedBox(fit: BoxFit.scaleDown, child: nextWidget(ringSize)),
-                      ),
-                      rightColumnFilters(),
-                    ],
+                            _ChordModeMiniToggle(
+                              key: const ValueKey('dock-chord-mode'),
+                              mode: m.chordDiagramMode,
+                              onChanged: m.setChordDiagramMode,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Center(
+                          child: FittedBox(fit: BoxFit.scaleDown, child: currentDiagram(diagW)),
+                        ),
+                        const SizedBox(height: 6),
+                        Center(
+                          child: FittedBox(fit: BoxFit.scaleDown, child: nextWidget(ringSize)),
+                        ),
+                        rightColumnFilters(),
+                      ],
+                    ),
                   );
                 },
               )

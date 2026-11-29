@@ -896,7 +896,7 @@ class ChordsModel extends ChangeNotifier {
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 7)));
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 8)));
     final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));

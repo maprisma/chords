@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.3 (2026-11-29)
+
+Accurate Bass & Drums detection on 3/4 jazz waltzes and vintage hard-panned stereo recordings (such as John Coltrane's *My Favorite Things*), plus an independently scrollable lane section keeping the right sidebar and bottom play bar pinned.
+
+- **Jazz Waltz Drums & Vintage Stereo Double Bass Detection (`tagger.rs`, `band.rs`, `melody.rs` v8):**
+  - Unified `band.rs`'s `neural_drums` gate directly with `tagger.allows_drums()` so 3/4 jazz waltz drums and swing rides (e.g. Elvin Jones on *My Favorite Things*, `p95 = 0.24 / max = 0.37`) pass cleanly instead of being blocked by the 4/4 beat-lock threshold (`0 → 4540` drum hits).
+  - Extended `tagger.allows_bass()` for drum-kit ensembles (`allows_drums() && bass.max >= 0.15 && bass.p95 >= 0.05`) so hard-panned 1960s stereo acoustic double bass (`0 → 1188` bass notes, `99 %` coverage on *My Favorite Things*) is detected cleanly while keeping solo guitar and guitar/violin/tabla recordings at zero false Bass or Drums.
+  - Bumped `MELODY_CLASSIFIER_VERSION` to `8` so existing library entries auto-refresh on open.
+- **Independently Scrollable Timeline Lane Section (`timeline_view.dart`):**
+  - Pinned top timeline controls, the right sidebar chord/filter/mute dock (with its own internal scroll if needed), and the fixed bottom play line while wrapping the timeline lanes section itself in an always-available interactive `Scrollbar + SingleChildScrollView` whenever lanes exceed the viewport height.
+
 ## 1.2.2 (2026-11-29)
 
 Simultaneous Piano/Keys accompaniment recovery underneath lead solos and symbol-only Play/Pause transport controls.

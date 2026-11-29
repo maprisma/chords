@@ -837,8 +837,9 @@ void main() {
     expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
     expect(find.byKey(const ValueKey('timeline-scroll')), findsOneWidget);
 
-    // Scroll down to verify the whole lane page scrolls while the fixed bottom play line stays pinned!
+    // Scroll down to verify the lane section scrolls while BOTH the right sidebar AND fixed bottom play line stay pinned!
     final beforeScrollY = tester.getTopLeft(find.byKey(const ValueKey('card-drums'))).dy;
+    final dockYBefore = tester.getTopLeft(find.byKey(const ValueKey('timeline-guitar-dock'))).dy;
     final playYBefore = tester.getCenter(find.byKey(const ValueKey('practice-play'))).dy;
     final seekYBefore = tester.getCenter(find.byKey(const ValueKey('practice-seek'))).dy;
     expect((playYBefore - seekYBefore).abs(), lessThan(20));
@@ -846,8 +847,10 @@ void main() {
     await tester.drag(find.byKey(const ValueKey('timeline-scroll')), const Offset(0, -300));
     await tester.pumpAndSettle();
     final afterScrollY = tester.getTopLeft(find.byKey(const ValueKey('card-drums'))).dy;
+    final dockYAfter = tester.getTopLeft(find.byKey(const ValueKey('timeline-guitar-dock'))).dy;
     final playYAfter = tester.getCenter(find.byKey(const ValueKey('practice-play'))).dy;
     expect(afterScrollY, lessThan(beforeScrollY));
+    expect(dockYAfter, closeTo(dockYBefore, 1.0));
     expect(playYAfter, closeTo(playYBefore, 1.0));
 
     // Select Violin -> shows Violin timeline only (hides Guitar, Keys, Bass, Drums).

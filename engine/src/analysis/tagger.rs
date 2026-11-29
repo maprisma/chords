@@ -173,7 +173,9 @@ impl TagTrack {
 
     /// Whether a genuine bass instrument (bass guitar / double bass) is present.
     pub fn allows_bass(&self) -> bool {
-        self.bass.p95 >= 0.16 || (self.bass.max >= 0.35 && self.bass.p85 >= 0.07)
+        self.bass.p95 >= 0.16
+            || (self.bass.max >= 0.35 && self.bass.p85 >= 0.07)
+            || (self.allows_drums() && self.bass.max >= 0.15 && self.bass.p95 >= 0.05)
     }
 
     /// Whether a genuine drum kit is present.
@@ -497,5 +499,25 @@ mod tests {
         assert!(track.allows_solo(5));  // Keys (Piano) allowed!
         assert!(track.allows_bass());
         assert!(track.allows_drums());
+
+        // Profile matching John Coltrane's My Favorite Things (hard-panned 1961 stereo jazz quartet).
+        let coltrane = TagTrack {
+            windows: vec![],
+            guitar: mk(0.07, 0.04, 0.03),
+            violin: mk(0.11, 0.02, 0.01),
+            flute: mk(0.02, 0.01, 0.00),
+            keys: mk(0.36, 0.26, 0.19),
+            saxophone: mk(0.72, 0.63, 0.55),
+            trumpet: mk(0.05, 0.03, 0.02),
+            bass: mk(0.23, 0.06, 0.05),
+            drums: mk(0.37, 0.24, 0.17),
+            percussion: mk(0.19, 0.15, 0.10),
+        };
+        assert!(!coltrane.allows_solo(0)); // Guitar blocked
+        assert!(!coltrane.allows_solo(1)); // Violin blocked
+        assert!(coltrane.allows_solo(2));  // Saxophone allowed
+        assert!(coltrane.allows_solo(5));  // Keys allowed
+        assert!(coltrane.allows_bass());   // Double bass allowed alongside drum kit
+        assert!(coltrane.allows_drums());  // 3/4 jazz waltz drums allowed
     }
 }
