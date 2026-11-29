@@ -55,6 +55,9 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   WindowStyleWatcher? _windowStyle;
   bool _busy = false;
 
+  /// The window lost the focus or hid since it last had it (an outside change may be waiting).
+  bool _away = false;
+
   /// Esc that nothing took (rule 5a): leave a field, then Back (a side page to the library),
   /// then hide the window as `--toggle` does.
   late final esc = EscFallback(
@@ -87,7 +90,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
-    AppWindow.listen(onOpen: openWords, onCloseRequest: () async {
+    AppWindow.listen(onOpen: _secondStart, onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
       home.currentState?.resetForClose();
@@ -146,10 +149,15 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       model.windowHidden = true;
       unawaited(model.practice?.hold());
     }
-    // shown again: notices are seen in the window, and songs changed meanwhile from outside
-    // (the CLI, the Python app) are read again (the Library's filters work from memory)
+    // away: the focus went elsewhere (a terminal with the CLI, the Python app) or the window hid
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      _away = true;
+    }
+    // back: notices are seen in the window, and songs changed meanwhile from outside are read
+    // again (the Library's filters work from memory)
     if (state == AppLifecycleState.resumed) {
-      if (model.windowHidden) model.refresh();
+      if (_away) model.refreshFromOutside();
+      _away = false;
       model.windowHidden = false;
     }
     if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
@@ -184,10 +192,15 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
 
   /// A second start's words: `--page <name>`, a file or a link to import.
   void openWords(List<String> words) {
-    // a second start shows the window (with the library as it is now)
-    if (model.windowHidden) model.refresh();
     model.windowHidden = false;
     home.currentState?.openWords(words);
+  }
+
+  /// A second start: it shows the window with the library as it is now (a song the CLI or the
+  /// Python app just added or changed), then does what its words say.
+  void _secondStart(List<String> words) {
+    model.refresh();
+    openWords(words);
   }
 
   /// The model saved a setting itself (a Practice toggle, the zoom, "Don't show again"): the

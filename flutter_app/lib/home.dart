@@ -414,7 +414,8 @@ class ChordsHomeState extends State<ChordsHome> {
       askField: askField,
       onOpen: (id, s) async {
         await model.open(id);
-        open(s);
+        // a song deleted from outside opens nothing (not the song open before)
+        if (mounted && model.currentId == id) open(s);
       },
       onPaste: pasteFromClipboard,
       onTakeText: takeText,

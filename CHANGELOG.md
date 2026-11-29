@@ -26,7 +26,7 @@ The **Library** can be filtered and grouped by **artist, style and your own cate
   - Engine: `speed` accepts `factor` 0.4…1.2 (was 0.5…1.0). Every speed except 1.0 goes through WSOLA with the same frame, hop and search sizes (the source hop is 0.4–1.2 × half a frame, always overlapping). Output for 0.5…1.0 is sample-for-sample identical to 1.3.0 (checked over 12 speeds, mono and stereo, with and without an A–B loop).
   - Core: `PracticeState` keeps speeds 0.4…1.2 (`practiceSpeedMin`/`practiceSpeedMax`); `EngineClient.setSpeed` and `FakeEngine` check `engineSpeedMin`…`engineSpeedMax` (0.4…1.2).
 - **Review fixes (Antigravity, round 2):**
-  - The Library keeps its songs in memory: search, sort, the chips, the drop-downs and Group by filter, sort and group that list without touching the disk (before, every keystroke and click read every `entry.json` three times). The library is read again — one pass, with the disk usage from the same listing — after a change (add, delete, Undo, rename, tags, style, categories, favourite) and when the window is shown again (changes from the CLI or *Chords*); playing a song updates its *Last played* in memory. `SongLibrary.queryEntries` is `list()`'s search, filters and sort over entries already read; `totalSizeBytes(ids:)` measures listed entries.
+  - The Library keeps its songs in memory: search, sort, the chips, the drop-downs and Group by filter, sort and group that list without touching the disk (before, every keystroke and click read every `entry.json` three times). The library is read again — one pass, with the disk usage from the same listing — after a change (add, delete, Undo, rename, tags, style, categories, favourite) and when the window comes back (changes from the CLI or *Chords*, see round 3); playing a song updates its *Last played* in memory. `SongLibrary.queryEntries` is `list()`'s search, filters and sort over entries already read; `totalSizeBytes(ids:)` measures listed entries.
   - `library category list` counts all categories in one pass (`SongLibrary.categorySongCounts`), not one library scan per category.
   - The CLI resolves category names under the library lock that makes the change: `library categories <id> <name>…` (`setCategories(…, byName: true)`) and `library category delete <name>` (`removeCategory`, which returns the category and the song count), so a rename meanwhile can't send the change to another category.
   - Mutators return the entry as written (category ids that are gone pruned), so the CLI's JSON matches `entry.json`; deleting a category reads `categories.json` once, not once per song.
@@ -34,7 +34,12 @@ The **Library** can be filtered and grouped by **artist, style and your own cate
   - Drop-down menus are built when they open; category and facet look-ups use maps.
   - A category deleted elsewhere while a dialog is open is said in words ("This category no longer exists…", all 8 languages) instead of the raw message with its id.
   - `parseCategoriesJson`: an item skipped for a repeated name no longer takes its id from a later valid item. Engine `clean_tag` streams the tag and copies at most 80 characters of a huge one.
-- **Tests:** engine 162, core 234, app 280.
+- **Review fixes (Antigravity, round 3):**
+  - Outside changes (the CLI, *Chords*) are seen while the window stays visible: coming back to the window after the focus was elsewhere reads the library again — at most once a second (a focus that comes and goes reads once more when the second is over), never while an import runs (it reads the library when it ends) — and every second start does (a song the CLI just added opens and is in the list). Before, only a hidden window read it again.
+  - A row deleted from outside opens nothing (no longer the song open before), and **Delete**, **★**, **Remove audio** and **Find the chords again** on it read the library again so the row goes. Opening a song takes its entry as it is on disk into the list; a song the list doesn't have yet reads the library again.
+  - The deferred *Last played* update is dropped when the list was read or changed since (it already has the play time), so it can't bring back an older entry.
+  - A failed disk-usage measure keeps the last value, and a failed listing keeps the list as it was; neither clears the remembered Artist, Style or Category filter any more.
+- **Tests:** engine 162, core 234, app 285.
 
 ## 1.3.0 (2026-11-29)
 

@@ -298,28 +298,65 @@ class ChordsModel extends ChangeNotifier {
   /// Reads the library again (after a change to it, or one from outside: the CLI, the Python
   /// app): one pass over the song folders, then the view in memory.
   void refresh() {
+    _listEpoch++;
     try {
       final all = library.list();
+      final cats = library.categories();
       _all = all;
-      categories = library.categories();
-      _categoryIndex = {for (final c in categories) c.id: c};
-      diskUsage = library.totalSizeBytes(ids: [for (final e in all) e.id]);
+      categories = cats;
+      _categoryIndex = {for (final c in cats) c.id: c};
     } on Object {
-      _all = const [];
-      categories = const [];
-      _categoryIndex = const {};
+      // a failed read (a folder removed meanwhile …) keeps the list as it was, and with it the
+      // remembered filters; the next refresh reads it again
+    }
+    try {
+      diskUsage = library.totalSizeBytes(ids: [for (final e in _all) e.id]);
+    } on Object {
+      // the last disk usage stays
     }
     _applyView();
   }
 
+  /// Counts the changes to [_all] (a read or a cached entry): a deferred [_cacheEntry] of an
+  /// older snapshot is dropped when the list changed since.
+  int _listEpoch = 0;
+
   /// The song [e] changed on disk (its entry as written): the in-memory list takes it without
-  /// reading the library again.
+  /// reading the library again. A song the list doesn't have means the list is old (added from
+  /// outside): the library is read again.
   void _cacheEntry(LibraryEntry? e) {
     if (e == null) return;
     final i = _all.indexWhere((x) => x.id == e.id);
-    if (i < 0) return;
+    if (i < 0) {
+      refresh();
+      return;
+    }
+    _listEpoch++;
     _all = [..._all]..[i] = e;
     _applyView();
+  }
+
+  /// How long after a read from outside ([refreshFromOutside]) the next waits.
+  @visibleForTesting
+  static Duration outsideRefreshGap = const Duration(seconds: 1);
+  Timer? _outsideCooling;
+  bool _outsidePending = false;
+
+  /// The window came back (focus, shown again): songs changed meanwhile from outside (the CLI,
+  /// the Python app) are read again. At most once per [outsideRefreshGap] (a focus that comes
+  /// and goes reads once more at the end), and not while an import runs (it reads the library
+  /// when it ends).
+  void refreshFromOutside() {
+    if (_disposed) return;
+    if (_outsideCooling?.isActive == true) {
+      _outsidePending = true;
+      return;
+    }
+    _outsidePending = false;
+    if (!busy) refresh();
+    _outsideCooling = Timer(outsideRefreshGap, () {
+      if (_outsidePending) refreshFromOutside();
+    });
   }
 
   /// The view from [_all]: the facets, the search, filters, sort and groups (no disk access).
@@ -949,7 +986,10 @@ class ChordsModel extends ChangeNotifier {
   /// timing, key and solos are new).
   Future<void> reanalyse(String id, {bool? replaceSheet}) async {
     final entry = library.get(id);
-    if (entry == null) return;
+    if (entry == null) {
+      refresh();
+      return;
+    }
     final j = ImportJob(entry.title);
     if (!_startJob(j)) return;
     try {
@@ -1166,7 +1206,7 @@ class ChordsModel extends ChangeNotifier {
     try {
       library.toggleFavourite(id);
     } on Object {
-      return;
+      // gone from outside: the list shows it
     }
     refresh();
   }
@@ -1236,7 +1276,11 @@ class ChordsModel extends ChangeNotifier {
 
   void delete(String id) {
     final e = library.get(id);
-    if (e == null) return;
+    if (e == null) {
+      // deleted from outside meanwhile: the row goes
+      refresh();
+      return;
+    }
     if (_melodyFor == id) unawaited(_stopMelody());
     _melodyTried.remove(id);
     if (currentId == id) closeSong();
@@ -1263,6 +1307,7 @@ class ChordsModel extends ChangeNotifier {
       library.removeAudio(id);
     } on Object catch (e) {
       notice(errorText(e));
+      refresh();
       return;
     }
     if (currentId == id) _reloadCurrent();
@@ -1288,14 +1333,21 @@ class ChordsModel extends ChangeNotifier {
   SheetResult? get sheet => base == null ? null : computeSheet(base!, options);
   List<double> get beats => analysis?.beats ?? const [];
 
+  /// Opens the song [id]; one deleted from outside meanwhile opens nothing (the list is read
+  /// again, [currentId] stays).
   Future<void> open(String id) async {
-    if (library.get(id) == null) return;
+    if (library.get(id) == null) {
+      refresh();
+      return;
+    }
     practice?.dispose();
     practice = null;
     if (currentId != id) _dropSongAi();
     currentId = id;
     practiceState = library.readPractice(id);
     _load(id);
+    // the list shows the entry as read now (changed from outside meanwhile)
+    _cacheEntry(current);
     options = SheetOptions.of(practiceState);
     tips = null;
     corrections = null;
@@ -2202,9 +2254,11 @@ class ChordsModel extends ChangeNotifier {
     if (a != null && a < c.duration) c.position.value = a;
     try {
       final played = current = library.markPlayed(currentId!);
-      // Last played sorts by it (after this build: the Practice page asks during its initState)
+      // Last played sorts by it (after this build: the Practice page asks during its initState);
+      // a list read or changed meanwhile already has it (markPlayed wrote it) and stays
+      final epoch = _listEpoch;
       scheduleMicrotask(() {
-        if (!_disposed) _cacheEntry(played);
+        if (!_disposed && epoch == _listEpoch) _cacheEntry(played);
       });
     } on Object {
       // not remembered
@@ -2292,6 +2346,7 @@ class ChordsModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _outsideCooling?.cancel();
     practice?.dispose();
     _engineEvents?.cancel();
     unawaited(_engine?.dispose());
