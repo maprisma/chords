@@ -1365,6 +1365,7 @@ class ChordsLanePainter extends CustomPainter {
       showFingers: showFingers,
       highlight: lit,
       inverse: lit,
+      fontFamily: fontFamily,
     ),
   );
 

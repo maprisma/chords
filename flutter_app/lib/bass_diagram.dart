@@ -167,6 +167,7 @@ class BassChordDiagram extends StatelessWidget {
                 leftHanded: leftHanded,
                 showFingers: showFingers,
                 highlight: highlight,
+                fontFamily: text.bodyMedium?.fontFamily,
               ),
             ),
           ),
@@ -187,6 +188,7 @@ class BassChordPainter extends CustomPainter {
     this.showFingers = true,
     this.highlight = false,
     this.inverse = false,
+    this.fontFamily,
   });
 
   final BassChordShape shape;
@@ -196,6 +198,7 @@ class BassChordPainter extends CustomPainter {
   final bool showFingers;
   final bool highlight;
   final bool inverse;
+  final String? fontFamily;
 
   static const _fretsShown = 4;
 
@@ -254,6 +257,7 @@ class BassChordPainter extends CustomPainter {
         text: TextSpan(
           text: '${shape.baseFret}fr',
           style: TextStyle(
+            fontFamily: fontFamily,
             fontSize: (size.height * 0.12).clamp(7.5, 11.5),
             fontWeight: FontWeight.w700,
             color: labelCol,
@@ -301,6 +305,7 @@ class BassChordPainter extends CustomPainter {
               text: TextSpan(
                 text: '${shape.fingers[s]}',
                 style: TextStyle(
+                  fontFamily: fontFamily,
                   fontSize: (dotR * 1.25).clamp(7.0, 11.0),
                   fontWeight: FontWeight.w700,
                   color: isRoot && !inverse ? scheme.onPrimary : onDotCol,
@@ -321,7 +326,7 @@ class BassChordPainter extends CustomPainter {
         final tp = TextPainter(
           text: TextSpan(
             text: bassStringNames[s],
-            style: TextStyle(fontSize: fs, fontWeight: FontWeight.w600, color: labelCol),
+            style: TextStyle(fontFamily: fontFamily, fontSize: fs, fontWeight: FontWeight.w600, color: labelCol),
           ),
           textDirection: TextDirection.ltr,
         )..layout();
