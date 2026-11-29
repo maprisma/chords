@@ -506,10 +506,23 @@ impl Engine {
         }
     }
 
+    /// Parse an optional `capture` level (`"standard" | "high" | "max"`, default `"max"`).
+    fn capture_param(req: &Request) -> EResult<analysis::melody::CaptureLevel> {
+        match req.params.get("capture") {
+            None | Some(Value::Null) => Ok(analysis::melody::CaptureLevel::Max),
+            Some(Value::String(s)) => match analysis::melody::CaptureLevel::parse(s) {
+                Some(c) => Ok(c),
+                None => err(ErrorCode::BadRequest, "`capture` must be \"standard\", \"high\", or \"max\""),
+            },
+            Some(_) => err(ErrorCode::BadRequest, "`capture` must be \"standard\", \"high\", or \"max\""),
+        }
+    }
+
     /// Re-run only the melody step on the current track (as a job).
     fn start_melody(&self, req: &Request) -> EResult<()> {
         let req_beats = Self::melody_beats_param(req)?;
         let req_key = Self::melody_key_param(req)?;
+        let capture = Self::capture_param(req)?;
         if self.job.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
             return err(ErrorCode::Busy, "another load or analyse is running");
         }
@@ -534,13 +547,14 @@ impl Engine {
                 let mut progress = progress_sender(out, "melody");
                 let tag = track.get_or_compute_tag(&job.cancel);
                 let stereo = Some((track.pcm.as_slice(), track.channels, track.sample_rate));
-                analysis::analyse_melody_with_context(
+                analysis::analyse_melody_with_capture(
                     &track.mono,
                     ANALYSIS_RATE,
                     beats,
                     key,
                     tag.as_deref(),
                     stereo,
+                    capture,
                     &job.cancel,
                     &mut progress,
                 )
@@ -665,6 +679,7 @@ impl Engine {
             sections,
             instruments: Vec::new(),
             version: analysis::melody::MELODY_CLASSIFIER_VERSION,
+            capture: None,
         });
         let job = self.begin_job()?;
         let out = self.out.clone();
@@ -701,6 +716,7 @@ impl Engine {
     }
 
     fn start_analyse(&self, req: &Request) -> EResult<()> {
+        let capture = Self::capture_param(req)?;
         // A running load/analyse comes first: the track may be replaced.
         if self.job.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
             return err(ErrorCode::Busy, "another load or analyse is running");
@@ -708,8 +724,11 @@ impl Engine {
         let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let Some(track) = track else { return err(ErrorCode::NoTrack, "no track loaded") };
         if let Some(v) = track.analysis.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-            self.out.reply(&req.id, Ok(v));
-            return Ok(());
+            let cached_cap = v["melody"]["capture"].as_str().and_then(analysis::melody::CaptureLevel::parse);
+            if cached_cap.unwrap_or(analysis::melody::CaptureLevel::Max) == capture {
+                self.out.reply(&req.id, Ok(v));
+                return Ok(());
+            }
         }
         let job = self.begin_job()?;
         let out = self.out.clone();
@@ -722,7 +741,16 @@ impl Engine {
                 let mut progress = progress_sender(out, "analyse");
                 let tag = track.get_or_compute_tag(&job.cancel);
                 let stereo = Some((track.pcm.as_slice(), track.channels, track.sample_rate));
-                analysis::analyse_with_context(&track.mono, ANALYSIS_RATE, tag.as_deref(), stereo, &job.cancel, &mut progress).and_then(|a| {
+                analysis::analyse_with_capture(
+                    &track.mono,
+                    ANALYSIS_RATE,
+                    tag.as_deref(),
+                    stereo,
+                    capture,
+                    &job.cancel,
+                    &mut progress,
+                )
+                .and_then(|a| {
                     serde_json::to_value(a).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
                 })
             },
@@ -1576,12 +1604,26 @@ mod tests {
         assert_eq!(h.reply(4)["error"]["code"], json!("bad_request"));
         h.send(r#"{"id":5,"cmd":"melody","key":{"root":"E","mode":"dorian"}}"#);
         assert_eq!(h.reply(5)["error"]["code"], json!("bad_request"));
-        // Valid beats + key without prior analyse.
+        h.send(r#"{"id":55,"cmd":"melody","capture":"turbo"}"#);
+        assert_eq!(h.reply(55)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":56,"cmd":"analyse","capture":42}"#);
+        assert_eq!(h.reply(56)["error"]["code"], json!("bad_request"));
+        // Valid beats + key without prior analyse (defaults to capture: "max").
         h.send(r#"{"id":6,"cmd":"melody","beats":[0.0,0.5,1.0,1.5,2.0],"key":{"root":"G","mode":"major"}}"#);
         let m = h.reply(6);
         assert_eq!(m["ok"], json!(true), "{m}");
+        assert_eq!(m["capture"], json!("max"), "{m}");
         assert!(m["notes"].is_array() && m["sections"].is_array(), "{m}");
         assert!(h.events("progress").iter().any(|e| e["stage"] == json!("melody")));
+        // Explicit capture levels ("standard", "high").
+        h.send(r#"{"id":7,"cmd":"melody","capture":"standard"}"#);
+        let ms = h.reply(7);
+        assert_eq!(ms["ok"], json!(true), "{ms}");
+        assert_eq!(ms["capture"], json!("standard"), "{ms}");
+        h.send(r#"{"id":8,"cmd":"analyse","capture":"high"}"#);
+        let ah = h.reply(8);
+        assert_eq!(ah["ok"], json!(true), "{ah}");
+        assert_eq!(ah["melody"]["capture"], json!("high"), "{ah}");
         std::fs::remove_dir_all(dir).ok();
     }
 

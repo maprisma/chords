@@ -91,6 +91,27 @@ void main() {
       expect(withNullMelody.melody, isNull);
     });
 
+    test('Melody capture level round-trips through JSON and FakeEngine passes it through', () async {
+      final m = Melody(
+        notes: [_n(0.5, 1.0, 64)],
+        sections: [MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo)],
+        version: 11,
+        capture: 'high',
+      );
+      final encoded = m.toJson();
+      expect(encoded['capture'], 'high');
+      final decoded = Melody.fromJson(encoded);
+      expect(decoded.capture, 'high');
+      expect(decoded, equals(m));
+      expect(Melody.fromJson({'notes': const [], 'sections': const [], 'capture': 'invalid'}).capture, isNull);
+
+      final fake = FakeEngine();
+      await fake.analyse(capture: 'standard');
+      await fake.melody(capture: 'max');
+      expect(fake.commands.any((c) => c['cmd'] == 'analyse' && c['capture'] == 'standard'), isTrue);
+      expect(fake.commands.any((c) => c['cmd'] == 'melody' && c['capture'] == 'max'), isTrue);
+    });
+
     test('SongLibrary persists and reloads analysis.json with melody, and rejects corrupt files safely', () {
       final tmp = Directory.systemTemp.createTempSync('chords-melody-lib-');
       addTearDown(() => tmp.deleteSync(recursive: true));

@@ -133,15 +133,19 @@ class TestEngine implements EngineBackend {
     return EngineLoadResult(title: title, duration: duration, sampleRate: 44100, audioPath: audio.path);
   }
 
+  String? lastCapture;
+
   @override
-  Future<AnalysisResult> analyse() async {
+  Future<AnalysisResult> analyse({String? capture}) async {
+    lastCapture = capture;
     calls.add('analyse');
     await _stages([EngineProgressStage.analyse]);
     return analysis;
   }
 
   @override
-  Future<Melody> melody({List<double>? beats, MusicalKey? key}) async {
+  Future<Melody> melody({List<double>? beats, MusicalKey? key, String? capture}) async {
+    lastCapture = capture;
     calls.add('melody');
     await _stages([EngineProgressStage.melody]);
     if (failMelody != null) throw EngineError(failMelody!, '');

@@ -64,6 +64,7 @@ pub fn analyse_melody(
     analyse_melody_with_context(x, rate, beats, key, None, None, cancel, progress)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn analyse_melody_with_context(
     x: &[f32],
@@ -75,13 +76,28 @@ pub fn analyse_melody_with_context(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<melody::Melody> {
+    analyse_melody_with_capture(x, rate, beats, key, tag, stereo_pcm, melody::CaptureLevel::Max, cancel, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_melody_with_capture(
+    x: &[f32],
+    rate: u32,
+    beats: Option<Vec<f64>>,
+    key: Option<melody::ScaleKey>,
+    tag: Option<&tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    capture: melody::CaptureLevel,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<melody::Melody> {
     progress(0.0);
     let beats = match beats {
         Some(b) => b,
         None => beats::beats(x, rate, cancel)?.beats,
     };
     progress(0.3);
-    let m = melody::melody_in_key_with_context(x, rate, &beats, key, tag, stereo_pcm, cancel)?;
+    let m = melody::melody_in_key_with_capture(x, rate, &beats, key, tag, stereo_pcm, capture, cancel)?;
     progress(1.0);
     Ok(m)
 }
@@ -152,11 +168,23 @@ pub fn analyse_with_context(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Analysis> {
+    analyse_with_capture(x, rate, tag, stereo_pcm, melody::CaptureLevel::Max, cancel, progress)
+}
+
+pub fn analyse_with_capture(
+    x: &[f32],
+    rate: u32,
+    tag: Option<&tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    capture: melody::CaptureLevel,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Analysis> {
     let duration = x.len() as f64 / rate as f64;
     progress(0.0);
     // Melody and band extraction run on their own threads, next to chroma and beats.
     let (chroma, br, trans, band_raw) = std::thread::scope(|sc| {
-        let mel = sc.spawn(|| melody::transcribe_with_context(x, rate, tag, stereo_pcm, cancel));
+        let mel = sc.spawn(|| melody::transcribe_with_capture(x, rate, tag, stereo_pcm, capture, cancel));
         let bnd = sc.spawn(|| band::extract(x, rate, cancel));
         let chords = (|| -> EResult<_> {
             let c = spectrum::chroma(x, rate, cancel)?;

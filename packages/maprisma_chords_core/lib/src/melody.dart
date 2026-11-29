@@ -288,6 +288,9 @@ final class MelodySection {
   String toString() => 'MelodySection($start..$end, ${kind.name}${instrument == null ? '' : ', $instrument'})';
 }
 
+/// Valid note-capture sensitivity / density levels accepted by the engine.
+const noteCaptureLevels = {'standard', 'high', 'max'};
+
 /// Detected melody / solo transcription attached to an [AnalysisResult].
 final class Melody {
   factory Melody({
@@ -295,6 +298,7 @@ final class Melody {
     List<MelodySection> sections = const [],
     List<String> instruments = const [],
     int version = 0,
+    String? capture,
   }) {
     if (notes.length > maxMelodyNotes) {
       throw RangeError.range(notes.length, 0, maxMelodyNotes, 'notes.length');
@@ -302,11 +306,15 @@ final class Melody {
     if (sections.length > maxMelodySections) {
       throw RangeError.range(sections.length, 0, maxMelodySections, 'sections.length');
     }
+    final normalizedCapture = capture != null && noteCaptureLevels.contains(capture.toLowerCase())
+        ? capture.toLowerCase()
+        : null;
     return Melody._(
       notes: List<MelodyNote>.unmodifiable(notes),
       sections: List<MelodySection>.unmodifiable(sections),
       instruments: List<String>.unmodifiable(instruments),
       version: version,
+      capture: normalizedCapture,
     );
   }
 
@@ -315,6 +323,7 @@ final class Melody {
     required this.sections,
     this.instruments = const [],
     this.version = 0,
+    this.capture,
   });
 
   /// Empty melody with no notes or sections.
@@ -328,6 +337,9 @@ final class Melody {
 
   /// Classifier schema version (`0` = legacy, `2` = pitch-segmented multi-instrument classifier).
   final int version;
+
+  /// Note-capture density level used (`'standard'`, `'high'`, `'max'`, or `null` for legacy data).
+  final String? capture;
 
   bool get isEmpty => notes.isEmpty && sections.isEmpty;
   bool get isNotEmpty => !isEmpty;
@@ -361,6 +373,7 @@ final class Melody {
     'sections': [for (final s in sections) s.toJson()],
     if (instruments.isNotEmpty) 'instruments': instruments,
     if (version > 0) 'version': version,
+    if (capture != null) 'capture': capture,
   };
 
   factory Melody.fromJson(Map<String, Object?> json) {
@@ -411,12 +424,17 @@ final class Melody {
 
     final rawVer = json['version'];
     final ver = rawVer is int && rawVer >= 0 ? rawVer : 0;
+    final rawCapture = json['capture'];
+    final cap = rawCapture is String && noteCaptureLevels.contains(rawCapture.toLowerCase())
+        ? rawCapture.toLowerCase()
+        : null;
 
     return Melody._(
       notes: List<MelodyNote>.unmodifiable(notes),
       sections: List<MelodySection>.unmodifiable(sections),
       instruments: List<String>.unmodifiable(instruments),
       version: ver,
+      capture: cap,
     );
   }
 
@@ -427,7 +445,8 @@ final class Melody {
     if (notes.length != other.notes.length ||
         sections.length != other.sections.length ||
         instruments.length != other.instruments.length ||
-        version != other.version) {
+        version != other.version ||
+        capture != other.capture) {
       return false;
     }
     for (var i = 0; i < notes.length; i++) {
@@ -444,7 +463,7 @@ final class Melody {
 
   @override
   int get hashCode =>
-      Object.hash(Object.hashAll(notes), Object.hashAll(sections), Object.hashAll(instruments), version);
+      Object.hash(Object.hashAll(notes), Object.hashAll(sections), Object.hashAll(instruments), version, capture);
 
   @override
   String toString() =>

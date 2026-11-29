@@ -445,5 +445,10 @@
   "Live (0 s)": "Live (0 s)",
   "Timeline interval": "Tijdlijn-interval",
   "Time span shown across the Practice timeline lanes (Live = 0 s).": "Tijdspanne die op de Oefenen-tijdlijnen wordt getoond (Live = 0 s).",
-  "Guitar 3": "Gitaar 3"
+  "Guitar 3": "Gitaar 3",
+  "Note capture": "Notenvangst",
+  "How densely melody and solo notes are detected. Max catches fast runs and quieter notes in dense mixes.": "Hoe dicht melodie- en solonoten worden herkend. Max pakt snelle loopjes en zachtere noten in volle mixen.",
+  "Max": "Max",
+  "High": "Hoog",
+  "Standard": "Standaard"
 }

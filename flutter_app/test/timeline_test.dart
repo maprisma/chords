@@ -986,6 +986,53 @@ void main() {
     expect((w.services.settings.read()['timeline_lane_order'] as List).first, 'notation');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('split cards share identical height and interval bar aligns with right sidebar width', (tester) async {
+    final dualAnalysis = AnalysisResult(
+      key: DetectedKey(key: MusicalKey.parse('Em'), confidence: .9),
+      tempoBpm: 120,
+      beats: [for (var i = 0; i < 64; i++) i * .5],
+      downbeats: [for (var i = 0; i < 16; i++) i * 2.0],
+      chords: [for (var i = 0; i < 16; i++) TimedChord(start: i * 2.0, end: i * 2.0 + 2, chord: Chord.parse('Em'))],
+      melody: Melody(
+        notes: [
+          for (var i = 0; i < 12; i++)
+            MelodyNote(start: i * 0.5, end: i * 0.5 + 0.4, midi: 64 + (i % 5), instrument: i.isEven ? 'guitar1' : 'guitar2'),
+        ],
+        sections: [MelodySection(start: 0, end: 8, kind: MelodySectionKind.solo, instrument: 'guitar1')],
+        instruments: const ['guitar1', 'guitar2'],
+        version: ChordsModel.currentMelodyVersion,
+        capture: 'max',
+      ),
+      band: BandAnalysis.empty,
+    );
+    late String id;
+    final w = await openWindow(
+      tester,
+      size: const Size(1440, 860),
+      before: (w) => id = addAudioSong(w, title: 'Dual Guitar', analysis: dualAnalysis),
+    );
+    await openTimeline(tester, w, id);
+    w.state(tester).model.setTimelineSplit(true);
+    await tester.pumpAndSettle();
+
+    final chordsRect = tester.getRect(find.byKey(const ValueKey('card-chords')));
+    final g1Rect = tester.getRect(find.byKey(const ValueKey('card-inst-guitar1')));
+    final g2Rect = tester.getRect(find.byKey(const ValueKey('card-inst-guitar2')));
+    final notationRect = tester.getRect(find.byKey(const ValueKey('card-notation')));
+    expect(g1Rect.height, closeTo(chordsRect.height, 0.5));
+    expect(g2Rect.height, closeTo(chordsRect.height, 0.5));
+    expect(notationRect.height, closeTo(chordsRect.height, 0.5));
+    expect(g2Rect.top, closeTo(chordsRect.top, 0.5));
+    expect(notationRect.bottom, closeTo(g1Rect.bottom, 0.5));
+
+    final zoomRect = tester.getRect(find.byKey(const ValueKey('timeline-zoom')));
+    final dockRect = tester.getRect(find.byKey(const ValueKey('timeline-guitar-dock')));
+    expect(zoomRect.width, closeTo(dockRect.width, 0.5));
+    expect(zoomRect.left, closeTo(dockRect.left, 0.5));
+    expect(zoomRect.right, closeTo(dockRect.right, 0.5));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// An engine whose play() sends no position (the lanes run on by themselves).

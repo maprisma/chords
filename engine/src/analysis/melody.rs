@@ -162,6 +162,30 @@ fn is_zero_u8(v: &u8) -> bool {
 
 pub const MELODY_CLASSIFIER_VERSION: u8 = 11;
 
+/// User-selectable note capture density / sensitivity level.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureLevel {
+    /// Conservative lead capture (cleaner, fewer dense runs).
+    Standard,
+    /// Balanced capture for multi-instrument mixes.
+    High,
+    /// Maximum note capture: catches fast runs and quieter notes in dense mixes.
+    #[default]
+    Max,
+}
+
+impl CaptureLevel {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "standard" => Some(Self::Standard),
+            "high" => Some(Self::High),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
     pub notes: Vec<Note>,
@@ -170,6 +194,8 @@ pub struct Melody {
     pub instruments: Vec<SoloInstrument>,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureLevel>,
 }
 
 fn r3(x: f64) -> f64 {
@@ -326,7 +352,22 @@ pub fn melody_in_key_with_context(
     stereo_pcm: Option<(&[f32], usize, u32)>,
     cancel: &AtomicBool,
 ) -> EResult<Melody> {
-    let t = transcribe_with_context(x, rate, tag, stereo_pcm, cancel)?;
+    melody_in_key_with_capture(x, rate, beats, key, tag, stereo_pcm, CaptureLevel::Max, cancel)
+}
+
+/// [`melody_in_key_with_context`] with an explicit [`CaptureLevel`].
+#[allow(clippy::too_many_arguments)]
+pub fn melody_in_key_with_capture(
+    x: &[f32],
+    rate: u32,
+    beats: &[f64],
+    key: Option<ScaleKey>,
+    tag: Option<&super::tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    capture: CaptureLevel,
+    cancel: &AtomicBool,
+) -> EResult<Melody> {
+    let t = transcribe_with_capture(x, rate, tag, stereo_pcm, capture, cancel)?;
     Ok(t.with_sections(beats, key))
 }
 
@@ -335,6 +376,7 @@ pub struct Transcription {
     notes: Vec<Note>,
     speech: Vec<(f64, f64)>,
     duration: f64,
+    capture: CaptureLevel,
 }
 
 impl Transcription {
@@ -348,7 +390,13 @@ impl Transcription {
             }
         }
         let instruments = present_instruments(&self.notes);
-        Melody { notes: self.notes, sections, instruments, version: MELODY_CLASSIFIER_VERSION }
+        Melody {
+            notes: self.notes,
+            sections,
+            instruments,
+            version: MELODY_CLASSIFIER_VERSION,
+            capture: Some(self.capture),
+        }
     }
 }
 
@@ -375,6 +423,18 @@ pub fn transcribe_with_context(
     rate: u32,
     tag: Option<&super::tagger::TagTrack>,
     stereo_pcm: Option<(&[f32], usize, u32)>,
+    cancel: &AtomicBool,
+) -> EResult<Transcription> {
+    transcribe_with_capture(x, rate, tag, stereo_pcm, CaptureLevel::Max, cancel)
+}
+
+/// [`transcribe_with_context`] with an explicit [`CaptureLevel`].
+pub fn transcribe_with_capture(
+    x: &[f32],
+    rate: u32,
+    tag: Option<&super::tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    capture: CaptureLevel,
     cancel: &AtomicBool,
 ) -> EResult<Transcription> {
     let duration = x.len() as f64 / rate as f64;
@@ -452,17 +512,58 @@ pub fn transcribe_with_context(
     let fsd = (frames.iter().map(|f| (f.flux - fm).powi(2)).sum::<f32>() / n.max(1) as f32).sqrt().max(1e-9);
 
     // Ensemble/band mixes (drums/percussion/bass playing under the lead) constantly produce
-    // competing harmonic salience peaks and raise global onset-flux variance; relax voicing
-    // prominence, fast-run split window, and onset/fade gates while keeping solo-guitar
-    // chord-rejection thresholds untouched when no rhythm section is present.
+    // competing harmonic salience peaks and raise global onset-flux variance; scale voicing
+    // prominence, fast-run split window, and onset/fade gates by the chosen `CaptureLevel`
+    // (`Standard` = conservative, `High` = balanced, `Max` = full density) while keeping
+    // solo-guitar chord-rejection and vibrato stability untouched when no rhythm section is present.
     let band_mix = tag.is_some_and(|t| t.allows_drums() || t.allows_bass());
-    let prom_on = if band_mix { 1.16 } else { PROM_ON };
-    let prom_off = if band_mix { 1.04 } else { PROM_OFF };
-    let split_frames = if band_mix { frames_for(40) } else { SPLIT_FRAMES };
-    let min_note_frames = if band_mix { frames_for(40) } else { MIN_NOTE_FRAMES };
-    let onset_z = if band_mix { 1.8 } else { ONSET_Z };
-    let fade_ratio = if band_mix { 0.40 } else { FADE_RATIO };
-    let min_conf = if band_mix { 0.06 } else { MIN_CONFIDENCE };
+    let (prom_on, prom_off, split_frames, min_note_frames, onset_z, fade_ratio, min_conf) = match (capture, band_mix) {
+        (CaptureLevel::Standard, true) => (
+            PROM_ON,
+            PROM_OFF,
+            SPLIT_FRAMES,
+            MIN_NOTE_FRAMES,
+            ONSET_Z,
+            FADE_RATIO,
+            MIN_CONFIDENCE,
+        ),
+        (CaptureLevel::Standard, false) => (
+            1.75,
+            1.35,
+            SPLIT_FRAMES,
+            MIN_NOTE_FRAMES,
+            ONSET_Z,
+            FADE_RATIO,
+            0.28,
+        ),
+        (CaptureLevel::High, true) => (
+            1.32,
+            1.12,
+            frames_for(60),
+            frames_for(50),
+            2.2,
+            0.55,
+            0.12,
+        ),
+        (CaptureLevel::Max, true) => (
+            1.16,
+            1.04,
+            frames_for(40),
+            frames_for(40),
+            1.8,
+            0.40,
+            0.06,
+        ),
+        (CaptureLevel::High | CaptureLevel::Max, false) => (
+            PROM_ON,
+            PROM_OFF,
+            SPLIT_FRAMES,
+            MIN_NOTE_FRAMES,
+            ONSET_Z,
+            FADE_RATIO,
+            MIN_CONFIDENCE,
+        ),
+    };
 
     // Voicing with hysteresis.
     let prom = |f: &Frame| -> f32 {
@@ -773,6 +874,7 @@ pub fn transcribe_with_context(
         loud_ref,
         fm,
         fsd,
+        capture,
         cancel,
     );
     recover_third_guitar(
@@ -786,10 +888,11 @@ pub fn transcribe_with_context(
         loud_ref,
         fm,
         fsd,
+        capture,
         cancel,
     );
 
-    Ok(Transcription { notes, speech, duration })
+    Ok(Transcription { notes, speech, duration, capture })
 }
 
 /// Pitch smoothed over one vibrato period (~180 ms), inside one note only
@@ -2641,6 +2744,7 @@ fn recover_keys_accompaniment(
 /// *Lotus Feet* duet) has both guitars playing simultaneously, the monophonic pass only tracks the
 /// louder lead voice (`Guitar1`). Subtract `Guitar1`'s active fundamental and harmonics (`k = 1..=6`)
 /// from the STFT peaks during `Guitar1` notes and recover the simultaneous `Guitar2` voice.
+#[allow(clippy::too_many_arguments)]
 fn recover_second_guitar(
     notes: &mut Vec<Note>,
     all_peaks: &[Vec<Peak>],
@@ -2652,6 +2756,7 @@ fn recover_second_guitar(
     loud_ref: f32,
     fm: f32,
     fsd: f32,
+    capture: CaptureLevel,
     cancel: &AtomicBool,
 ) {
     if all_peaks.is_empty() || cancel.load(Ordering::Relaxed) {
@@ -2782,14 +2887,15 @@ fn recover_second_guitar(
     }
     let g_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
 
-    const G2_LOUD_MIN: f32 = 0.16;
-    const G2_PROM_ON: f32 = 1.15;
-    const G2_PROM_OFF: f32 = 1.04;
-    const G2_MIN_CONF: f32 = 0.06;
+    let (g2_loud_min, g2_prom_on, g2_prom_off, g2_min_conf, split_f, min_g2_f, g2_onset_z) = match capture {
+        CaptureLevel::Standard => (0.24f32, 1.45f32, 1.18f32, 0.15f32, frames_for(70), frames_for(60), 2.6f32),
+        CaptureLevel::High => (0.20f32, 1.25f32, 1.08f32, 0.10f32, frames_for(60), frames_for(50), 2.1f32),
+        CaptureLevel::Max => (0.16f32, 1.15f32, 1.04f32, 0.06f32, frames_for(40), frames_for(40), 1.9f32),
+    };
 
     let g_prom = |f: &Frame| -> f32 {
         let Some(b) = f.cands.first() else { return 0.0 };
-        if b.1 < G2_LOUD_MIN * g_s_ref || f.loud < LOUD_MIN * loud_ref {
+        if b.1 < g2_loud_min * g_s_ref || f.loud < LOUD_MIN * loud_ref {
             return 0.0;
         }
         b.1 / f.rival.max(0.06 * g_s_ref)
@@ -2798,7 +2904,7 @@ fn recover_second_guitar(
     let mut on = false;
     for (t, f) in g_frames.iter().enumerate() {
         let p = g_prom(f);
-        on = if on { p >= G2_PROM_OFF } else { p >= G2_PROM_ON };
+        on = if on { p >= g2_prom_off } else { p >= g2_prom_on };
         voiced[t] = on;
     }
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -2853,8 +2959,6 @@ fn recover_second_guitar(
         }
     }
 
-    let split_f = frames_for(40);
-    let min_g2_f = frames_for(40);
     struct GRaw {
         a: usize,
         b: usize,
@@ -2873,7 +2977,7 @@ fn recover_second_guitar(
             let moved = (t..(t + split_f).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
                 && t + split_f <= b;
             let z = (g_frames[t].flux - fm) / fsd;
-            let onset = z > 1.9
+            let onset = z > g2_onset_z
                 && g_frames[t].flux >= g_frames[t - 1].flux
                 && g_frames[t].flux >= g_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
                 && len >= min_g2_f;
@@ -2909,7 +3013,7 @@ fn recover_second_guitar(
         }
         let conf = (rw.a..rw.b).map(|t| ((g_prom(&g_frames[t]) - 1.0) / 1.2).clamp(0.0, 1.0)).sum::<f32>()
             / (rw.b - rw.a) as f32;
-        if conf < G2_MIN_CONF {
+        if conf < g2_min_conf {
             continue;
         }
         let start = r3(time(rw.a));
@@ -2952,6 +3056,7 @@ fn recover_second_guitar(
 /// When a triple-guitar recording (`Guitar1` + `Guitar2` + `Guitar3`, e.g. a 3-guitar live trio)
 /// has all three guitars playing simultaneously, subtract active `Guitar1` and `Guitar2` partials
 /// (`k = 1..=5`) and recover simultaneous `Guitar3` notes.
+#[allow(clippy::too_many_arguments)]
 fn recover_third_guitar(
     notes: &mut Vec<Note>,
     all_peaks: &[Vec<Peak>],
@@ -2963,6 +3068,7 @@ fn recover_third_guitar(
     loud_ref: f32,
     fm: f32,
     fsd: f32,
+    capture: CaptureLevel,
     cancel: &AtomicBool,
 ) {
     if all_peaks.is_empty() || cancel.load(Ordering::Relaxed) {
@@ -3106,14 +3212,15 @@ fn recover_third_guitar(
     }
     let g_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
 
-    const G3_LOUD_MIN: f32 = 0.18;
-    const G3_PROM_ON: f32 = 1.16;
-    const G3_PROM_OFF: f32 = 1.04;
-    const G3_MIN_CONF: f32 = 0.06;
+    let (g3_loud_min, g3_prom_on, g3_prom_off, g3_min_conf, split_f, min_g3_f, g3_onset_z) = match capture {
+        CaptureLevel::Standard => (0.25f32, 1.45f32, 1.18f32, 0.15f32, frames_for(70), frames_for(60), 2.6f32),
+        CaptureLevel::High => (0.22f32, 1.28f32, 1.09f32, 0.10f32, frames_for(60), frames_for(50), 2.1f32),
+        CaptureLevel::Max => (0.18f32, 1.16f32, 1.04f32, 0.06f32, frames_for(40), frames_for(40), 1.9f32),
+    };
 
     let g_prom = |f: &Frame| -> f32 {
         let Some(b) = f.cands.first() else { return 0.0 };
-        if b.1 < G3_LOUD_MIN * g_s_ref || f.loud < LOUD_MIN * loud_ref {
+        if b.1 < g3_loud_min * g_s_ref || f.loud < LOUD_MIN * loud_ref {
             return 0.0;
         }
         b.1 / f.rival.max(0.06 * g_s_ref)
@@ -3122,7 +3229,7 @@ fn recover_third_guitar(
     let mut on = false;
     for (t, f) in g_frames.iter().enumerate() {
         let p = g_prom(f);
-        on = if on { p >= G3_PROM_OFF } else { p >= G3_PROM_ON };
+        on = if on { p >= g3_prom_off } else { p >= g3_prom_on };
         voiced[t] = on;
     }
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -3177,8 +3284,6 @@ fn recover_third_guitar(
         }
     }
 
-    let split_f = frames_for(40);
-    let min_g3_f = frames_for(40);
     struct G3Raw {
         a: usize,
         b: usize,
@@ -3197,7 +3302,7 @@ fn recover_third_guitar(
             let moved = (t..(t + split_f).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
                 && t + split_f <= b;
             let z = (g_frames[t].flux - fm) / fsd;
-            let onset = z > 1.9
+            let onset = z > g3_onset_z
                 && g_frames[t].flux >= g_frames[t - 1].flux
                 && g_frames[t].flux >= g_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
                 && len >= min_g3_f;
@@ -3233,7 +3338,7 @@ fn recover_third_guitar(
         }
         let conf = (rw.a..rw.b).map(|t| ((g_prom(&g_frames[t]) - 1.0) / 1.2).clamp(0.0, 1.0)).sum::<f32>()
             / (rw.b - rw.a) as f32;
-        if conf < G3_MIN_CONF {
+        if conf < g3_min_conf {
             continue;
         }
         let start = r3(time(rw.a));

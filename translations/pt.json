@@ -445,5 +445,10 @@
   "Live (0 s)": "Ao vivo (0 s)",
   "Timeline interval": "Intervalo da linha do tempo",
   "Time span shown across the Practice timeline lanes (Live = 0 s).": "Intervalo de tempo mostrado nas faixas de Prática (Ao vivo = 0 s).",
-  "Guitar 3": "Guitarra 3"
+  "Guitar 3": "Guitarra 3",
+  "Note capture": "Captura de notas",
+  "How densely melody and solo notes are detected. Max catches fast runs and quieter notes in dense mixes.": "Densidade com que notas de melodia e solo são detectadas. Máx. captura passagens rápidas e notas mais suaves em mixagens densas.",
+  "Max": "Máx.",
+  "High": "Alta",
+  "Standard": "Padrão"
 }

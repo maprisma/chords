@@ -185,6 +185,9 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       if (key == 'timeline_seconds' && value is num) {
         model.setTimelineSeconds(value.toDouble(), persist: false);
       }
+      if (key == 'note_capture' && value is String) {
+        model.onNoteCaptureChanged(value);
+      }
     });
     if (key == 'appearance' || key == skinKey) _titlebar();
   }

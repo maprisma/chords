@@ -1109,6 +1109,7 @@ final class SongLibrary {
     bool updateSheet = true,
     int beatsPerBar = 4,
     int? maxSeconds,
+    String? capture,
   }) async {
     final entry = _require(id);
     final dir = entryDir(id);
@@ -1128,7 +1129,7 @@ final class SongLibrary {
       throw LibraryError('no_audio', 'Entry "$id" has no audio source to analyse');
     }
 
-    final analysis = await engine.analyse();
+    final analysis = await engine.analyse(capture: capture);
     writeAnalysis(id, analysis);
 
     var updated = _require(id).copyWith(

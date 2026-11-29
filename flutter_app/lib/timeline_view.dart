@@ -271,22 +271,68 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       selected: {m.timelineSplit},
       onSelectionChanged: (v) => m.setTimelineSplit(v.first),
     );
+    final zoomTextStyle = text.labelSmall?.copyWith(
+      fontSize: 11.5,
+      fontWeight: FontWeight.w600,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     final zoom = Tooltip(
       message: tr('Seconds shown'),
-      child: SegmentedButton<double>(
+      child: Material(
         key: const ValueKey('timeline-zoom'),
-        showSelectedIcon: false,
-        style: const ButtonStyle(visualDensity: VisualDensity.compact),
-        segments: [
-          for (final z in ChordsModel.timelineZooms)
-            ButtonSegment(
-              value: z,
-              label: Text(z == 0 ? tr('Live') : trf('{0} s', [z.round()])),
-              tooltip: z == 0 ? tr('Live (0 s)') : null,
-            ),
-        ],
-        selected: {zoomValue},
-        onSelectionChanged: (v) => m.setTimelineSeconds(v.first),
+        color: scheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: BorderSide(color: scheme.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          height: 30,
+          child: Row(
+            children: [
+              for (var i = 0; i < ChordsModel.timelineZooms.length; i++) ...[
+                if (i > 0) VerticalDivider(width: 1, thickness: 1, color: scheme.outlineVariant),
+                Expanded(
+                  child: Builder(
+                    builder: (context) {
+                      final z = ChordsModel.timelineZooms[i];
+                      final selected = z == zoomValue;
+                      final label = z == 0 ? tr('Live') : trf('{0} s', [z.round()]);
+                      final child = Semantics(
+                        button: true,
+                        selected: selected,
+                        label: label,
+                        child: InkWell(
+                          onTap: () => m.setTimelineSeconds(z),
+                          child: ColoredBox(
+                            color: selected ? scheme.secondaryContainer : Colors.transparent,
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 2),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: zoomTextStyle?.copyWith(
+                                      color: selected ? scheme.onSecondaryContainer : scheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                      return z == 0 ? Tooltip(message: tr('Live (0 s)'), child: child) : child;
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
     final scaler = MediaQuery.textScalerOf(context);
@@ -295,67 +341,100 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         final innerW = max(200.0, box.maxWidth - AppSpace.lg * 2);
         final innerH = max(0.0, box.maxHeight - AppSpace.md * 2);
         final controlsH = controlsHeight(scaler);
-        final wide = innerW >= 620 * scaler.scale(1);
-        final rightControls = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            layoutToggle,
-            const SizedBox(width: AppSpace.sm),
-            zoom,
-          ],
-        );
-        final controls = SizedBox(
-          height: controlsH,
-          child: Row(
-            children: [
-              if (p.isBand && wide) ...[
-                Container(
-                  key: const ValueKey('band-badge'),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: .14),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: scheme.primary.withValues(alpha: .45)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.groups_outlined, size: 14, color: scheme.primary),
-                      const SizedBox(width: 4),
-                      Text(tr('Band'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpace.sm),
-              ],
-              if (wide) ...[
-                Expanded(
-                  child: Text(
-                    tr('Drag the lanes to move through the song.'),
-                    style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: AppSpace.sm),
-              ],
-              Flexible(
-                flex: wide ? 0 : 1,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: FittedBox(fit: BoxFit.scaleDown, child: rightControls),
-                ),
-              ),
-            ],
-          ),
-        );
         final availH = max(0.0, innerH - controlsH - AppSpace.sm);
+        final wide = innerW >= 620 * scaler.scale(1);
         final wideDock = innerW >= 760 * scaler.scale(1) && availH >= 240;
         final dockW = wideDock ? (innerW * .21).clamp(184.0, 224.0) : 0.0;
         final lanesW = wideDock ? max(220.0, innerW - dockW - AppSpace.sm - 10) : max(200.0, innerW - 10);
         final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
         final compactFilterH = (!wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
         final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
+        final bandBadge = Container(
+          key: const ValueKey('band-badge'),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: scheme.primary.withValues(alpha: .14),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: scheme.primary.withValues(alpha: .45)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.groups_outlined, size: 14, color: scheme.primary),
+              const SizedBox(width: 4),
+              Text(tr('Band'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+            ],
+          ),
+        );
+        final controls = SizedBox(
+          height: controlsH,
+          child: wideDock
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Row(
+                          children: [
+                            if (p.isBand) ...[
+                              bandBadge,
+                              const SizedBox(width: AppSpace.sm),
+                            ],
+                            Expanded(
+                              child: Text(
+                                tr('Drag the lanes to move through the song.'),
+                                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpace.sm),
+                            FittedBox(fit: BoxFit.scaleDown, child: layoutToggle),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpace.sm),
+                    SizedBox(width: dockW, child: zoom),
+                  ],
+                )
+              : Row(
+                  children: [
+                    if (p.isBand && wide) ...[
+                      bandBadge,
+                      const SizedBox(width: AppSpace.sm),
+                    ],
+                    if (wide) ...[
+                      Expanded(
+                        child: Text(
+                          tr('Drag the lanes to move through the song.'),
+                          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: AppSpace.sm),
+                    ],
+                    Flexible(
+                      flex: wide ? 0 : 1,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              layoutToggle,
+                              const SizedBox(width: AppSpace.sm),
+                              SizedBox(width: 216, child: zoom),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+        );
         final (lanes, _) = _lanes(context, lanesW, lanesAvailH, seconds, names, muted, radius, fontFamily);
         final dock = _GuitarChordDock(
           key: const ValueKey('timeline-guitar-dock'),
@@ -475,67 +554,27 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
   /// Height of one collapsible instrument card header at [scaler].
   static double headerHeight(TextScaler scaler) => max(30.0, scaler.scale(14) * 1.9);
 
-  /// Allocates vertical lane heights for a single column of instrument cards in [availHeight].
-  /// Returns `(heights, fits)` where collapsed cards have height `0.0`.
-  static (List<double>, bool) _columnHeights(
+  /// Allocates one uniform body height shared by every open card so cards align evenly
+  /// across stacked columns and side-by-side split grids.
+  static (double, bool) _uniformLaneHeight(
     double availHeight,
-    TextScaler scaler,
-    List<({bool open, double minH, double weight, double? maxH})> cards,
-  ) {
-    if (cards.isEmpty) return (const [], true);
+    TextScaler scaler, {
+    required int maxCardsInCol,
+    required int maxOpenInCol,
+    required double maxMinH,
+  }) {
+    if (maxCardsInCol <= 0) return (0.0, true);
     final headerH = headerHeight(scaler);
     // Each card has header + 2px border (+ 1px divider when open), separated by AppSpace.sm.
-    var fixed = (cards.length - 1) * AppSpace.sm;
-    for (final c in cards) {
-      fixed += headerH + 2 + (c.open ? 1 : 0);
-    }
+    final fixed = (maxCardsInCol - 1) * AppSpace.sm + maxCardsInCol * (headerH + 2) + maxOpenInCol * 1;
     final room = availHeight - fixed;
-    final openIndices = [for (var i = 0; i < cards.length; i++) if (cards[i].open) i];
-    if (openIndices.isEmpty) return (List.filled(cards.length, 0.0), room >= 0);
-
-    var minSum = 0.0;
-    for (final i in openIndices) {
-      minSum += cards[i].minH;
+    if (maxOpenInCol == 0) return (0.0, room >= 0);
+    final perOpen = room / maxOpenInCol;
+    if (perOpen < maxMinH) {
+      return (max(maxMinH, 155.0).floorToDouble(), false);
     }
-    final out = List.filled(cards.length, 0.0);
-    if (room < minSum) {
-      for (final i in openIndices) {
-        final preferred = min(cards[i].maxH ?? 150.0, 145.0);
-        out[i] = max(cards[i].minH, preferred);
-      }
-      return (out, false);
-    }
-
-    final extra = room - minSum;
-    var wSum = 0.0;
-    for (final i in openIndices) {
-      wSum += cards[i].weight;
-    }
-    for (final i in openIndices) {
-      out[i] = cards[i].minH + extra * (cards[i].weight / wSum);
-    }
-    // Cap chords card height when other cards in the same column are expanded so tab/notation/bass get room.
-    if (openIndices.length > 1) {
-      var spare = 0.0;
-      final uncapped = <int>[];
-      for (final i in openIndices) {
-        final cap = cards[i].maxH;
-        if (cap != null && out[i] > max(cap, cards[i].minH)) {
-          final target = max(cap, cards[i].minH);
-          spare += out[i] - target;
-          out[i] = target;
-        } else {
-          uncapped.add(i);
-        }
-      }
-      if (spare > 0 && uncapped.isNotEmpty) {
-        final add = spare / uncapped.length;
-        for (final i in uncapped) {
-          out[i] += add;
-        }
-      }
-    }
-    return (out, true);
+    final h = maxOpenInCol == 1 ? min(perOpen, 340.0) : perOpen;
+    return (h.floorToDouble(), true);
   }
 
   Widget _melodyEmptyOverlay(BuildContext context, {bool primaryKey = false}) {
@@ -1171,21 +1210,24 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       ],
     );
 
+    final openMinH = [for (final s in specs) if (s.open) s.minH].fold(0.0, max);
+
     if (split) {
       final cut = (specs.length / 2).ceil();
       final leftIdx = [for (var i = 0; i < cut; i++) i];
       final rightIdx = [for (var i = cut; i < specs.length; i++) i];
       final colWidth = (width - AppSpace.sm) / 2;
-      final (leftH, leftFits) = _columnHeights(
+      final leftOpen = leftIdx.where((i) => specs[i].open).length;
+      final rightOpen = rightIdx.where((i) => specs[i].open).length;
+      final (cardH, fits) = _uniformLaneHeight(
         height,
         scaler,
-        [for (final i in leftIdx) (open: specs[i].open, minH: specs[i].minH, weight: specs[i].weight, maxH: specs[i].maxH)],
+        maxCardsInCol: max(leftIdx.length, rightIdx.length),
+        maxOpenInCol: max(leftOpen, rightOpen),
+        maxMinH: openMinH,
       );
-      final (rightH, rightFits) = _columnHeights(
-        height,
-        scaler,
-        [for (final i in rightIdx) (open: specs[i].open, minH: specs[i].minH, weight: specs[i].weight, maxH: specs[i].maxH)],
-      );
+      final leftH = [for (final i in leftIdx) specs[i].open ? cardH : 0.0];
+      final rightH = [for (final i in rightIdx) specs[i].open ? cardH : 0.0];
       final row = Row(
         key: const ValueKey('timeline-lanes'),
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1195,15 +1237,19 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           Expanded(child: buildColumn(rightIdx, colWidth, rightH)),
         ],
       );
-      return (row, leftFits && rightFits);
+      return (row, fits);
     }
 
     final allIdx = [for (var i = 0; i < specs.length; i++) i];
-    final (heights, fits) = _columnHeights(
+    final openCount = specs.where((s) => s.open).length;
+    final (cardH, fits) = _uniformLaneHeight(
       height,
       scaler,
-      [for (final s in specs) (open: s.open, minH: s.minH, weight: s.weight, maxH: s.maxH)],
+      maxCardsInCol: specs.length,
+      maxOpenInCol: openCount,
+      maxMinH: openMinH,
     );
+    final heights = [for (final s in specs) s.open ? cardH : 0.0];
     return (
       KeyedSubtree(key: const ValueKey('timeline-lanes'), child: buildColumn(allIdx, width, heights)),
       fits,
@@ -1456,7 +1502,7 @@ class ChordsLanePainter extends CustomPainter {
             canvas.restore();
           }
         } else if (isBass) {
-          final dw = min(availBelow / 1.08, block.width - 10);
+          final dw = min(min(availBelow / 1.08, 136.0), block.width - 10);
           final dh = min(availBelow, dw * 1.08);
           if (dw >= 22 && dh >= 26) {
             final bd = _bassDiagram(c.chord!, now, dw >= 38);
@@ -1467,7 +1513,7 @@ class ChordsLanePainter extends CustomPainter {
             canvas.restore();
           }
         } else {
-          final dw = min(availBelow / 1.15, block.width - 10);
+          final dw = min(min(availBelow / 1.15, 148.0), block.width - 10);
           final dh = min(availBelow, dw * 1.15);
           if (dw >= 24 && dh >= 28) {
             final d = _diagram(c.chord!, now, dw >= 40);

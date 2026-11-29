@@ -160,4 +160,35 @@ void main() {
     expect(Theme.of(ctx).brightness, Brightness.light);
     expect(Theme.of(ctx).colorScheme.primary, const Color(0xff3daee9));
   });
+
+  testWidgets('Note capture setting defaults to max, validates values, and refreshes open song on change', (tester) async {
+    final w = await openWindow(tester);
+    final state = w.state(tester);
+    expect(w.services.settings.read()['note_capture'], 'max');
+    expect(state.model.noteCapture, 'max');
+    expect(() => w.services.settings.set('note_capture', 'ultra'), throwsArgumentError);
+
+    // Import a song so it is open with audio; verify default capture is sent.
+    final wav = File('${w.dir.path}/song.wav')..writeAsBytesSync(const [1, 2, 3, 4]);
+    final imported = state.model.importFile(wav.path);
+    await tester.pumpAndSettle();
+    await imported;
+    expect(w.engine.lastCapture, 'max');
+
+    // Open Settings and verify the Note capture choice widget is present.
+    await tester.tap(find.byKey(const ValueKey('nav-settings')));
+    await tester.pumpAndSettle();
+    final choice = find.byKey(const ValueKey('settings-note-capture'));
+    await tester.scrollUntilVisible(choice, 200, scrollable: find.byType(Scrollable).last);
+    expect(choice, findsOneWidget);
+
+    // Changing note_capture persists the setting and re-runs melody with the new level.
+    w.engine.calls.clear();
+    state.setSetting('note_capture', 'standard');
+    await tester.pumpAndSettle();
+    expect(w.services.settings.read()['note_capture'], 'standard');
+    expect(state.model.noteCapture, 'standard');
+    expect(w.engine.calls, contains('melody'));
+    expect(w.engine.lastCapture, 'standard');
+  });
 }

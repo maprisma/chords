@@ -307,11 +307,11 @@ abstract interface class EngineBackend {
   Future<EngineLoadResult> loadUrl(String url, {required String destDir, int? maxSeconds});
 
   /// Runs chord, beat, and key detection on the currently loaded track.
-  Future<AnalysisResult> analyse();
+  Future<AnalysisResult> analyse({String? capture});
 
   /// Runs melody / solo detection on the currently loaded track, optionally using known
-  /// [beats] and [key] from an earlier analysis so solo sections match the song's bars and key.
-  Future<Melody> melody({List<double>? beats, MusicalKey? key});
+  /// [beats], [key], and note [capture] level (`'standard'`, `'high'`, `'max'`).
+  Future<Melody> melody({List<double>? beats, MusicalKey? key, String? capture});
 
   /// Runs band & per-instrument detection (bass, drums, active instruments) on the loaded track.
   Future<BandAnalysis> band({
@@ -691,8 +691,9 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
-  Future<AnalysisResult> analyse() async {
-    final reply = await _request('analyse', const {}, analyseTimeout);
+  Future<AnalysisResult> analyse({String? capture}) async {
+    final params = <String, Object?>{if (capture != null) 'capture': capture};
+    final reply = await _request('analyse', params, analyseTimeout);
     try {
       return AnalysisResult.fromJson(reply);
     } on EngineError {
@@ -703,13 +704,16 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
-  Future<Melody> melody({List<double>? beats, MusicalKey? key}) async {
+  Future<Melody> melody({List<double>? beats, MusicalKey? key, String? capture}) async {
     final params = <String, Object?>{};
     if (beats != null && beats.isNotEmpty && beats.length <= 5000 && beats.every((b) => b.isFinite && b >= 0)) {
       params['beats'] = [for (final b in beats) (b * 1000).round() / 1000];
     }
     if (key != null) {
       params['key'] = {'root': key.root.name, 'mode': key.mode.name};
+    }
+    if (capture != null) {
+      params['capture'] = capture;
     }
     final reply = await _request('melody', params, analyseTimeout);
     try {
@@ -1034,18 +1038,19 @@ final class FakeEngine implements EngineBackend {
   }
 
   @override
-  Future<AnalysisResult> analyse() async {
-    _check('analyse');
+  Future<AnalysisResult> analyse({String? capture}) async {
+    _check('analyse', {if (capture != null) 'capture': capture});
     emitProgress(EngineProgressStage.analyse, 0.5);
     emitProgress(EngineProgressStage.analyse, 1.0);
     return analysisResult;
   }
 
   @override
-  Future<Melody> melody({List<double>? beats, MusicalKey? key}) async {
+  Future<Melody> melody({List<double>? beats, MusicalKey? key, String? capture}) async {
     _check('melody', {
       'beats': ?beats,
       if (key != null) 'key': {'root': key.root.name, 'mode': key.mode.name},
+      if (capture != null) 'capture': capture,
     });
     emitProgress(EngineProgressStage.melody, 0.5);
     emitProgress(EngineProgressStage.melody, 1.0);

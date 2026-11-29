@@ -220,6 +220,13 @@ class ChordsModel extends ChangeNotifier {
     return defaultMaxImportMinutes;
   }
 
+  /// Settings › Note capture level (`'standard'`, `'high'`, `'max'`, default `'max'`).
+  String get noteCapture {
+    final v = services.settings.read()['note_capture'];
+    if (v is String && noteCaptureLevels.contains(v)) return v;
+    return 'max';
+  }
+
   /// Settings › Maximum import length in seconds.
   int get maxImportSeconds => maxImportMinutes * 60;
 
@@ -593,7 +600,7 @@ class ChordsModel extends ChangeNotifier {
     j.stage = 'analyse';
     j.fraction = null;
     notifyListeners();
-    final a = await engine.analyse();
+    final a = await engine.analyse(capture: noteCapture);
     if (j.cancelled) return;
     library.writeAnalysis(entry.id, a);
     final now = library.get(entry.id) ?? entry;
@@ -622,6 +629,7 @@ class ChordsModel extends ChangeNotifier {
         engine,
         updateSheet: old == null || !songHasLyrics(old),
         maxSeconds: maxImportSeconds,
+        capture: noteCapture,
       );
       if (j.cancelled) return;
       _loaded = id;
@@ -1020,10 +1028,24 @@ class ChordsModel extends ChangeNotifier {
   /// Current melody classifier version matching `MELODY_CLASSIFIER_VERSION` in `engine/src/analysis/melody.rs`.
   static const int currentMelodyVersion = 11;
 
-  static bool _needsMelodyRefresh(AnalysisResult? a) =>
-      a != null &&
-      (a.melody == null ||
-          (a.melody!.notes.length >= 20 && (a.melody!.instruments.isEmpty || a.melody!.version < currentMelodyVersion)));
+  bool _needsMelodyRefresh(AnalysisResult? a) {
+    if (a == null) return false;
+    final m = a.melody;
+    if (m == null) return true;
+    if (m.notes.length >= 20 && (m.instruments.isEmpty || m.version < currentMelodyVersion)) return true;
+    if (m.notes.isNotEmpty && (m.capture ?? 'max') != noteCapture) return true;
+    return false;
+  }
+
+  /// Called when Settings › Note capture changes; clears cached retries and refreshes the open song.
+  void onNoteCaptureChanged(String level) {
+    if (!noteCaptureLevels.contains(level)) return;
+    _melodyTried.clear();
+    final id = currentId;
+    if (!_disposed && id != null && !busy && analysis != null && library.audioFilePath(id) != null) {
+      unawaited(findMelody(silent: true, force: true));
+    }
+  }
 
   /// The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s; persisted, default 8 s).
   static const timelineZooms = [0.0, 2.0, 4.0, 8.0, 16.0];
@@ -1324,12 +1346,16 @@ class ChordsModel extends ChangeNotifier {
 
   /// Runs melody-only detection on the open song and merges it into `analysis.json`, leaving
   /// chords, AI corrections, and the sheet untouched.
-  Future<void> findMelody({bool silent = false}) async {
+  Future<void> findMelody({bool silent = false, bool force = false}) async {
     final id = currentId;
     final a = analysis;
     if (id == null || a == null || busy || _disposed) return;
     if (library.audioFilePath(id) == null) return;
-    if (_melodyFor == id) return;
+    if (_melodyFor == id) {
+      if (!force) return;
+      await _stopMelody();
+      if (_disposed || currentId != id || busy) return;
+    }
     if (_melodyTask != null) {
       await _stopMelody();
       if (_disposed || currentId != id || busy) return;
@@ -1337,17 +1363,19 @@ class ChordsModel extends ChangeNotifier {
     _melodyFor = id;
     _melodyCancelled = false;
     notifyListeners();
-    final task = _runMelody(id, a, silent: silent);
+    final task = _runMelody(id, a, silent: silent, force: force);
     _melodyTask = task;
     await task;
   }
 
-  Future<void> _runMelody(String id, AnalysisResult initial, {required bool silent}) async {
+  Future<void> _runMelody(String id, AnalysisResult initial, {required bool silent, bool force = false}) async {
     try {
       await _ensureLoaded(id);
       if (_disposed || _melodyCancelled || currentId != id || busy) return;
-      final needsMelody = _needsMelodyRefresh(initial);
-      final Melody? m = needsMelody ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
+      final needsMelody = force || _needsMelodyRefresh(initial);
+      final Melody? m = needsMelody
+          ? await engine.melody(beats: initial.beats, key: initial.key?.key, capture: noteCapture)
+          : null;
       if (_disposed || _melodyCancelled) return;
       BandAnalysis? b;
       if (initial.band == null || needsMelody) {

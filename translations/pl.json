@@ -445,5 +445,10 @@
   "Live (0 s)": "Na żywo (0 s)",
   "Timeline interval": "Zakres osi czasu",
   "Time span shown across the Practice timeline lanes (Live = 0 s).": "Zakres czasu pokazywany na ścieżkach w Ćwiczeniu (Na żywo = 0 s).",
-  "Guitar 3": "Gitara 3"
+  "Guitar 3": "Gitara 3",
+  "Note capture": "Przechwytywanie nut",
+  "How densely melody and solo notes are detected. Max catches fast runs and quieter notes in dense mixes.": "Gęstość wykrywania nut melodii i solówek. Maks. wyłapuje szybkie przebiegi i cichsze nuty w gęstych miksach.",
+  "Max": "Maks.",
+  "High": "Wysokie",
+  "Standard": "Standardowe"
 }

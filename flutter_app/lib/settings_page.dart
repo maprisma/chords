@@ -144,6 +144,20 @@ class ChordsSettingsPage extends StatelessWidget {
                     onChanged: (v) => onSetting('timeline_seconds', v),
                   ),
                   SettingsChoice<String>(
+                    key: const ValueKey('settings-note-capture'),
+                    title: tr('Note capture'),
+                    description: tr('How densely melody and solo notes are detected. Max catches fast runs and quieter notes in dense mixes.'),
+                    value: const {'standard', 'high', 'max'}.contains(settings['note_capture'])
+                        ? settings['note_capture'] as String
+                        : 'max',
+                    choices: [
+                      ('max', tr('Max')),
+                      ('high', tr('High')),
+                      ('standard', tr('Standard')),
+                    ],
+                    onChanged: (v) => onSetting('note_capture', v),
+                  ),
+                  SettingsChoice<String>(
                     key: const ValueKey('settings-paper'),
                     title: tr('Paper size'),
                     value: settings['paper'] as String? ?? 'a4',

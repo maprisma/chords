@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.9 (2026-11-29)
+
+Configurable **Note capture** level in **Settings › Practice and export** (`Max`, `High`, `Standard` — default `Max`).
+
+- **Note Capture Setting (`settings_page.dart`, `settings_store.dart`, `model.dart`, `app.dart`, `translations/`):**
+  - Added a **Note capture** selector under **Settings › Practice and export** with three levels — **`Max`** (default, full-density capture for fast runs and dense mixes), **`High`** (balanced), and **`Standard`** (cleaner conservative lead capture) — translated across all 8 languages (`395` keys).
+  - Changing **Note capture** persists immediately, automatically refreshes the open song's notes in the background, and records the active capture level in `analysis.json` (`melody.capture`) so previously analysed songs also stay in sync when opened.
+- **Engine Capture Profiles (`melody.rs`, `engine.rs`, `maprisma_chords_core`):**
+  - Added `CaptureLevel` (`standard` / `high` / `max`) across the JSON-lines protocol (`analyse` and `melody` commands, plus `Melody.capture` JSON round-trip) scaling ensemble voicing prominence, fast-run pitch splitting, onset/fade gates, and 2nd/3rd-guitar recovery passes.
+- **Uniform Practice Card Sizing & Compact Interval Bar (`timeline_view.dart`):**
+  - Unified all expanded timeline lane cards (`Chords`, instrument tabs, `Notation`, `Bass`, `Drums`) to the exact same height across both stacked and 2-column split layouts so rows and columns align cleanly without uneven heights.
+  - Shrunk the `Live · 2 s · 4 s · 8 s · 16 s` interval bar to match the right sidebar's exact width and aligned it flush above the right sidebar.
+
 ## 1.2.8 (2026-11-29)
 
 Full-density note capture on dense multi-instrument mixes (`melody.rs` v11), fixed automatic melody refresh on open, and `8 s` default timeline interval.
