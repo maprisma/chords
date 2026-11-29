@@ -248,6 +248,45 @@ const defaultCaptureSeconds = defaultMaxImportMinutes * 60;
 /// Hard ceiling for Listen recording and track import length (seconds, 120 minutes).
 const maxCaptureSeconds = 120 * 60;
 
+/// A real, importable YouTube video/stream returned by `youtube_search`.
+final class YouTubeVideo {
+  const YouTubeVideo({
+    required this.id,
+    required this.title,
+    required this.channel,
+    required this.durationText,
+    required this.durationSeconds,
+    required this.url,
+  });
+
+  final String id;
+  final String title;
+  final String channel;
+  final String durationText;
+  final int durationSeconds;
+  final String url;
+
+  static YouTubeVideo? tryFromJson(Map<String, Object?> j) {
+    final id = j['id'];
+    final title = j['title'];
+    final url = j['url'];
+    if (id is! String || title is! String || url is! String || id.isEmpty || title.isEmpty || url.isEmpty) {
+      return null;
+    }
+    final channel = j['channel'] is String ? j['channel']! as String : '';
+    final durationText = j['duration_text'] is String ? j['duration_text']! as String : '';
+    final durationSeconds = j['duration_seconds'] is num ? (j['duration_seconds']! as num).round() : 0;
+    return YouTubeVideo(
+      id: id,
+      title: title,
+      channel: channel,
+      durationText: durationText,
+      durationSeconds: durationSeconds,
+      url: url,
+    );
+  }
+}
+
 /// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
 abstract interface class EngineBackend {
   /// All engine events (`progress`, `position`, `capture`, `capture_stopped`, and the process's end).
@@ -293,6 +332,9 @@ abstract interface class EngineBackend {
 
   /// Updates the set of muted per-instrument audio channels (e.g. `['violin', 'bass']`).
   Future<void> setMix(List<String> muted);
+
+  /// Searches YouTube for real, importable videos/streams matching [query].
+  Future<List<YouTubeVideo>> searchYouTube(String query, {int limit = 6, int? maxSeconds});
 
   /// Cancels an active `load` or `analyse` command.
   Future<void> cancel();
@@ -771,6 +813,25 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
+  Future<List<YouTubeVideo>> searchYouTube(String query, {int limit = 6, int? maxSeconds}) async {
+    final reply = await _request(
+      'youtube_search',
+      {'query': query, 'limit': limit, 'max_seconds': ?maxSeconds},
+      const Duration(seconds: 25),
+    );
+    final raw = reply['videos'];
+    if (raw is! List) return const [];
+    final out = <YouTubeVideo>[];
+    for (final item in raw) {
+      if (item is Map<String, Object?>) {
+        final v = YouTubeVideo.tryFromJson(item);
+        if (v != null) out.add(v);
+      }
+    }
+    return out;
+  }
+
+  @override
   Future<void> cancel() async {
     await _request('cancel');
   }
@@ -1053,6 +1114,14 @@ final class FakeEngine implements EngineBackend {
   Future<void> setMix(List<String> muted) async {
     _check('set_mix', {'muted': muted});
     mutedChannels = List.unmodifiable(muted);
+  }
+
+  List<YouTubeVideo> searchResults = const [];
+
+  @override
+  Future<List<YouTubeVideo>> searchYouTube(String query, {int limit = 6, int? maxSeconds}) async {
+    _check('youtube_search', {'query': query, 'limit': limit, 'max_seconds': ?maxSeconds});
+    return searchResults.take(limit).toList();
   }
 
   @override

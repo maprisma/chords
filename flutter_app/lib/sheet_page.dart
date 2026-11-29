@@ -11,6 +11,7 @@ import 'labels.dart';
 import 'model.dart';
 import 'pdf_export.dart';
 import 'piano_diagram.dart';
+import 'suggested_videos_card.dart';
 import 'theme.dart';
 
 /// The open song: a diagram of every chord, then chords over the lyrics (or bars). The toolbar
@@ -362,6 +363,17 @@ class _SheetPageState extends State<SheetPage> {
           onToggle: () => model.toggleSheetSection('chords'),
           child: SheetText(song: played, noteNames: noteNames, selected: model.previewChord, onSelectChord: _togglePreview),
         ),
+        if (model.current != null &&
+            ((model.current!.source.kind == SourceKind.ai && !model.current!.hasAudio) ||
+                (model.suggestedVideosForId == model.currentId &&
+                    (model.searchingVideos || model.suggestedVideos.isNotEmpty || model.videoSearchError != null)))) ...[
+          const SizedBox(height: AppSpace.md),
+          SuggestedVideosCard(
+            model: model,
+            queryFallback: [model.current!.title, model.current!.artist].where((s) => s.trim().isNotEmpty).join(' '),
+            forSongId: model.currentId,
+          ),
+        ],
         SoloTabsView(model: model),
       ],
     );

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/core_bridge.dart';
@@ -87,6 +89,123 @@ void main() {
     expect(find.byKey(const ValueKey('ask-ai-page')), findsOneWidget);
     final field = tester.widget<TextField>(find.byKey(const ValueKey('ask-ai-field')));
     expect(field.controller!.text, contains('G'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Ask AI for a song shows chords AND importable YouTube videos/streams with 1-click Import', (tester) async {
+    final ai = FakeAnswers([
+      '{"key":"D","capo":0,"tempo":86,"sections":[{"name":"Verse","bars":["D","G","A","D"]}]}',
+    ]);
+    final w = await openWindow(tester, ai: ai);
+    w.engine.searchResults = const [
+      YouTubeVideo(
+        id: 'MMFj8uDubsE',
+        title: "Bob Dylan - Blowin' in the Wind (Official Audio)",
+        channel: 'Bob Dylan',
+        durationText: '2:51',
+        durationSeconds: 171,
+        url: 'https://www.youtube.com/watch?v=MMFj8uDubsE',
+      ),
+      YouTubeVideo(
+        id: 'vWwgrjjIMXA',
+        title: 'Blowing In The Wind (Live On TV, March 1963)',
+        channel: 'Bob Dylan',
+        durationText: '2:36',
+        durationSeconds: 156,
+        url: 'https://www.youtube.com/watch?v=vWwgrjjIMXA',
+      ),
+    ];
+
+    // Open Ask AI -> Songs category -> fill Blowin' in the Wind -> press Ask.
+    await tester.tap(find.byKey(const ValueKey('nav-askAi')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-category-songs')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-example-songs-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pumpAndSettle();
+
+    // Lands on Sheet showing BOTH the chord diagrams/chords AND the suggested videos card.
+    expect(find.byKey(const ValueKey('sheet-text')), findsOneWidget);
+    expect(find.byKey(const ValueKey('suggested-videos-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('suggested-video-MMFj8uDubsE')), findsOneWidget);
+    expect(find.byKey(const ValueKey('suggested-video-vWwgrjjIMXA')), findsOneWidget);
+    expect(find.textContaining('Bob Dylan · 2:51'), findsOneWidget);
+
+    // 1-click Import triggers loading the YouTube URL into the engine and preserves artist.
+    await tester.ensureVisible(find.byKey(const ValueKey('import-video-MMFj8uDubsE')));
+    await tester.tap(find.byKey(const ValueKey('import-video-MMFj8uDubsE')));
+    await tester.pumpAndSettle();
+    expect(w.engine.calls.any((c) => c.contains('MMFj8uDubsE')), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Coach questions never trigger YouTube search; offline search shows error & Retry; stale results are dropped', (tester) async {
+    final ai = FakeAnswers([
+      '{"answer":"Arch your fingers and press close to the fret.","tips":["Keep thumb centered"]}',
+      '{"key":"Eb","capo":0,"tempo":174,"sections":[{"name":"Main","bars":["Ebm","Bbm","Ebm","Bbm"]}]}',
+    ]);
+    final w = await openWindow(tester, ai: ai);
+
+    // 1. Free-text coach question under Chords must NOT call youtube_search or show videos card.
+    await tester.tap(find.byKey(const ValueKey('nav-askAi')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-category-chords')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ask-ai-field')), 'How do I improve my vibrato?');
+    await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pumpAndSettle();
+    expect(w.engine.calls.where((c) => c.startsWith('youtube_search')), isEmpty);
+    expect(find.byKey(const ValueKey('suggested-videos-card')), findsNothing);
+
+    // 2. Offline YouTube search on AI song shows distinct error state and recovers on Retry.
+    w.engine.failSearch = true;
+    await tester.tap(find.byKey(const ValueKey('ask-category-songs')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-example-songs-1'))); // Take Five – Dave Brubeck
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('suggested-videos-error')), findsOneWidget);
+
+    w.engine.failSearch = false;
+    w.engine.searchResults = const [
+      YouTubeVideo(
+        id: 'vmDDOFXSgAs',
+        title: 'Dave Brubeck - Take Five',
+        channel: 'Dave Brubeck Quartet',
+        durationText: '5:30',
+        durationSeconds: 330,
+        url: 'https://www.youtube.com/watch?v=vmDDOFXSgAs',
+      ),
+    ];
+    await tester.ensureVisible(find.byKey(const ValueKey('retry-suggested-videos')));
+    await tester.tap(find.byKey(const ValueKey('retry-suggested-videos')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('suggested-video-vmDDOFXSgAs')), findsOneWidget);
+
+    // 3. In-flight search from Song A does NOT overwrite Song B after open(B).
+    final otherId = addSheet(w);
+    final gate = Completer<List<YouTubeVideo>>();
+    w.engine.searchGate = gate;
+    final m = w.state(tester).model;
+    unawaited(m.searchVideosForSong('Stale Song', forSongId: m.currentId, force: true));
+    await tester.pump();
+    await m.open(otherId);
+    gate.complete(const [
+      YouTubeVideo(
+        id: 'StaleVid123',
+        title: 'Stale Result',
+        channel: 'Nobody',
+        durationText: '3:00',
+        durationSeconds: 180,
+        url: 'https://www.youtube.com/watch?v=StaleVid123',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(m.suggestedVideos, isEmpty);
+    expect(find.byKey(const ValueKey('suggested-video-StaleVid123')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -194,7 +194,6 @@
   "Listening to the desktop’s sound": "Écoute du son du bureau",
   "Listening…": "Écoute…",
   "Longest audio file, YouTube video or Listen recording to import.": "Durée maximale d’un fichier audio, d’une vidéo YouTube ou d’un enregistrement Écouter.",
-  "Look up chords and song structure by title and artist (never lyrics).": "Recherchez les accords et la structure d’une chanson par titre et artiste (jamais les paroles).",
   "Look up guitar chords and song structure by title and artist (never lyrics).": "Recherchez les accords de guitare et la structure d’une chanson par titre et artiste (jamais les paroles).",
   "Loop A–B": "Boucle A–B",
   "Made with Maprisma Chords": "Créé avec Maprisma Chords",
@@ -427,5 +426,14 @@
   "Mute {0}": "Couper {0}",
   "Unmute {0}": "Réactiver {0}",
   "Unmute all": "Tout réactiver",
-  "Could not update audio channels.": "Impossible de mettre à jour les canaux audio."
+  "Could not update audio channels.": "Impossible de mettre à jour les canaux audio.",
+  "Videos & streams to import": "Vidéos et flux à importer",
+  "Find videos & streams": "Rechercher des vidéos et flux",
+  "Import a recording to get the synced timeline, instruments and mute channels.": "Importez un enregistrement pour obtenir la chronologie synchronisée, les instruments et les canaux muets.",
+  "Searching for videos & streams…": "Recherche de vidéos et de flux…",
+  "No videos found yet.": "Aucune vidéo trouvée pour le moment.",
+  "Open in browser": "Ouvrir dans le navigateur",
+  "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Recherchez des accords, la structure du morceau et des vidéos/flux importables par titre et artiste (jamais les paroles).",
+  "Couldn’t reach YouTube. Check your connection and try again.": "Impossible de joindre YouTube. Vérifiez votre connexion et réessayez.",
+  "Retry": "Réessayer"
 }

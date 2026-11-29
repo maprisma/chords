@@ -53,7 +53,7 @@ Future<void> main() async {
       final r = await client.captureStop();
       expect((r.duration, r.audioPath), (12.5, '/x/audio.wav'));
       await expectLater(client.captureCancel(), throwsA(isA<EngineError>().having((e) => e.code, 'code', 'not_capturing')));
-      expect(() => client.captureStart(destDir: tmp.path, maxSeconds: 901), throwsRangeError);
+      expect(() => client.captureStart(destDir: tmp.path, maxSeconds: maxCaptureSeconds + 1), throwsRangeError);
       await sub.cancel();
     });
 

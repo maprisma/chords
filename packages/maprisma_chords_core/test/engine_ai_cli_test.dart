@@ -659,4 +659,35 @@ Here is the structure:
       expect(jSize['total_size_bytes'], greaterThan(0));
     });
   });
+
+  test('YouTubeVideo.tryFromJson parses valid entries and rejects malformed ones', () {
+    final ok = YouTubeVideo.tryFromJson({
+      'id': 'MMFj8uDubsE',
+      'title': "Bob Dylan - Blowin' in the Wind",
+      'channel': 'Bob Dylan',
+      'duration_text': '2:51',
+      'duration_seconds': 171,
+      'url': 'https://www.youtube.com/watch?v=MMFj8uDubsE',
+    });
+    expect(ok, isNotNull);
+    expect(ok!.id, 'MMFj8uDubsE');
+    expect(ok.channel, 'Bob Dylan');
+    expect(ok.durationSeconds, 171);
+
+    // Optional fields default safely when missing or wrong type.
+    final minimal = YouTubeVideo.tryFromJson({
+      'id': 'vmDDOFXSgAs',
+      'title': 'Take Five',
+      'url': 'https://www.youtube.com/watch?v=vmDDOFXSgAs',
+      'duration_seconds': 'bad',
+    });
+    expect(minimal, isNotNull);
+    expect(minimal!.channel, '');
+    expect(minimal.durationSeconds, 0);
+
+    // Rejects missing or empty required fields.
+    expect(YouTubeVideo.tryFromJson({'id': '', 'title': 'A', 'url': 'https://x'}), isNull);
+    expect(YouTubeVideo.tryFromJson({'id': 'abc', 'title': 123, 'url': 'https://x'}), isNull);
+    expect(YouTubeVideo.tryFromJson({'id': 'abc', 'title': 'A'}), isNull);
+  });
 }

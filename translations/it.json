@@ -194,7 +194,6 @@
   "Listening to the desktop’s sound": "Ascolto dell’audio del desktop",
   "Listening…": "In ascolto…",
   "Longest audio file, YouTube video or Listen recording to import.": "Durata massima di file audio, video YouTube o registrazione Ascolta da importare.",
-  "Look up chords and song structure by title and artist (never lyrics).": "Cerca accordi e struttura del brano per titolo e artista (mai i testi).",
   "Look up guitar chords and song structure by title and artist (never lyrics).": "Cerca accordi per chitarra e struttura del brano per titolo e artista (mai i testi).",
   "Loop A–B": "Loop A–B",
   "Made with Maprisma Chords": "Creato con Maprisma Chords",
@@ -427,5 +426,14 @@
   "Mute {0}": "Disattiva audio {0}",
   "Unmute {0}": "Riattiva audio {0}",
   "Unmute all": "Riattiva tutti",
-  "Could not update audio channels.": "Impossibile aggiornare i canali audio."
+  "Could not update audio channels.": "Impossibile aggiornare i canali audio.",
+  "Videos & streams to import": "Video e stream da importare",
+  "Find videos & streams": "Cerca video e stream",
+  "Import a recording to get the synced timeline, instruments and mute channels.": "Importa una registrazione per avere la timeline sincronizzata, gli strumenti e i canali silenziabili.",
+  "Searching for videos & streams…": "Ricerca di video e stream…",
+  "No videos found yet.": "Nessun video trovato al momento.",
+  "Open in browser": "Apri nel browser",
+  "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Cerca accordi, struttura del brano e video/stream importabili per titolo e artista (mai testi).",
+  "Couldn’t reach YouTube. Check your connection and try again.": "Impossibile raggiungere YouTube. Controlla la connessione e riprova.",
+  "Retry": "Riprova"
 }

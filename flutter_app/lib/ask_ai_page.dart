@@ -11,6 +11,7 @@ import 'app_look.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'suggested_videos_card.dart';
 import 'theme.dart';
 
 /// Categories of Ask AI in Maprisma Chords (modeled after Maprisma's Ask AI).
@@ -111,7 +112,7 @@ class _AskAiPageState extends State<AskAiPage> {
   }
 
   String _about(String cat) => switch (cat) {
-    'songs' => tr('Look up chords and song structure by title and artist (never lyrics).'),
+    'songs' => tr('Look up chords, song structure and importable videos/streams by title and artist (never lyrics).'),
     'chords' => tr('Ask for easier chord voicings, guitar grips, piano inversions or smooth transitions.'),
     'rhythm' => tr('Get strumming patterns, piano comping, bass lines, drum grooves and timing tips.'),
     _ => tr('Build a short practice routine, improve tone or intonation, or master tricky bars.'),
@@ -126,9 +127,9 @@ class _AskAiPageState extends State<AskAiPage> {
 
   List<(IconData, String)> _examples(String cat) => switch (cat) {
     'songs' => const [
+      (Icons.library_music_outlined, 'Blowin’ in the Wind – Bob Dylan'),
+      (Icons.library_music_outlined, 'Take Five – Dave Brubeck'),
       (Icons.library_music_outlined, 'Knockin’ on Heaven’s Door – Bob Dylan'),
-      (Icons.library_music_outlined, 'Stand By Me – Ben E. King'),
-      (Icons.library_music_outlined, 'Wonderwall – Oasis'),
       (Icons.library_music_outlined, 'Autumn Leaves – Joseph Kosma'),
     ],
     'chords' => [
@@ -415,6 +416,10 @@ class _AskAiPageState extends State<AskAiPage> {
               if (m.coachAnswer != null) ...[
                 const SizedBox(height: AppSpace.md),
                 _answerCard(context, m, r),
+              ],
+              if (_category == 'songs' && (m.searchingVideos || m.suggestedVideos.isNotEmpty || m.videoSearchError != null)) ...[
+                const SizedBox(height: AppSpace.md),
+                SuggestedVideosCard(model: m, forSongId: m.suggestedVideosForId),
               ],
             ],
           ),

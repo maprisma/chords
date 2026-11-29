@@ -194,7 +194,6 @@
   "Listening to the desktop’s sound": "Luistert naar het geluid van je desktop",
   "Listening…": "Luistert…",
   "Longest audio file, YouTube video or Listen recording to import.": "Langste audiobestand, YouTube-video of Meeluisteren-opname om te importeren.",
-  "Look up chords and song structure by title and artist (never lyrics).": "Zoek akkoorden en songstructuur op titel en artiest (nooit songteksten).",
   "Look up guitar chords and song structure by title and artist (never lyrics).": "Zoek gitaarakkoorden en opbouw op titel en artiest (nooit songteksten).",
   "Loop A–B": "Lus A–B",
   "Made with Maprisma Chords": "Gemaakt met Maprisma Chords",
@@ -427,5 +426,14 @@
   "Mute {0}": "{0} dempen",
   "Unmute {0}": "{0} aanzetten",
   "Unmute all": "Alles aanzetten",
-  "Could not update audio channels.": "Audiokanalen konden niet worden bijgewerkt."
+  "Could not update audio channels.": "Audiokanalen konden niet worden bijgewerkt.",
+  "Videos & streams to import": "Video's en streams om te importeren",
+  "Find videos & streams": "Video's en streams zoeken",
+  "Import a recording to get the synced timeline, instruments and mute channels.": "Importeer een opname voor de gesynchroniseerde tijdlijn, instrumenten en dempbare kanalen.",
+  "Searching for videos & streams…": "Zoeken naar video's en streams…",
+  "No videos found yet.": "Nog geen video's gevonden.",
+  "Open in browser": "Openen in browser",
+  "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Zoek akkoorden, nummerstructuur en importeerbare video's/streams op titel en artiest (nooit songteksten).",
+  "Couldn’t reach YouTube. Check your connection and try again.": "Kan YouTube niet bereiken. Controleer je verbinding en probeer het opnieuw.",
+  "Retry": "Opnieuw proberen"
 }

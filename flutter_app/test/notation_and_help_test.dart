@@ -189,13 +189,25 @@ void main() {
       final nBass = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-notation'))).painter! as NotationLanePainter;
       expect(nBass.clef, NotationClef.bass8vb);
 
-      // Switch Solo to Saxophone -> KeysLanePainter (pitch ribbon)
+      // Multi-select: adding Saxophone keeps Violin AND adds Saxophone's KeysLanePainter timeline!
       await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-saxophone')));
       await tester.tap(find.byKey(const ValueKey('filter-inst-saxophone')));
       await tester.pumpAndSettle();
+      expect(m.selectedInstruments, {'violin', 'saxophone'});
+      expect(tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-solo'))).painter, isA<ViolinLanePainter>());
+      expect(tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-inst-saxophone'))).painter, isA<KeysLanePainter>());
+
+      // Deselect Violin -> Saxophone alone becomes the primary solo lane
+      await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-violin')));
+      await tester.tap(find.byKey(const ValueKey('filter-inst-violin')));
+      await tester.pumpAndSettle();
+      expect(m.soloInstrument, 'saxophone');
       expect(tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-solo'))).painter, isA<KeysLanePainter>());
 
-      // Switch Solo to Guitar 2 -> SoloLanePainter filtered to guitar2
+      // Deselect Saxophone (back to All) then select Guitar 2 -> SoloLanePainter filtered to guitar2
+      await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-saxophone')));
+      await tester.tap(find.byKey(const ValueKey('filter-inst-saxophone')));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-guitar2')));
       await tester.tap(find.byKey(const ValueKey('filter-inst-guitar2')));
       await tester.pumpAndSettle();

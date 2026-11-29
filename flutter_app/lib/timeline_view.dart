@@ -171,6 +171,8 @@ class TimelineView extends StatefulWidget {
 
 class TimelineViewState extends State<TimelineView> with TickerProviderStateMixin {
   late TimelineClock clock = TimelineClock(widget.controller, this);
+  final ScrollController _lanesScroll = ScrollController();
+  final Set<String> _collapsedInstruments = <String>{};
   PracticeController get p => widget.controller;
 
   @override
@@ -180,6 +182,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     if (oldWidget.controller != widget.controller) {
       clock.dispose();
       clock = TimelineClock(widget.controller, this);
+      _collapsedInstruments.clear();
       // a scrub of the old song ends with it
       _dragFrom = null;
       _dragDx = 0;
@@ -195,6 +198,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
 
   @override
   void dispose() {
+    _lanesScroll.dispose();
     clock.dispose();
     super.dispose();
   }
@@ -333,7 +337,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           final dockW = wideDock ? (box.maxWidth * .21).clamp(184.0, 224.0) : 0.0;
           final lanesW = wideDock ? max(220.0, box.maxWidth - dockW - AppSpace.sm) : box.maxWidth;
           final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
-          final compactFilterH = (!wideDock && p.soloInstruments.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
+          final compactFilterH = (!wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
           final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
           final (lanes, fits) = _lanes(context, lanesW, lanesAvailH, seconds, names, muted, radius, fontFamily);
           final dock = _GuitarChordDock(
@@ -355,11 +359,55 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
-                        child: fits ? lanes : SingleChildScrollView(key: const ValueKey('timeline-scroll'), child: lanes),
+                        child: fits
+                            ? lanes
+                            : Scrollbar(
+                                controller: _lanesScroll,
+                                thumbVisibility: true,
+                                child: SingleChildScrollView(
+                                  key: const ValueKey('timeline-scroll'),
+                                  controller: _lanesScroll,
+                                  primary: false,
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: lanes,
+                                ),
+                              ),
                       ),
                       const SizedBox(width: AppSpace.sm),
                       SizedBox(width: dockW, child: dock),
                     ],
+                  ),
+                ),
+              ],
+            );
+          }
+          if (!fits && lanesAvailH >= 140) {
+            // Keep controls, compact chord dock, and instrument filter pinned; scroll only the timeline lanes.
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                controls,
+                const SizedBox(height: AppSpace.sm),
+                SizedBox(height: compactDockH, child: dock),
+                if (compactFilterH > 0) ...[
+                  const SizedBox(height: AppSpace.xs),
+                  SizedBox(
+                    height: compactFilterH,
+                    child: _CompactInstrumentBar(model: m, controller: p),
+                  ),
+                ],
+                const SizedBox(height: AppSpace.sm),
+                Expanded(
+                  child: Scrollbar(
+                    controller: _lanesScroll,
+                    thumbVisibility: true,
+                    child: SingleChildScrollView(
+                      key: const ValueKey('timeline-scroll'),
+                      controller: _lanesScroll,
+                      primary: false,
+                      padding: const EdgeInsets.only(right: 6),
+                      child: lanes,
+                    ),
                   ),
                 ),
               ],
@@ -382,8 +430,19 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
               lanes,
             ],
           );
-          // a low window or a large text size: the lanes keep their room and everything scrolls
-          return fits ? body : SingleChildScrollView(key: const ValueKey('timeline-scroll'), child: body);
+          // ultra-short window: scroll the whole view so nothing overflows
+          return fits
+              ? body
+              : Scrollbar(
+                  controller: _lanesScroll,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('timeline-scroll'),
+                    controller: _lanesScroll,
+                    primary: false,
+                    child: body,
+                  ),
+                );
         },
       ),
     );
@@ -433,7 +492,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final out = List.filled(cards.length, 0.0);
     if (room < minSum) {
       for (final i in openIndices) {
-        out[i] = cards[i].minH;
+        final preferred = min(cards[i].maxH ?? 150.0, 145.0);
+        out[i] = max(cards[i].minH, preferred);
       }
       return (out, false);
     }
@@ -627,37 +687,36 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
 
     final soloInst = m.soloInstrument;
     final notInst = m.effectiveNotationInstrument;
-    final multiInst = p.soloInstruments.length > 1;
-    final soloBadge = soloInst != 'all' ? instrumentDisplayName(soloInst) : (multiInst ? tr('All') : null);
+    final allChannels = p.audioChannels;
+    final multiInst = allChannels.length > 1;
+    final activeInsts = multiInst ? m.visibleInstruments(allChannels) : const <String>[];
     final notInstLabel = notInst != 'all' ? instrumentDisplayName(notInst) : (multiInst ? tr('All') : null);
     final notationBadge = [?notInstLabel, ?keyBadge].join(' · ');
-    final soloIcon = switch (soloInst) {
+
+    IconData iconFor(String inst) => switch (inst) {
       'violin' => Icons.music_note,
       'saxophone' || 'trumpet' || 'flute' => Icons.air,
       'bass' => Icons.waves,
+      'drums' => Icons.album_outlined,
       'keys' => Icons.piano_outlined,
       _ => Icons.graphic_eq,
     };
-    final soloEmpty = switch (soloInst) {
+    bool isEmptyFor(String inst) => switch (inst) {
       'violin' => p.violinNotes.isEmpty,
       'bass' => p.bassTab.isEmpty,
-      'all' || 'guitar' || 'guitar1' || 'guitar2' => p.tabFor(soloInst).isEmpty,
-      _ => p.melodyFor(soloInst).isEmpty,
+      'drums' => p.drums.isEmpty,
+      'all' || 'guitar' || 'guitar1' || 'guitar2' => p.tabFor(inst).isEmpty,
+      _ => p.melodyFor(inst).isEmpty,
     };
-    final notationEmpty = switch (notInst) {
-      'violin' => p.violinNotes.isEmpty,
-      'bass' => p.bassTab.isEmpty,
-      'all' || 'guitar' || 'guitar1' || 'guitar2' => p.tabFor(notInst).isEmpty,
-      _ => p.melodyFor(notInst).isEmpty,
-    };
-    final soloMin = switch (soloInst) {
+    double minHeightFor(String inst) => switch (inst) {
       'violin' => ViolinLanePainter.minHeight(scaler),
       'bass' => BassLanePainter.minHeight(scaler),
+      'drums' => DrumsLanePainter.minHeight(scaler),
       'all' || 'guitar' || 'guitar1' || 'guitar2' => SoloLanePainter.minHeight(scaler),
       _ => KeysLanePainter.minHeight(scaler),
     };
     final fretStyle = text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]);
-    CustomPainter soloPainterFor() => switch (soloInst) {
+    CustomPainter painterFor(String inst) => switch (inst) {
       'violin' => ViolinLanePainter(
         clock: clock,
         seconds: seconds,
@@ -678,6 +737,17 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         fretStyle: fretStyle,
         labelStyle: text.labelSmall!,
       ),
+      'drums' => DrumsLanePainter(
+        clock: clock,
+        seconds: seconds,
+        scheme: scheme,
+        radius: 0,
+        scaler: scaler,
+        labelStyle: text.labelSmall!,
+        hatLabel: tr('Hat'),
+        snareLabel: tr('Snare'),
+        kickLabel: tr('Kick'),
+      ),
       'all' || 'guitar' || 'guitar1' || 'guitar2' => SoloLanePainter(
         clock: clock,
         seconds: seconds,
@@ -687,7 +757,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         fretStyle: fretStyle,
         labelStyle: text.labelSmall!,
         talking: tr('Talking'),
-        instrument: soloInst,
+        instrument: inst,
       ),
       _ => KeysLanePainter(
         clock: clock,
@@ -698,14 +768,82 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         fretStyle: fretStyle,
         labelStyle: text.labelSmall!,
         noteNames: widget.noteNames,
-        instrument: soloInst,
+        instrument: inst,
       ),
     };
 
+    final soloEmpty = isEmptyFor(soloInst);
+    final notationEmpty = isEmptyFor(notInst);
     final chordsMin = scaler.scale(14) * 1.4 + scaler.scale(12) * 1.6 + 76;
     final notationMin = NotationLanePainter.minHeight(scaler);
     final bassMin = BassLanePainter.minHeight(scaler);
     final drumsMin = DrumsLanePainter.minHeight(scaler);
+
+    final melodicActive = [for (final i in activeInsts) if (i != 'bass' && i != 'drums') i];
+    final showBassCard = p.bassTab.isNotEmpty && (!multiInst || activeInsts.contains('bass'));
+    final showDrumsCard = p.drums.isNotEmpty && (!multiInst || activeInsts.contains('drums'));
+
+    ({
+      String id,
+      IconData icon,
+      String title,
+      String? badge,
+      bool open,
+      double minH,
+      double weight,
+      double? maxH,
+      VoidCallback onToggle,
+      Widget Function(double laneWidth) buildBody,
+    }) buildMelodicSpec(int idx, String inst) {
+      final count = p.instrumentCounts[inst];
+      final paintKey = idx == 0 ? const ValueKey('timeline-solo') : ValueKey('timeline-inst-$inst');
+      final isOpen = showSolo && !_collapsedInstruments.contains(inst);
+      return (
+        id: 'inst-$inst',
+        icon: iconFor(inst),
+        title: instrumentDisplayName(inst),
+        badge: count != null && count > 0 ? '$count' : null,
+        open: isOpen,
+        minH: minHeightFor(inst),
+        weight: 1.10,
+        maxH: 210.0,
+        onToggle: () {
+          if (!showSolo) {
+            _collapsedInstruments.remove(inst);
+            m.toggleLane('solo');
+          } else {
+            setState(() {
+              if (!_collapsedInstruments.remove(inst)) {
+                _collapsedInstruments.add(inst);
+              }
+            });
+          }
+        },
+        buildBody: (w) => Stack(
+          fit: StackFit.expand,
+          children: [
+            scrubbable(
+              w,
+              CustomPaint(
+                key: paintKey,
+                size: Size.infinite,
+                painter: painterFor(inst),
+              ),
+            ),
+            if (isEmptyFor(inst))
+              _melodyEmptyOverlay(context, primaryKey: idx == 0)
+            else
+              _EmptyWindowJumpOverlay(
+                clock: clock,
+                seconds: seconds,
+                instrument: inst,
+                onJump: _seek,
+                primaryKey: idx == 0,
+              ),
+          ],
+        ),
+      );
+    }
 
     final specs = <({
       String id,
@@ -749,39 +887,42 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           ),
         ),
       ),
-      (
-        id: 'solo',
-        icon: soloIcon,
-        title: tr('Solo'),
-        badge: soloBadge,
-        open: showSolo,
-        minH: soloMin,
-        weight: 1.15,
-        maxH: null,
-        onToggle: () => m.toggleLane('solo'),
-        buildBody: (w) => Stack(
-          fit: StackFit.expand,
-          children: [
-            scrubbable(
-              w,
-              CustomPaint(
-                key: const ValueKey('timeline-solo'),
-                size: Size.infinite,
-                painter: soloPainterFor(),
+      if (!multiInst)
+        (
+          id: 'solo',
+          icon: iconFor(soloInst),
+          title: tr('Solo'),
+          badge: soloInst != 'all' ? instrumentDisplayName(soloInst) : null,
+          open: showSolo,
+          minH: minHeightFor(soloInst),
+          weight: 1.15,
+          maxH: null,
+          onToggle: () => m.toggleLane('solo'),
+          buildBody: (w) => Stack(
+            fit: StackFit.expand,
+            children: [
+              scrubbable(
+                w,
+                CustomPaint(
+                  key: const ValueKey('timeline-solo'),
+                  size: Size.infinite,
+                  painter: painterFor(soloInst),
+                ),
               ),
-            ),
-            if (soloEmpty)
-              _melodyEmptyOverlay(context, primaryKey: true)
-            else if (soloInst != 'all')
-              _EmptyWindowJumpOverlay(
-                clock: clock,
-                seconds: seconds,
-                instrument: soloInst,
-                onJump: _seek,
-              ),
-          ],
-        ),
-      ),
+              if (soloEmpty)
+                _melodyEmptyOverlay(context, primaryKey: true)
+              else if (soloInst != 'all')
+                _EmptyWindowJumpOverlay(
+                  clock: clock,
+                  seconds: seconds,
+                  instrument: soloInst,
+                  onJump: _seek,
+                ),
+            ],
+          ),
+        )
+      else
+        for (var idx = 0; idx < melodicActive.length; idx++) buildMelodicSpec(idx, melodicActive[idx]),
       (
         id: 'notation',
         icon: Icons.queue_music,
@@ -790,7 +931,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         open: showNotation,
         minH: notationMin,
         weight: 1.15,
-        maxH: null,
+        maxH: multiInst ? 190.0 : null,
         onToggle: () => m.toggleLane('notation'),
         buildBody: (w) => Stack(
           fit: StackFit.expand,
@@ -816,44 +957,57 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           ],
         ),
       ),
-      if (p.bassTab.isNotEmpty)
+      if (showBassCard)
         (
           id: 'bass',
           icon: Icons.waves,
           title: tr('Bass'),
-          badge: null,
+          badge: multiInst && (p.instrumentCounts['bass'] ?? 0) > 0 ? '${p.instrumentCounts['bass']}' : null,
           open: showBass,
           minH: bassMin,
           weight: 0.95,
           maxH: 150.0,
           onToggle: () => m.toggleLane('bass'),
-          buildBody: (w) => scrubbable(
-            w,
-            CustomPaint(
-              key: const ValueKey('timeline-bass'),
-              size: Size.infinite,
-              painter: BassLanePainter(
-                clock: clock,
-                seconds: seconds,
-                scheme: scheme,
-                radius: 0,
-                scaler: scaler,
-                fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
-                labelStyle: text.labelSmall!,
+          buildBody: (w) => Stack(
+            fit: StackFit.expand,
+            children: [
+              scrubbable(
+                w,
+                CustomPaint(
+                  key: const ValueKey('timeline-bass'),
+                  size: Size.infinite,
+                  painter: BassLanePainter(
+                    clock: clock,
+                    seconds: seconds,
+                    scheme: scheme,
+                    radius: 0,
+                    scaler: scaler,
+                    fretStyle: text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
+                    labelStyle: text.labelSmall!,
+                  ),
+                ),
               ),
-            ),
+              if (multiInst)
+                _EmptyWindowJumpOverlay(
+                  clock: clock,
+                  seconds: seconds,
+                  instrument: 'bass',
+                  onJump: _seek,
+                  primaryKey: melodicActive.isEmpty,
+                ),
+            ],
           ),
         ),
-      if (p.drums.isNotEmpty)
+      if (showDrumsCard)
         (
           id: 'drums',
           icon: Icons.album_outlined,
           title: tr('Drums'),
-          badge: null,
+          badge: multiInst && (p.instrumentCounts['drums'] ?? 0) > 0 ? '${p.instrumentCounts['drums']}' : null,
           open: showDrums,
           minH: drumsMin,
           weight: 0.75,
-          maxH: 115.0,
+          maxH: 120.0,
           onToggle: () => m.toggleLane('drums'),
           buildBody: (w) => scrubbable(
             w,
@@ -1548,8 +1702,10 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
     );
 
     final m = widget.model;
-    final insts = p.soloInstruments;
+    final insts = p.audioChannels;
+    final soloInsts = p.soloInstruments;
     final multiInst = insts.length > 1;
+    final activeInsts = m.visibleInstruments(insts);
 
     Widget sectionLabel(IconData icon, String title) => Row(
       children: [
@@ -1636,19 +1792,19 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                     filterPill(
                       key: const ValueKey('filter-inst-all'),
                       label: tr('All'),
-                      selected: m.soloInstrument == 'all',
+                      selected: m.selectedInstruments.isEmpty,
                       onTap: () => m.setSoloInstrument('all'),
                     ),
-                        for (final inst in insts)
-                          filterPill(
-                            key: ValueKey('filter-inst-$inst'),
-                            label: instrumentDisplayName(inst),
-                            count: multiInst ? p.instrumentCounts[inst] : null,
-                            selected: m.soloInstrument == inst,
-                            onTap: () => m.setSoloInstrument(inst),
-                          ),
-                      ],
-                    ),
+                    for (final inst in insts)
+                      filterPill(
+                        key: ValueKey('filter-inst-$inst'),
+                        label: instrumentDisplayName(inst),
+                        count: multiInst ? p.instrumentCounts[inst] : null,
+                        selected: m.isInstrumentSelected(inst),
+                        onTap: () => m.toggleSelectedInstrument(inst, available: insts),
+                      ),
+                  ],
+                ),
                     if (m.soloInstrument != 'all' && p.activitySpansFor(m.soloInstrument).isNotEmpty) ...[
                       const SizedBox(height: 6),
                       _InstrumentJumpRow(
@@ -1662,7 +1818,7 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                 ),
               ),
             ],
-        if (multiInst) ...[
+        if (soloInsts.length > 1) ...[
           const SizedBox(height: 6),
           KeyedSubtree(
             key: const ValueKey('timeline-notation-filter'),
@@ -1689,7 +1845,7 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                       selected: m.notationInstrument == 'all',
                       onTap: () => m.setNotationInstrument('all'),
                     ),
-                    for (final inst in insts)
+                    for (final inst in soloInsts)
                       filterPill(
                         key: ValueKey('filter-notation-$inst'),
                         label: instrumentDisplayName(inst),
@@ -1721,26 +1877,27 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                     selected: m.showChordsLane,
                     onTap: () => m.toggleLane('chords'),
                   ),
-                  filterPill(
-                    key: const ValueKey('dock-lane-solo'),
-                    label: tr('Solo'),
-                    selected: m.showSoloLane,
-                    onTap: () => m.toggleLane('solo'),
-                  ),
+                  if (!multiInst || activeInsts.any((i) => i != 'bass' && i != 'drums'))
+                    filterPill(
+                      key: const ValueKey('dock-lane-solo'),
+                      label: tr('Solo'),
+                      selected: m.showSoloLane,
+                      onTap: () => m.toggleLane('solo'),
+                    ),
                   filterPill(
                     key: const ValueKey('dock-lane-notation'),
                     label: tr('Notation'),
                     selected: m.showNotationLane,
                     onTap: () => m.toggleLane('notation'),
                   ),
-                  if (p.bassTab.isNotEmpty)
+                  if (p.bassTab.isNotEmpty && (!multiInst || activeInsts.contains('bass')))
                     filterPill(
                       key: const ValueKey('dock-lane-bass'),
                       label: tr('Bass'),
                       selected: m.showBassLane,
                       onTap: () => m.toggleLane('bass'),
                     ),
-                  if (p.drums.isNotEmpty)
+                  if (p.drums.isNotEmpty && (!multiInst || activeInsts.contains('drums')))
                     filterPill(
                       key: const ValueKey('dock-lane-drums'),
                       label: tr('Drums'),
@@ -1958,17 +2115,23 @@ class _CompactInstrumentBar extends StatelessWidget {
         ),
       ),
     );
+    final allInsts = controller.audioChannels;
     return ListView(
       key: const ValueKey('timeline-instrument-filter'),
       scrollDirection: Axis.horizontal,
       children: [
         Center(
-          child: pill(const ValueKey('filter-inst-all'), tr('All'), model.soloInstrument == 'all', () => model.setSoloInstrument('all')),
+          child: pill(const ValueKey('filter-inst-all'), tr('All'), model.selectedInstruments.isEmpty, () => model.setSoloInstrument('all')),
         ),
-        for (final inst in controller.soloInstruments) ...[
+        for (final inst in allInsts) ...[
           const SizedBox(width: 6),
           Center(
-            child: pill(ValueKey('filter-inst-$inst'), instrumentDisplayName(inst), model.soloInstrument == inst, () => model.setSoloInstrument(inst)),
+            child: pill(
+              ValueKey('filter-inst-$inst'),
+              instrumentDisplayName(inst),
+              model.isInstrumentSelected(inst),
+              () => model.toggleSelectedInstrument(inst, available: allInsts),
+            ),
           ),
         ],
         if (controller.hasAudio && controller.audioChannels.isNotEmpty) ...[
@@ -2190,12 +2353,14 @@ class _EmptyWindowJumpOverlay extends StatelessWidget {
     required this.seconds,
     required this.instrument,
     required this.onJump,
+    this.primaryKey = true,
   });
 
   final TimelineClock clock;
   final double seconds;
   final String instrument;
   final ValueChanged<double> onJump;
+  final bool primaryKey;
 
   @override
   Widget build(BuildContext context) {
@@ -2211,7 +2376,7 @@ class _EmptyWindowJumpOverlay extends StatelessWidget {
         final name = instrumentDisplayName(instrument);
         return Center(
           child: Container(
-            key: const ValueKey('solo-window-jump'),
+            key: primaryKey ? const ValueKey('solo-window-jump') : ValueKey('solo-window-jump-$instrument'),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: scheme.surfaceContainer.withValues(alpha: .92),
@@ -2229,14 +2394,14 @@ class _EmptyWindowJumpOverlay extends StatelessWidget {
                 ),
                 if (prev != null)
                   ActionChip(
-                    key: const ValueKey('solo-jump-prev'),
+                    key: primaryKey ? const ValueKey('solo-jump-prev') : ValueKey('solo-jump-prev-$instrument'),
                     visualDensity: VisualDensity.compact,
                     label: Text('◂ ${durationLabel(prev)}'),
                     onPressed: () => onJump(prev),
                   ),
                 if (next != null)
                   ActionChip(
-                    key: const ValueKey('solo-jump-next'),
+                    key: primaryKey ? const ValueKey('solo-jump-next') : ValueKey('solo-jump-next-$instrument'),
                     visualDensity: VisualDensity.compact,
                     label: Text(trf('Next {0} · {1} ▸', [name, durationLabel(next)])),
                     onPressed: () => onJump(next),

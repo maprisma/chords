@@ -14,7 +14,9 @@ use crate::decode::{DEFAULT_MAX_SECONDS, MAX_SECONDS};
 use crate::fsutil;
 use crate::protocol::{EResult, EngineError, ErrorCode, err};
 use reqwest::Url;
+use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -187,6 +189,153 @@ pub struct Downloaded {
     pub title: Option<String>,
     /// True when an existing `audio.m4a` was reused (no network).
     pub reused: bool,
+}
+
+/// One YouTube video/stream candidate returned by [`search`].
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct SearchVideo {
+    pub id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration_text: String,
+    pub duration_seconds: u64,
+    pub url: String,
+}
+
+fn parse_duration_text(s: &str) -> Option<u64> {
+    let parts: Vec<u64> = s.trim().split(':').map(|p| p.parse::<u64>().ok()).collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [m, sec] if *sec < 60 => Some(m * 60 + sec),
+        [h, m, sec] if *m < 60 && *sec < 60 => Some(h * 3600 + m * 60 + sec),
+        _ => None,
+    }
+}
+
+fn runs_text(v: &Value) -> String {
+    if let Some(s) = v.get("simpleText").and_then(Value::as_str) {
+        return s.trim().to_string();
+    }
+    v.get("runs")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(|r| r.get("text").and_then(Value::as_str)).collect::<String>())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Extract verified, playable videos from an Innertube `/youtubei/v1/search` JSON payload.
+/// Skips livestreams (no duration), Shorts (< 45 s), duplicates, and videos exceeding `max_seconds`.
+pub fn parse_search_results(v: &Value, limit: usize, max_seconds: u64) -> Vec<SearchVideo> {
+    fn walk(node: &Value, limit: usize, max_seconds: u64, seen: &mut HashSet<String>, out: &mut Vec<SearchVideo>) {
+        if out.len() >= limit {
+            return;
+        }
+        match node {
+            Value::Object(map) => {
+                if let Some(vr) = map.get("videoRenderer") {
+                    if let Some(id) = vr.get("videoId").and_then(Value::as_str)
+                        && id.len() == 11
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        && !seen.contains(id)
+                    {
+                        let title = vr.get("title").map(runs_text).unwrap_or_default();
+                        let channel = vr
+                            .get("ownerText")
+                            .or_else(|| vr.get("longBylineText"))
+                            .map(runs_text)
+                            .unwrap_or_default();
+                        let duration_text = vr.get("lengthText").map(runs_text).unwrap_or_default();
+                        if !title.is_empty()
+                            && let Some(secs) = parse_duration_text(&duration_text)
+                            && secs >= 45
+                            && secs <= max_seconds
+                        {
+                            seen.insert(id.to_string());
+                            out.push(SearchVideo {
+                                id: id.to_string(),
+                                title,
+                                channel,
+                                duration_text,
+                                duration_seconds: secs,
+                                url: format!("https://www.youtube.com/watch?v={id}"),
+                            });
+                            if out.len() >= limit {
+                                return;
+                            }
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, limit, max_seconds, seen, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    walk(val, limit, max_seconds, seen, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    walk(v, limit.clamp(1, 12), max_seconds, &mut seen, &mut out);
+    out
+}
+
+/// Search YouTube via Innertube HTTPS API (zero external tools) for importable videos/streams.
+pub fn search(query: &str, limit: usize, max_seconds: f64) -> EResult<Vec<SearchVideo>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return err(ErrorCode::BadRequest, "search query must not be empty");
+    }
+    if q.chars().count() > 200 {
+        return err(ErrorCode::BadRequest, "search query is too long");
+    }
+    let cap_secs = max_seconds.clamp(60.0, MAX_SECONDS) as u64;
+    let limit = limit.clamp(1, 12);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| EngineError::new(ErrorCode::Internal, format!("runtime: {e}")))?;
+    rt.block_on(async move {
+        const SEARCH_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let http = http_client(SEARCH_UA)?;
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20261101.00.00",
+                    "hl": "en",
+                    "gl": "US",
+                }
+            },
+            "query": q,
+        });
+        let resp = http
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ORIGIN, "https://www.youtube.com")
+            .timeout(Duration::from_secs(15))
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(net_err)?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(EngineError::new(ErrorCode::Network, format!("YouTube search HTTP {status}")));
+        }
+        let bytes = read_capped(resp, MAX_API_BYTES).await?;
+        let v: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| EngineError::new(ErrorCode::Network, format!("YouTube search JSON: {e}")))?;
+        Ok(parse_search_results(&v, limit, cap_secs))
+    })
 }
 
 fn net_err(e: impl std::fmt::Display) -> EngineError {
@@ -726,5 +875,72 @@ mod tests {
                 fmt(140, "audio/mp4; codecs=\"mp4a.40.2\"", 130000, 3_000_000),
             ]}});
         assert_eq!(select_stream(&parse_player(&v).unwrap().formats).unwrap().itag, 140);
+    }
+
+    #[test]
+    fn parse_search_extracts_valid_videos_and_filters_shorts_and_long() {
+        let payload = json!({
+            "contents": [
+                {"videoRenderer": {
+                    "videoId": "MMFj8uDubsE",
+                    "title": {"runs": [{"text": "Bob Dylan - Blowin' in the Wind"}]},
+                    "ownerText": {"runs": [{"text": "Bob Dylan"}]},
+                    "lengthText": {"simpleText": "2:51"}
+                }},
+                {"videoRenderer": {
+                    "videoId": "MMFj8uDubsE", // duplicate
+                    "title": {"runs": [{"text": "Duplicate"}]},
+                    "ownerText": {"runs": [{"text": "Bob Dylan"}]},
+                    "lengthText": {"simpleText": "2:51"}
+                }},
+                {"videoRenderer": {
+                    "videoId": "ShortVideo1", // < 45 s Short -> skipped
+                    "title": {"runs": [{"text": "Short clip"}]},
+                    "ownerText": {"runs": [{"text": "Shorts"}]},
+                    "lengthText": {"simpleText": "0:30"}
+                }},
+                {"videoRenderer": {
+                    "videoId": "LiveStream1", // no duration -> skipped
+                    "title": {"runs": [{"text": "Live stream"}]},
+                    "ownerText": {"runs": [{"text": "Radio"}]}
+                }},
+                {"videoRenderer": {
+                    "videoId": "TooLongVid1", // > 1800 s -> skipped
+                    "title": {"runs": [{"text": "2 hour concert"}]},
+                    "ownerText": {"runs": [{"text": "Concert"}]},
+                    "lengthText": {"simpleText": "2:00:00"}
+                }},
+                {"videoRenderer": {
+                    "videoId": "vmDDOFXSgAs",
+                    "title": {"runs": [{"text": "Dave Brubeck - Take Five"}]},
+                    "ownerText": {"runs": [{"text": "Dave Brubeck"}]},
+                    "lengthText": {"simpleText": "5:30"}
+                }}
+            ]
+        });
+        let got = parse_search_results(&payload, 6, 1800);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].id, "MMFj8uDubsE");
+        assert_eq!(got[0].duration_seconds, 171);
+        assert_eq!(got[0].url, "https://www.youtube.com/watch?v=MMFj8uDubsE");
+        assert_eq!(got[1].id, "vmDDOFXSgAs");
+        assert_eq!(got[1].duration_seconds, 330);
+
+        // Respects limit cutoff.
+        let capped = parse_search_results(&payload, 1, 1800);
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].id, "MMFj8uDubsE");
+    }
+
+    #[test]
+    fn parse_duration_text_handles_edge_cases() {
+        assert_eq!(parse_duration_text("0:45"), Some(45));
+        assert_eq!(parse_duration_text("2:51"), Some(171));
+        assert_eq!(parse_duration_text("1:02:03"), Some(3723));
+        assert_eq!(parse_duration_text("5:75"), None);
+        assert_eq!(parse_duration_text("1:65:00"), None);
+        assert_eq!(parse_duration_text("1:2:3:4"), None);
+        assert_eq!(parse_duration_text("LIVE"), None);
+        assert_eq!(parse_duration_text(""), None);
     }
 }

@@ -440,7 +440,7 @@ class ChordsModel extends ChangeNotifier {
   }
 
   /// A YouTube link: one already in the library opens; else it is downloaded and analysed.
-  Future<void> importUrl(String url) async {
+  Future<void> importUrl(String url, {String? fallbackTitle, String? fallbackArtist}) async {
     final normalized = normalizeYouTubeUrl(url);
     if (normalized == null) {
       notice(tr('Could not import this YouTube link: it has no valid video ID. Copy the link of a single video.'));
@@ -458,8 +458,11 @@ class ChordsModel extends ChangeNotifier {
     try {
       await _stopMelody();
       if (j.cancelled) return;
+      final cleanArtist = (fallbackArtist ?? '').trim();
+      final initialTitle = (fallbackTitle ?? '').trim().isNotEmpty ? fallbackTitle!.trim() : tr('YouTube song');
       var entry = library.add(
-        title: tr('YouTube song'),
+        title: initialTitle,
+        artist: cleanArtist,
         source: SongSource(kind: SourceKind.youtube, url: normalized),
       );
       j.entryId = entry.id;
@@ -467,7 +470,9 @@ class ChordsModel extends ChangeNotifier {
       if (j.cancelled) return;
       _loaded = entry.id;
       final title = loaded.title;
-      if (title != null && title.trim().isNotEmpty) entry = library.rename(entry.id, title: title);
+      if (title != null && title.trim().isNotEmpty) {
+        entry = library.rename(entry.id, title: title.trim(), artist: cleanArtist.isNotEmpty ? cleanArtist : null);
+      }
       entry = _adopt(entry, loaded);
       await _analyse(j, entry);
     } on Object catch (e) {
@@ -647,14 +652,18 @@ class ChordsModel extends ChangeNotifier {
     return m == null ? (request.trim(), '') : (m[1]!.trim(), m[2]!.trim());
   }
 
-  /// Ask AI for a song: chords and structure only (no lyrics), as a library entry.
+  /// Ask AI for a song: chords and structure only (no lyrics), as a library entry,
+  /// plus real importable YouTube videos/streams fetched in parallel.
   Future<void> askAiForSong(String request) async {
     final words = request.trim();
     if (words.isEmpty) return;
     final j = ImportJob(words, stage: 'ai');
     if (!_startJob(j)) return;
+    final (title, artist) = splitRequest(words);
+    final videoQuery = artist.isEmpty ? title : '$title $artist';
+    // Search real YouTube videos/streams in parallel so they are ready alongside the chords.
+    unawaited(searchVideosForSong(videoQuery));
     try {
-      final (title, artist) = splitRequest(words);
       final result = await services.ai.lookupSong(title: title, artist: artist);
       if (j.cancelled) return;
       final song = result.toSong(title: title, artist: artist);
@@ -664,6 +673,9 @@ class ChordsModel extends ChangeNotifier {
         source: SongSource(kind: SourceKind.ai),
         song: song,
       );
+      if (suggestedVideosQuery == videoQuery) {
+        suggestedVideosForId = entry.id;
+      }
       _endJob();
       await open(entry.id);
       onOpenPage?.call('sheet');
@@ -671,6 +683,81 @@ class ChordsModel extends ChangeNotifier {
       if (j.cancelled) return;
       _endJob();
       notice(errorText(e));
+    }
+  }
+
+  // --- suggested videos / streams to import for AI song lookups ---------------------------------
+  List<YouTubeVideo> suggestedVideos = const [];
+  String? suggestedVideosQuery;
+  String? suggestedVideosForId;
+  String? videoSearchError;
+  String? importingVideoId;
+  bool searchingVideos = false;
+  int _videoSearchSeq = 0;
+  final Map<String, List<YouTubeVideo>> _videoCache = {};
+
+  void _resetVideoSearch() {
+    _videoSearchSeq++;
+    suggestedVideos = const [];
+    suggestedVideosQuery = null;
+    suggestedVideosForId = null;
+    videoSearchError = null;
+    searchingVideos = false;
+  }
+
+  /// Searches YouTube via the pure-Rust engine for real videos/streams matching [query].
+  Future<void> searchVideosForSong(String query, {String? forSongId, bool force = false}) async {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    final seq = ++_videoSearchSeq;
+    final cacheKey = q.toLowerCase();
+    suggestedVideosQuery = q;
+    suggestedVideosForId = forSongId;
+    videoSearchError = null;
+    if (!force && _videoCache.containsKey(cacheKey)) {
+      suggestedVideos = _videoCache[cacheKey]!;
+      searchingVideos = false;
+      notifyListeners();
+      return;
+    }
+    suggestedVideos = const [];
+    searchingVideos = true;
+    notifyListeners();
+    try {
+      final videos = await engine.searchYouTube(q, limit: 6, maxSeconds: maxImportSeconds);
+      if (_disposed || seq != _videoSearchSeq) return;
+      _videoCache[cacheKey] = videos;
+      suggestedVideos = videos;
+    } on Object {
+      if (_disposed || seq != _videoSearchSeq) return;
+      suggestedVideos = const [];
+      videoSearchError = tr('Couldn’t reach YouTube. Check your connection and try again.');
+    } finally {
+      if (!_disposed && seq == _videoSearchSeq) {
+        searchingVideos = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Imports (or opens if already in the library) a suggested YouTube video/stream.
+  Future<void> importSuggestedVideo(YouTubeVideo video) async {
+    final existing = library.findByYouTubeUrl(video.url);
+    if (existing != null) {
+      await open(existing.id);
+      onOpenPage?.call('sheet');
+      return;
+    }
+    if (busy) return;
+    importingVideoId = video.id;
+    notifyListeners();
+    try {
+      await importUrl(video.url, fallbackTitle: video.title, fallbackArtist: video.channel);
+    } finally {
+      if (!_disposed) {
+        importingVideoId = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -775,11 +862,26 @@ class ChordsModel extends ChangeNotifier {
     editing = false;
     previewChord = null;
     soloInstrument = 'all';
+    selectedInstruments = <String>{};
     notationInstrument = null;
     mutedChannels = <String>{};
     mixBusy = false;
     _mixSynced = true;
+    if (suggestedVideosForId != id) {
+      _resetVideoSearch();
+    }
     notifyListeners();
+    // For AI-created chord sheets without audio yet, also look up importable videos/streams.
+    final openedEntry = current;
+    if (openedEntry != null &&
+        openedEntry.source.kind == SourceKind.ai &&
+        !openedEntry.hasAudio &&
+        suggestedVideosForId != id) {
+      final q = [openedEntry.title, openedEntry.artist].where((s) => s.trim().isNotEmpty).join(' ').trim();
+      if (q.isNotEmpty) {
+        unawaited(searchVideosForSong(q, forSongId: id));
+      }
+    }
     // Songs analysed before melody/band/neural-instrument detection existed get filled in
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
@@ -855,6 +957,7 @@ class ChordsModel extends ChangeNotifier {
     analysis = null;
     editing = false;
     previewChord = null;
+    if (suggestedVideosForId != null) _resetVideoSearch();
     notifyListeners();
   }
 
@@ -951,27 +1054,44 @@ class ChordsModel extends ChangeNotifier {
   }
 
   void toggleLane(String lane) {
-    final bool next;
+    final bool next = switch (lane) {
+      'chords' => !showChordsLane,
+      'solo' => !showSoloLane,
+      'notation' => !showNotationLane,
+      'bass' => !showBassLane,
+      'drums' => !showDrumsLane,
+      _ => false,
+    };
+    if (!_setLane(lane, next)) return;
+    notifyListeners();
+  }
+
+  bool _setLane(String lane, bool value) {
     switch (lane) {
       case 'chords':
-        next = showChordsLane = !showChordsLane;
+        if (showChordsLane == value) return false;
+        showChordsLane = value;
       case 'solo':
-        next = showSoloLane = !showSoloLane;
+        if (showSoloLane == value) return false;
+        showSoloLane = value;
       case 'notation':
-        next = showNotationLane = !showNotationLane;
+        if (showNotationLane == value) return false;
+        showNotationLane = value;
       case 'bass':
-        next = showBassLane = !showBassLane;
+        if (showBassLane == value) return false;
+        showBassLane = value;
       case 'drums':
-        next = showDrumsLane = !showDrumsLane;
+        if (showDrumsLane == value) return false;
+        showDrumsLane = value;
       default:
-        return;
+        return false;
     }
     try {
-      services.settings.set('timeline_$lane', next);
+      services.settings.set('timeline_$lane', value);
     } on Object {
       // kept for this session
     }
-    notifyListeners();
+    return true;
   }
 
   void setTimelineSplit(bool split) {
@@ -985,19 +1105,73 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Selected instrument filter on the Practice Timeline (`'all'` by default).
+  /// Selected instrument filter on the Practice Timeline (`'all'` when all or multiple instruments are active).
   String soloInstrument = 'all';
+
+  /// Multi-select set of active instruments in the right sidebar (`empty` = All detected instruments).
+  Set<String> selectedInstruments = <String>{};
 
   /// Optional independent instrument filter for the Notation transcript (`null` = follows [soloInstrument]).
   String? notationInstrument;
 
   /// Effective instrument rendered by the Notation transcript lane.
-  String get effectiveNotationInstrument => notationInstrument ?? soloInstrument;
+  /// Drums has no pitched staff, so focusing Drums alone keeps Notation on `'all'`.
+  String get effectiveNotationInstrument {
+    final n = notationInstrument;
+    if (n != null) return n;
+    return soloInstrument == 'drums' ? 'all' : soloInstrument;
+  }
+
+  bool isInstrumentSelected(String instrument) => selectedInstruments.contains(instrument);
+
+  /// Active instruments to display as dedicated timeline lanes given all detected [available] instruments.
+  List<String> visibleInstruments(List<String> available) {
+    if (selectedInstruments.isEmpty) return available;
+    final picked = [for (final i in available) if (selectedInstruments.contains(i)) i];
+    return picked.isEmpty ? available : picked;
+  }
 
   void setSoloInstrument(String instrument) {
-    if (instrument == soloInstrument) return;
+    if (instrument == 'all') {
+      if (soloInstrument == 'all' && selectedInstruments.isEmpty) return;
+      soloInstrument = 'all';
+      selectedInstruments = <String>{};
+      notifyListeners();
+      return;
+    }
+    if (soloInstrument == instrument && selectedInstruments.length == 1 && selectedInstruments.contains(instrument)) return;
     soloInstrument = instrument;
+    selectedInstruments = {instrument};
+    _ensureLaneOpenForInstrument(instrument);
     notifyListeners();
+  }
+
+  /// Toggles [instrument] in the multi-select instrument timeline filter.
+  /// When empty (All), clicking an instrument focuses on it; clicking more adds their timelines;
+  /// unchecking the last selected instrument or selecting every available instrument returns to All.
+  void toggleSelectedInstrument(String instrument, {List<String> available = const []}) {
+    final next = Set<String>.from(selectedInstruments);
+    final added = !next.remove(instrument);
+    if (added) {
+      next.add(instrument);
+      _ensureLaneOpenForInstrument(instrument);
+    }
+    if (available.length > 1 && available.every(next.contains)) {
+      next.clear();
+    }
+    selectedInstruments = next;
+    soloInstrument = next.length == 1 ? next.first : 'all';
+    notifyListeners();
+  }
+
+  void _ensureLaneOpenForInstrument(String instrument) {
+    if (instrument == 'bass') {
+      _setLane('bass', true);
+    } else if (instrument == 'drums') {
+      _setLane('drums', true);
+    } else {
+      _setLane('solo', true);
+    }
   }
 
   void setNotationInstrument(String? instrument) {
@@ -1631,6 +1805,9 @@ class PracticeController extends ChangeNotifier {
       counts['bass'] = bassTab.length;
       if (!instOrder.contains('bass')) instOrder.add('bass');
     }
+    if (drums.isNotEmpty) {
+      counts['drums'] = drums.length;
+    }
 
     soloInstruments = instOrder;
     instrumentCounts = counts;
@@ -1639,7 +1816,11 @@ class PracticeController extends ChangeNotifier {
     melodyByInstrument = melMap;
 
     // Reset filter if the previously selected instrument is no longer available.
-    if (m.soloInstrument != 'all' && !soloInstruments.contains(m.soloInstrument)) {
+    final validChannels = audioChannels.toSet();
+    if (m.selectedInstruments.isNotEmpty) {
+      m.selectedInstruments = m.selectedInstruments.where(validChannels.contains).toSet();
+      m.soloInstrument = m.selectedInstruments.length == 1 ? m.selectedInstruments.first : 'all';
+    } else if (m.soloInstrument != 'all' && !validChannels.contains(m.soloInstrument)) {
       m.soloInstrument = 'all';
     }
     if (m.notationInstrument != null && m.notationInstrument != 'all' && !soloInstruments.contains(m.notationInstrument)) {

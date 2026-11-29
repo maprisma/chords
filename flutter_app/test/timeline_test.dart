@@ -783,6 +783,147 @@ void main() {
     expect(w.engine.mutedChannels, isEmpty);
     expect(find.byKey(const ValueKey('unmute-all-channels')), findsNothing);
   });
+
+  testWidgets('Selected or All instruments show related timelines in a scrollable section', (tester) async {
+    late String id;
+    final multi = AnalysisResult(
+      key: DetectedKey(key: MusicalKey.parse('C'), confidence: 0.9),
+      tempoBpm: 112,
+      beats: [for (var i = 0; i < 16; i++) i * 0.5],
+      downbeats: [for (var i = 0; i < 16; i += 4) i * 0.5],
+      chords: [
+        TimedChord(start: 0, end: 4, chord: Chord.parse('C'), confidence: 0.9),
+        TimedChord(start: 4, end: 8, chord: Chord.parse('G'), confidence: 0.9),
+      ],
+      melody: Melody(
+        version: 5,
+        instruments: const ['guitar', 'violin', 'keys'],
+        notes: [
+          MelodyNote(start: 0.0, end: 1.0, midi: 64, velocity: 0.9, instrument: 'guitar'),
+          MelodyNote(start: 1.0, end: 2.0, midi: 67, velocity: 0.9, instrument: 'guitar'),
+          MelodyNote(start: 0.0, end: 1.2, midi: 76, velocity: 0.9, instrument: 'violin'),
+          MelodyNote(start: 2.0, end: 3.0, midi: 79, velocity: 0.9, instrument: 'violin'),
+          MelodyNote(start: 0.5, end: 1.5, midi: 60, velocity: 0.85, instrument: 'keys'),
+          MelodyNote(start: 2.5, end: 3.5, midi: 62, velocity: 0.85, instrument: 'keys'),
+        ],
+      ),
+      band: BandAnalysis(
+        isBand: true,
+        instruments: const ['chords', 'solo', 'bass', 'drums'],
+        bass: [
+          BassNote(start: 0.0, end: 1.0, midi: 36, velocity: 0.9),
+          BassNote(start: 1.0, end: 2.0, midi: 43, velocity: 0.9),
+        ],
+        drums: [
+          DrumHit(time: 0.0, kind: DrumKind.kick),
+          DrumHit(time: 0.5, kind: DrumKind.snare),
+        ],
+      ),
+    );
+    final w = await openWindow(
+      tester,
+      size: const Size(1200, 680),
+      before: (w) => id = addAudioSong(w, title: 'Full Ensemble', analysis: multi),
+    );
+    await w.state(tester).model.open(id);
+    w.state(tester).home.currentState!.open(Section.practice);
+    await tester.pumpAndSettle();
+
+    // Default All: dedicated related timelines for Guitar, Violin, Keys, plus Bass & Drums cards, inside a scrollable viewport.
+    expect(find.byKey(const ValueKey('card-inst-guitar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-inst-violin')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-inst-keys')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-bass')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-scroll')), findsOneWidget);
+
+    // Scroll down to verify lower cards become visible inside the scrollable timeline viewport.
+    final beforeScrollY = tester.getTopLeft(find.byKey(const ValueKey('card-drums'))).dy;
+    await tester.drag(find.byKey(const ValueKey('timeline-scroll')), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    final afterScrollY = tester.getTopLeft(find.byKey(const ValueKey('card-drums'))).dy;
+    expect(afterScrollY, lessThan(beforeScrollY));
+
+    // Select Violin -> shows Violin timeline only (hides Guitar, Keys, Bass, Drums).
+    await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-violin')));
+    await tester.tap(find.byKey(const ValueKey('filter-inst-violin')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('card-inst-violin')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-inst-guitar')), findsNothing);
+    expect(find.byKey(const ValueKey('card-inst-keys')), findsNothing);
+    expect(find.byKey(const ValueKey('card-bass')), findsNothing);
+    expect(find.byKey(const ValueKey('card-drums')), findsNothing);
+
+    // Add Drums via multi-select -> shows Violin AND automatically opens Drums timeline & persists setting!
+    await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-drums')));
+    await tester.tap(find.byKey(const ValueKey('filter-inst-drums')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('card-inst-violin')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-drums')), findsOneWidget);
+    expect(tester.getSize(find.byKey(const ValueKey('timeline-drums'))).height, greaterThan(40));
+    expect(w.services.settings.read()['timeline_drums'], isTrue);
+
+    // Deselect Violin so ONLY Drums is selected -> Notation stays on 'all' (never empty 'drums').
+    await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-violin')));
+    await tester.tap(find.byKey(const ValueKey('filter-inst-violin')));
+    await tester.pumpAndSettle();
+    expect(w.state(tester).model.soloInstrument, 'drums');
+    expect(w.state(tester).model.effectiveNotationInstrument, 'all');
+
+    // Tap All -> restores all 5 instrument cards and scrollable lanes.
+    await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-all')));
+    await tester.tap(find.byKey(const ValueKey('filter-inst-all')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('card-inst-guitar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-inst-violin')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-inst-keys')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-bass')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Guitar + Drums song shows dedicated Guitar & Drums lanes and filters cleanly', (tester) async {
+    late String id;
+    final duo = AnalysisResult(
+      key: DetectedKey(key: MusicalKey.parse('G'), confidence: 0.9),
+      tempoBpm: 120,
+      beats: [for (var i = 0; i < 16; i++) i * 0.5],
+      downbeats: [for (var i = 0; i < 16; i += 4) i * 0.5],
+      chords: [TimedChord(start: 0, end: 8, chord: Chord.parse('G'), confidence: 0.9)],
+      melody: Melody(
+        version: 5,
+        instruments: const ['guitar'],
+        notes: [
+          MelodyNote(start: 0.0, end: 1.0, midi: 55, velocity: 0.9, instrument: 'guitar'),
+          MelodyNote(start: 1.0, end: 2.0, midi: 59, velocity: 0.9, instrument: 'guitar'),
+        ],
+      ),
+      band: BandAnalysis(
+        isBand: true,
+        instruments: const ['chords', 'solo', 'drums'],
+        drums: [
+          DrumHit(time: 0.0, kind: DrumKind.kick),
+          DrumHit(time: 0.5, kind: DrumKind.snare),
+        ],
+      ),
+    );
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, title: 'Guitar Duo', analysis: duo));
+    await openTimeline(tester, w, id);
+
+    expect(find.byKey(const ValueKey('card-inst-guitar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
+    expect(find.byKey(const ValueKey('filter-inst-guitar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('filter-inst-drums')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-drums')));
+    await tester.tap(find.byKey(const ValueKey('filter-inst-drums')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('card-inst-guitar')), findsNothing);
+    expect(find.byKey(const ValueKey('timeline-drums')), findsOneWidget);
+    expect(w.state(tester).model.effectiveNotationInstrument, 'all');
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// An engine whose play() sends no position (the lanes run on by themselves).

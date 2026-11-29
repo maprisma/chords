@@ -208,6 +208,11 @@ impl Engine {
                     "stems": stems,
                 })));
             }
+            "youtube_search" => {
+                if let Err(e) = self.handle_youtube_search(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
             "cancel" => {
                 // Set under the slot lock so a finishing job sees it (finish_job).
                 let running = {
@@ -822,6 +827,42 @@ impl Engine {
                 );
             })
             .map_err(|e| EngineError::new(ErrorCode::Internal, format!("mixer thread: {e}")))?;
+        Ok(())
+    }
+
+    /// Search YouTube for importable videos/streams matching `query` (runs off the stdin loop
+    /// and does not occupy the load/analyse job slot).
+    fn handle_youtube_search(&self, req: &Request) -> EResult<()> {
+        static ACTIVE_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        const MAX_CONCURRENT_SEARCHES: usize = 2;
+
+        let Some(query) = req.str_param("query")?.map(str::trim).filter(|s| !s.is_empty()) else {
+            return err(ErrorCode::BadRequest, "youtube_search needs a non-empty `query`");
+        };
+        let prev = ACTIVE_SEARCHES.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_CONCURRENT_SEARCHES {
+            ACTIVE_SEARCHES.fetch_sub(1, Ordering::AcqRel);
+            return err(ErrorCode::Busy, "too many concurrent YouTube searches");
+        }
+        struct SearchGuard;
+        impl Drop for SearchGuard {
+            fn drop(&mut self) {
+                ACTIVE_SEARCHES.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let guard = SearchGuard;
+        let query = query.to_string();
+        let limit = req.f64_param("limit")?.map(|v| v.clamp(1.0, 12.0) as usize).unwrap_or(6);
+        let max_seconds = req.f64_param("max_seconds")?.unwrap_or(decode::DEFAULT_MAX_SECONDS);
+        let out = self.out.clone();
+        let id = req.id.clone();
+        if let Err(e) = std::thread::Builder::new().name("yt-search".into()).spawn(move || {
+            let _guard = guard;
+            let r = youtube::search(&query, limit, max_seconds).map(|videos| json!({ "videos": videos }));
+            out.reply(&id, r);
+        }) {
+            return Err(EngineError::new(ErrorCode::Internal, format!("search thread: {e}")));
+        }
         Ok(())
     }
 }

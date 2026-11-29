@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 (2026-11-29)
+
+AI song lookups with real importable YouTube videos/streams and scrollable multi-instrument timelines for every selected instrument.
+
+- **AI Song Lookup & Importable Videos/Streams (`youtube.rs`, `engine.rs`, `suggested_videos_card.dart`):**
+  - Asking AI for a song (e.g. *Blowin’ in the Wind – Bob Dylan* or *Take Five – Dave Brubeck*) now fetches real, verified YouTube videos/streams via pure-Rust Innertube HTTPS search (zero external binaries, zero hallucinated LLM URLs, automatic filtering of livestreams, Shorts `< 45 s`, duplicates, and videos over your configured max length).
+  - Displays a **Videos & streams to import** card directly beneath the chord sheet with title, channel, duration, **Open in browser**, and 1-click **Import** (or **Open** if already in your library, with inline progress indicator, artist metadata preservation, per-query caching, and clear offline error + **Retry** recovery).
+  - Free-text coaching questions under Chords, Rhythm, and Practice remain strictly private and never trigger YouTube searches.
+- **Scrollable Multi-Instrument Timelines (`timeline_view.dart`, `model.dart`):**
+  - The right replay sidebar **Instrument** filter now supports **All** and multi-select toggling across all detected instruments (`Guitar`, `Guitar 1`, `Guitar 2`, `Violin`, `Flute`, `Keys`, `Saxophone`, `Trumpet`, `Bass`, `Drums`).
+  - Displays a dedicated, collapsible related timeline lane for every selected instrument (or all instruments when **All** is active) in a smoothly scrollable viewport with a visible scrollbar, comfortable lane heights, pinned narrow-window controls, persistent lane auto-open when focusing Bass/Drums, and safe Notation clef fallback when focusing Drums alone.
+
 ## 1.0.0 (2026-11-29)
 
 First stable release of **Maprisma Chords** — featuring pure-Rust offline neural multi-instrument recognition, treble-band duet recovery, accurate per-piece instrument filters, and per-instrument mutable audio channels on the right sidebar.

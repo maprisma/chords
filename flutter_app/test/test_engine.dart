@@ -30,6 +30,9 @@ class TestEngine implements EngineBackend {
   double position = 0, factor = 1, captured = 0;
   double? loopA, loopB;
   List<String> mutedChannels = const [];
+  List<YouTubeVideo> searchResults = const [];
+  bool failSearch = false;
+  Completer<List<YouTubeVideo>>? searchGate;
   bool failSetMix = false;
   bool playing = false, disposed = false, _cancelled = false;
   String? _captureDir;
@@ -274,6 +277,19 @@ class TestEngine implements EngineBackend {
     if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
     if (failSetMix) throw EngineError('internal', 'mix failed');
     mutedChannels = List.unmodifiable(muted);
+  }
+
+  @override
+  Future<List<YouTubeVideo>> searchYouTube(String query, {int limit = 6, int? maxSeconds}) async {
+    calls.add('youtube_search $query');
+    if (searchGate != null) {
+      final gate = searchGate!;
+      searchGate = null;
+      return gate.future;
+    }
+    if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
+    if (failSearch) throw EngineError('network', 'offline');
+    return searchResults.take(limit).toList();
   }
 
   @override
