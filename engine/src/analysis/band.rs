@@ -641,7 +641,8 @@ impl BandRaw {
         let speech_share = if duration > 0.0 { speech_secs / duration } else { 0.0 };
 
         // ---- 1. Drum hits & has_drums gate ----
-        let (dsp_drums, drums) = self.detect_drums(&active_a, active_secs, speech_share, beats, duration);
+        let neural_drums = tag.is_some_and(|t| t.drums.p95 >= 0.25 && t.drums.max >= 0.35);
+        let (dsp_drums, drums) = self.detect_drums(&active_a, active_secs, speech_share, beats, duration, neural_drums);
         let has_drums = dsp_drums && tag.is_none_or(|t| t.allows_drums());
 
         // ---- 2. Bass line & has_bass gate ----
@@ -705,6 +706,7 @@ impl BandRaw {
         speech_share: f64,
         beats: &[f64],
         duration: f64,
+        neural_drums: bool,
     ) -> (bool, Vec<DrumHit>) {
         let n = self.o_kick.len();
         let e_kick_p95 = percentile(&self.e_kick, 0.95).max(1e-6);
@@ -857,7 +859,7 @@ impl BandRaw {
             .collect();
         let hf_perc_share = percentile(&active_hat, 0.9) / percentile(&active_mid_h, 0.9).max(1e-6);
 
-        if perc_ratio_p90 < 0.14 && !(perc_ratio_p90 >= 0.10 && hf_perc_share >= 0.08) {
+        if perc_ratio_p90 < 0.14 && !(perc_ratio_p90 >= 0.10 && (hf_perc_share >= 0.08 || neural_drums)) {
             return (false, Vec::new());
         }
 
@@ -916,8 +918,11 @@ impl BandRaw {
             (if kit_diversity >= 2 { 0.65 } else { 0.0 }, 0.0)
         };
 
+        // When the neural tagger strongly confirms a drum kit (e.g. 5/4 swing jazz or drum solos
+        // where hits don't lock to a 4/4 beat grid), relax the strict beat-lock requirement.
         let passed = (kit_diversity >= 2 && beat_lock >= 0.55)
-            || (kit_diversity == 1 && beat_lock >= 0.78 && r2 >= 0.55 && perc_ratio_p90 >= 0.22);
+            || (kit_diversity == 1 && beat_lock >= 0.78 && r2 >= 0.55 && perc_ratio_p90 >= 0.22)
+            || (neural_drums && (kit_diversity >= 2 || total_hits >= 16));
         if !passed {
             return (false, Vec::new());
         }

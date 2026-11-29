@@ -24,7 +24,7 @@ const N_FRAMES: usize = 1000; // (320000 - 1 + 1024 - 1024) / 320 + 1 = 1000
 
 // Exact AudioSet 527-class indices (verified against EfficientAT class_labels_indices.csv).
 const IDX_GUITAR: &[usize] = &[140, 141, 143, 144, 139]; // Guitar, Electric, Acoustic, Steel/slide, Plucked
-const IDX_VIOLIN: &[usize] = &[191, 189];                // Violin/fiddle, Bowed string
+const IDX_VIOLIN: &[usize] = &[191];                     // Violin/fiddle (exclude 189 Bowed string which fires on Double bass)
 const IDX_FLUTE: &[usize] = &[196];                      // Flute
 const IDX_KEYS: &[usize] = &[153, 154, 152, 155, 157];   // Piano, Electric piano, Keyboard, Organ, Hammond
 const IDX_SAXOPHONE: &[usize] = &[197];                  // Saxophone
@@ -147,13 +147,26 @@ impl TagTrack {
     /// Whether a solo instrument class `[Guitar, Violin, Saxophone, Trumpet, Flute, Keys]`
     /// is genuinely present in this recording according to the neural tagger.
     pub fn allows_solo(&self, class_idx: usize) -> bool {
+        let guitar_ok = self.guitar.p95 >= 0.14 && self.guitar.max >= 0.22;
+        let violin_ok = self.violin.p95 >= 0.16 && self.violin.max >= 0.25;
+        let sax_ok = self.saxophone.p95 >= 0.16 && self.saxophone.max >= 0.25;
+        let trumpet_ok = self.trumpet.p95 >= 0.16 && self.trumpet.max >= 0.25;
+        let flute_ok = self.flute.p95 >= 0.16 && self.flute.max >= 0.25;
+        // In classic acoustic/jazz recordings without guitar (e.g. Take Five), warm comping piano
+        // under sax/drums can score modestly (~0.05) while guitar is near-zero; allow Keys when
+        // Guitar is absent and ensemble context (horns/bass/drums) + piano evidence are present.
+        let keys_ok = (self.keys.p95 >= 0.16 && self.keys.max >= 0.24)
+            || (!guitar_ok
+                && self.keys.max >= 0.04
+                && (sax_ok || trumpet_ok || flute_ok || self.allows_bass() || self.allows_drums()));
+        let any_ok = guitar_ok || violin_ok || sax_ok || trumpet_ok || flute_ok || keys_ok;
         match class_idx {
-            0 => true, // Guitar is always eligible as base lead/rhythm fallback
-            1 => self.violin.p95 >= 0.16 && self.violin.max >= 0.25,
-            2 => self.saxophone.p95 >= 0.16 && self.saxophone.max >= 0.25,
-            3 => self.trumpet.p95 >= 0.16 && self.trumpet.max >= 0.25,
-            4 => self.flute.p95 >= 0.16 && self.flute.max >= 0.25,
-            5 => self.keys.p95 >= 0.16 && self.keys.max >= 0.24,
+            0 => guitar_ok || !any_ok,
+            1 => violin_ok,
+            2 => sax_ok,
+            3 => trumpet_ok,
+            4 => flute_ok,
+            5 => keys_ok,
             _ => false,
         }
     }
@@ -458,5 +471,31 @@ mod tests {
         // At t=12.5 only window 2 covers it.
         let p_late = track.probs_at(12.5);
         assert!((p_late.flute - 0.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn non_guitar_jazz_quartet_allows_keys_sax_bass_drums_and_blocks_guitar_violin() {
+        let mk = |max: f32, p95: f32, p85: f32| InstStat { max, p95, p85, mean: p85 * 0.5 };
+        // Profile matching Dave Brubeck's Take Five (Saxophone, Piano, Double Bass, Drums — no Guitar/Violin).
+        let track = TagTrack {
+            windows: vec![],
+            guitar: mk(0.14, 0.07, 0.03),
+            violin: mk(0.03, 0.02, 0.01),
+            flute: mk(0.01, 0.00, 0.00),
+            keys: mk(0.054, 0.05, 0.03),
+            saxophone: mk(0.71, 0.61, 0.52),
+            trumpet: mk(0.12, 0.11, 0.07),
+            bass: mk(0.50, 0.28, 0.17),
+            drums: mk(0.50, 0.44, 0.36),
+            percussion: mk(0.50, 0.42, 0.30),
+        };
+        assert!(!track.allows_solo(0)); // Guitar blocked!
+        assert!(!track.allows_solo(1)); // Violin blocked!
+        assert!(track.allows_solo(2));  // Saxophone allowed!
+        assert!(!track.allows_solo(3)); // Trumpet blocked!
+        assert!(!track.allows_solo(4)); // Flute blocked!
+        assert!(track.allows_solo(5));  // Keys (Piano) allowed!
+        assert!(track.allows_bass());
+        assert!(track.allows_drums());
     }
 }

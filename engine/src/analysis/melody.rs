@@ -159,7 +159,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 5;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 6;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
@@ -1511,7 +1511,7 @@ fn classify_solo_instruments_with_context(
     // Song-level neural presence mask & per-class p95 normalizers (when EfficientAT tagger ran).
     let tag_allowed: [bool; N_INST] = match tag {
         Some(t) => [
-            true,
+            t.allows_solo(0),
             t.allows_solo(1),
             t.allows_solo(2),
             t.allows_solo(3),
@@ -1522,12 +1522,12 @@ fn classify_solo_instruments_with_context(
     };
     let tag_p95: [f32; N_INST] = match tag {
         Some(t) => [
-            t.guitar.p95.max(0.15),
-            t.violin.p95.max(0.15),
-            t.saxophone.p95.max(0.15),
-            t.trumpet.p95.max(0.15),
-            t.flute.p95.max(0.15),
-            t.keys.p95.max(0.15),
+            t.guitar.p95.max(0.05),
+            t.violin.p95.max(0.05),
+            t.saxophone.p95.max(0.05),
+            t.trumpet.p95.max(0.05),
+            t.flute.p95.max(0.05),
+            t.keys.p95.max(0.05),
         ],
         None => [1.0; N_INST],
     };
@@ -1686,7 +1686,8 @@ fn classify_solo_instruments_with_context(
     // minimum note/duration floor + defense-in-depth plucked-guitar guard) instead of brittle
     // hand-tuned timbre vetoes that fail in dense live jazz mixes.
     let (allow_violin, allow_sax, allow_trumpet, allow_flute, allow_keys) = if tag.is_some() {
-        let neural_ok = |c: usize| !single_plucked_guitar && tag_allowed[c] && n_cnt[c] >= 12 && dur_sum[c] >= 3.0;
+        let block_guitar_only = tag_allowed[0] && single_plucked_guitar;
+        let neural_ok = |c: usize| !block_guitar_only && tag_allowed[c] && n_cnt[c] >= 12 && dur_sum[c] >= 3.0;
         (neural_ok(1), neural_ok(2), neural_ok(3), neural_ok(4), neural_ok(5))
     } else {
         (
@@ -1701,6 +1702,24 @@ fn classify_solo_instruments_with_context(
         )
     };
 
+    // Fallback instrument when a note falls below a treble instrument's pitch floor or a minor
+    // phrase was rejected: never invent Guitar on a piece where the neural tagger confirmed no guitar.
+    let fallback_inst = if tag_allowed[0] {
+        SoloInstrument::Guitar
+    } else if allow_keys {
+        SoloInstrument::Keys
+    } else if allow_sax {
+        SoloInstrument::Saxophone
+    } else if allow_violin {
+        SoloInstrument::Violin
+    } else if allow_trumpet {
+        SoloInstrument::Trumpet
+    } else if allow_flute {
+        SoloInstrument::Flute
+    } else {
+        SoloInstrument::Guitar
+    };
+
     let mut phrase_inst = Vec::with_capacity(phrases.len());
     for (ph, &st) in phrases.iter().zip(&states) {
         let inst = match st {
@@ -1709,16 +1728,16 @@ fn classify_solo_instruments_with_context(
             3 if allow_trumpet => SoloInstrument::Trumpet,
             4 if allow_flute => SoloInstrument::Flute,
             5 if allow_keys => SoloInstrument::Keys,
-            _ => SoloInstrument::Guitar,
+            _ => fallback_inst,
         };
         phrase_inst.push(inst);
         for &idx in ph {
             // Respect hard lower pitch bounds even inside a smoothed phrase.
             let final_inst = match inst {
-                SoloInstrument::Violin if notes[idx].midi < 55 => SoloInstrument::Guitar,
-                SoloInstrument::Trumpet if notes[idx].midi < 51 => SoloInstrument::Guitar,
-                SoloInstrument::Flute if notes[idx].midi < 59 => SoloInstrument::Guitar,
-                SoloInstrument::Saxophone if notes[idx].midi < 44 => SoloInstrument::Guitar,
+                SoloInstrument::Violin if notes[idx].midi < 55 => fallback_inst,
+                SoloInstrument::Trumpet if notes[idx].midi < 51 => fallback_inst,
+                SoloInstrument::Flute if notes[idx].midi < 59 => fallback_inst,
+                SoloInstrument::Saxophone if notes[idx].midi < 44 => fallback_inst,
                 _ => inst,
             };
             notes[idx].instrument = Some(final_inst);
@@ -1727,7 +1746,7 @@ fn classify_solo_instruments_with_context(
 
     // 4. Multi-guitar split (Guitar 1 vs Guitar 2) when two genuinely contrasting guitar timbres
     // or stereo-panned guitarists coexist (e.g. Paco de Lucía nylon + John McLaughlin steel).
-    if !(allow_violin || allow_sax || allow_trumpet || allow_flute || allow_keys) {
+    if tag_allowed[0] && !(allow_violin || allow_sax || allow_trumpet || allow_flute || allow_keys) {
         split_multiple_guitars(notes, timbres, stereo_pans, &phrases, &phrase_inst);
     }
 }

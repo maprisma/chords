@@ -184,6 +184,10 @@ class ChordsModel extends ChangeNotifier {
     showBassLane = s['timeline_bass'] == true;
     showDrumsLane = s['timeline_drums'] == true;
     timelineSplit = s['timeline_split'] == true;
+    final rawOrder = s['timeline_lane_order'];
+    if (rawOrder is List) {
+      laneOrder = [for (final x in rawOrder) if (x is String && x.isNotEmpty) x];
+    }
     showSheetDiagrams = s['sheet_diagrams'] != false;
     showSheetChords = s['sheet_chords'] != false;
     showSheetSolo = s['sheet_solo'] != false;
@@ -886,7 +890,7 @@ class ChordsModel extends ChangeNotifier {
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 5)));
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 6)));
     final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
@@ -1099,6 +1103,30 @@ class ChordsModel extends ChangeNotifier {
     timelineSplit = split;
     try {
       services.settings.set('timeline_split', split);
+    } on Object {
+      // kept for this session
+    }
+    notifyListeners();
+  }
+
+  /// User-defined drag-and-drop order of timeline lane card IDs (e.g. `'chords'`, `'inst-keys'`, `'notation'`, `'bass'`, `'drums'`).
+  List<String> laneOrder = const [];
+
+  /// Moves [fromId] to [toId]'s position among [visibleIds] and persists the updated lane order.
+  void reorderLanes(String fromId, String toId, List<String> visibleIds) {
+    if (fromId == toId) return;
+    final merged = <String>[
+      for (final id in visibleIds) id,
+      for (final id in laneOrder) if (!visibleIds.contains(id)) id,
+    ];
+    final fromIdx = merged.indexOf(fromId);
+    final toIdx = merged.indexOf(toId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return;
+    merged.removeAt(fromIdx);
+    merged.insert(toIdx, fromId);
+    laneOrder = List.unmodifiable(merged);
+    try {
+      services.settings.set('timeline_lane_order', laneOrder);
     } on Object {
       // kept for this session
     }

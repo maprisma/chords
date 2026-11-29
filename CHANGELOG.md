@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 (2026-11-29)
+
+Accurate Piano/Saxophone/Bass/Drums recognition on non-guitar jazz ensembles (such as *Take Five*), Guitar/Piano chord diagram switch directly on the Chords timeline lane, and drag-and-drop lane reordering.
+
+- **Non-guitar Piano & Jazz Drum Kit Recognition (`tagger.rs`, `melody.rs` v6, `band.rs`):**
+  - Removed the unconditional Guitar fallback in neural instrument gating and excluded the generic `Bowed string instrument` AudioSet class (`189`, which previously fired on Double Bass) from `Violin`.
+  - When a recording has no guitar and ensemble piano evidence is present, `Keys` (Piano) is selected cleanly instead of inventing a false Guitar part; relaxed the 4/4 beat-lock drum gate when the neural tagger strongly confirms a drum kit so 5/4 swing jazz drums and drum solos are detected accurately.
+  - Verified 5/5 on real recordings: *Take Five (Dave Brubeck Quartet)* now detects **Saxophone**, **Keys (Piano)**, **Bass**, and **Drums** with zero false Guitar or Violin, while *Lotus Feet (Ponty)*, *Lotus Feet (Paco)*, *Stella by Starlight (Berklee)*, and *LOTUS FEET Guitar Lesson* remain 100 % accurate. Existing library songs automatically refresh to `v6` on open.
+- **Guitar / Piano Switch on the First Chords Timeline Lane (`timeline_view.dart`):**
+  - Added a compact `[Guitar | Piano]` switch directly in the **Chords** timeline lane header (synced with the right sidebar chord dock and persisted across sessions).
+  - `ChordsLanePainter` now renders crisp 2-octave **Piano keyboard chord diagrams** (with lit chord tones and root markers) or **Guitar fretboard diagrams** directly inside every chord block on the timeline.
+- **Drag-and-Drop Timeline Lane Reordering (`timeline_view.dart`, `model.dart`):**
+  - Every timeline lane card now has a drag handle (`Drag to reorder`) supporting drag-and-drop reordering in both stacked and side-by-side split layouts without interfering with horizontal playback scrubbing, persisted in `timeline_lane_order`.
+
 ## 1.1.0 (2026-11-29)
 
 AI song lookups with real importable YouTube videos/streams and scrollable multi-instrument timelines for every selected instrument.

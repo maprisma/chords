@@ -924,6 +924,49 @@ void main() {
     expect(w.state(tester).model.effectiveNotationInstrument, 'all');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Chords timeline lane switches between Guitar and Piano, and lanes reorder by drag-and-drop', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    await openTimeline(tester, w, id);
+
+    // 1. First Chords lane header has Guitar/Piano toggle synced with ChordsLanePainter & model.
+    expect(find.byKey(const ValueKey('chords-lane-mode')), findsOneWidget);
+    var chordsPainter = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-chords'))).painter! as ChordsLanePainter;
+    expect(chordsPainter.chordMode, 'guitar');
+
+    await tester.tap(find.byKey(const ValueKey('chords-lane-mode-piano')));
+    await tester.pumpAndSettle();
+    chordsPainter = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-chords'))).painter! as ChordsLanePainter;
+    expect(chordsPainter.chordMode, 'piano');
+    expect(w.state(tester).model.chordDiagramMode, 'piano');
+    expect(w.services.settings.read()['chord_mode'], 'piano');
+
+    await tester.tap(find.byKey(const ValueKey('chords-lane-mode-guitar')));
+    await tester.pumpAndSettle();
+    chordsPainter = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-chords'))).painter! as ChordsLanePainter;
+    expect(chordsPainter.chordMode, 'guitar');
+
+    // 2. Drag Notation lane handle onto Chords card -> Notation moves above Chords and persists in settings.
+    final chordsTopBefore = tester.getTopLeft(find.byKey(const ValueKey('card-chords'))).dy;
+    final notationTopBefore = tester.getTopLeft(find.byKey(const ValueKey('card-notation'))).dy;
+    expect(chordsTopBefore, lessThan(notationTopBefore));
+
+    final handleCenter = tester.getCenter(find.byKey(const ValueKey('drag-lane-notation')));
+    final targetCenter = tester.getCenter(find.byKey(const ValueKey('card-chords')));
+    final gesture = await tester.startGesture(handleCenter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await gesture.moveTo(targetCenter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    final chordsTopAfter = tester.getTopLeft(find.byKey(const ValueKey('card-chords'))).dy;
+    final notationTopAfter = tester.getTopLeft(find.byKey(const ValueKey('card-notation'))).dy;
+    expect(notationTopAfter, lessThan(chordsTopAfter));
+    expect((w.services.settings.read()['timeline_lane_order'] as List).first, 'notation');
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// An engine whose play() sends no position (the lanes run on by themselves).

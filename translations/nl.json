@@ -435,5 +435,6 @@
   "Open in browser": "Openen in browser",
   "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Zoek akkoorden, nummerstructuur en importeerbare video's/streams op titel en artiest (nooit songteksten).",
   "Couldn’t reach YouTube. Check your connection and try again.": "Kan YouTube niet bereiken. Controleer je verbinding en probeer het opnieuw.",
-  "Retry": "Opnieuw proberen"
+  "Retry": "Opnieuw proberen",
+  "Drag to reorder": "Sleep om te herschikken"
 }

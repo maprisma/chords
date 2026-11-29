@@ -583,7 +583,10 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     required double cardWidth,
     required VoidCallback onToggle,
     required Widget Function(double laneWidth) buildBody,
+    required ValueChanged<String> onAcceptDrag,
+    bool dragAnyAxis = false,
     String? badge,
+    Widget? headerTrailing,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
@@ -591,64 +594,128 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final h = headerHeight(scaler);
     final r = cornerSizes(context).control;
     final showBadge = badge != null && badge.isNotEmpty && cardWidth >= 240 * scaler.scale(1);
-    return Material(
-      key: ValueKey('card-$id'),
-      color: scheme.surfaceContainerLow,
+    final dragFeedback = Material(
+      elevation: 6,
+      color: scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(r),
-        side: BorderSide(color: scheme.outlineVariant),
+        side: BorderSide(color: scheme.primary, width: 1.5),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            height: h,
-            child: Semantics(
-              button: true,
-              expanded: open,
-              label: title,
-              child: InkWell(
-                key: ValueKey('toggle-lane-$id'),
-                onTap: onToggle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.drag_indicator, size: 16, color: scheme.primary),
+            const SizedBox(width: AppSpace.xs),
+            Icon(icon, size: 15, color: scheme.primary),
+            const SizedBox(width: AppSpace.xs),
+            Text(title, style: text.labelLarge?.copyWith(color: scheme.onSurface, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      ),
+    );
+    final dragHandle = Tooltip(
+      message: tr('Drag to reorder'),
+      child: Draggable<String>(
+        key: ValueKey('drag-lane-$id'),
+        data: id,
+        axis: dragAnyAxis ? null : Axis.vertical,
+        feedback: dragFeedback,
+        childWhenDragging: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Icon(Icons.drag_indicator, size: 16, color: scheme.primary.withValues(alpha: .45)),
+        ),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.grab,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: Icon(Icons.drag_indicator, size: 16, color: scheme.onSurfaceVariant.withValues(alpha: .7)),
+          ),
+        ),
+      ),
+    );
+
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) => d.data != id,
+      onAcceptWithDetails: (d) => onAcceptDrag(d.data),
+      builder: (context, candidate, _) {
+        final hovered = candidate.isNotEmpty;
+        return Material(
+          key: ValueKey('card-$id'),
+          color: scheme.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(r),
+            side: BorderSide(color: hovered ? scheme.primary : scheme.outlineVariant, width: hovered ? 2 : 1),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: h,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.xs),
                   child: Row(
                     children: [
-                      Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: scheme.onSurfaceVariant),
-                      const SizedBox(width: AppSpace.xs),
-                      Icon(icon, size: 15, color: open ? scheme.primary : scheme.onSurfaceVariant),
-                      const SizedBox(width: AppSpace.xs),
+                      dragHandle,
                       Expanded(
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.labelLarge?.copyWith(color: open ? scheme.onSurface : scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+                        child: Semantics(
+                          button: true,
+                          expanded: open,
+                          label: title,
+                          child: InkWell(
+                            key: ValueKey('toggle-lane-$id'),
+                            onTap: onToggle,
+                            borderRadius: BorderRadius.circular(4),
+                            child: SizedBox(
+                              height: h,
+                              child: Row(
+                                children: [
+                                  Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: scheme.onSurfaceVariant),
+                                  const SizedBox(width: AppSpace.xs),
+                                  Icon(icon, size: 15, color: open ? scheme.primary : scheme.onSurfaceVariant),
+                                  const SizedBox(width: AppSpace.xs),
+                                  Expanded(
+                                    child: Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: text.labelLarge?.copyWith(color: open ? scheme.onSurface : scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  if (showBadge) ...[
+                                    const SizedBox(width: AppSpace.xs),
+                                    Text(
+                                      badge,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                      if (showBadge) ...[
+                      if (headerTrailing != null) ...[
                         const SizedBox(width: AppSpace.xs),
-                        Text(
-                          badge,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
+                        headerTrailing,
                       ],
                     ],
                   ),
                 ),
               ),
-            ),
+              if (open) ...[
+                Divider(height: 1, color: scheme.outlineVariant),
+                SizedBox(height: laneHeight, child: buildBody(max(1.0, cardWidth))),
+              ],
+            ],
           ),
-          if (open) ...[
-            Divider(height: 1, color: scheme.outlineVariant),
-            SizedBox(height: laneHeight, child: buildBody(max(1.0, cardWidth))),
-          ],
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -859,7 +926,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     })>[
       (
         id: 'chords',
-        icon: Icons.music_note_outlined,
+        icon: m.chordDiagramMode == 'piano' ? Icons.piano_outlined : Icons.music_note_outlined,
         title: tr('Chords'),
         badge: null,
         open: showChords,
@@ -883,6 +950,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
               labelStyle: text.labelSmall!.copyWith(fontWeight: FontWeight.w600),
               leftHanded: widget.leftHanded,
               fontFamily: fontFamily,
+              chordMode: m.chordDiagramMode,
             ),
           ),
         ),
@@ -1030,6 +1098,20 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         ),
     ];
 
+    // Apply persisted user drag-and-drop lane order while preserving default relative order for new lanes.
+    if (m.laneOrder.isNotEmpty) {
+      final orderIndex = {for (var i = 0; i < m.laneOrder.length; i++) m.laneOrder[i]: i};
+      final origIndex = {for (var i = 0; i < specs.length; i++) specs[i].id: i};
+      specs.sort((a, b) {
+        final ia = orderIndex[a.id];
+        final ib = orderIndex[b.id];
+        if (ia != null && ib != null) return ia.compareTo(ib);
+        if (ia != null) return -1;
+        if (ib != null) return 1;
+        return origIndex[a.id]!.compareTo(origIndex[b.id]!);
+      });
+    }
+    final visibleIds = [for (final s in specs) s.id];
     final split = m.timelineSplit && width >= 640 * scaler.scale(1) && specs.length >= 2;
 
     Widget buildColumn(List<int> indices, double colWidth, List<double> heights) => Column(
@@ -1049,6 +1131,16 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             cardWidth: colWidth,
             onToggle: specs[indices[j]].onToggle,
             buildBody: specs[indices[j]].buildBody,
+            dragAnyAxis: split,
+            onAcceptDrag: (fromId) => m.reorderLanes(fromId, specs[indices[j]].id, visibleIds),
+            headerTrailing: specs[indices[j]].id == 'chords'
+                ? _ChordModeMiniToggle(
+                    key: const ValueKey('chords-lane-mode'),
+                    keyPrefix: 'chords-lane-mode',
+                    mode: m.chordDiagramMode,
+                    onChanged: m.setChordDiagramMode,
+                  )
+                : null,
           ),
         ],
       ],
@@ -1187,6 +1279,7 @@ class ChordsLanePainter extends CustomPainter {
     required this.labelStyle,
     this.leftHanded = false,
     this.fontFamily,
+    this.chordMode = 'guitar',
   }) : _texts = _Texts(scaler),
        super(repaint: clock);
 
@@ -1199,8 +1292,10 @@ class ChordsLanePainter extends CustomPainter {
   final TextStyle nameStyle, labelStyle;
   final bool leftHanded;
   final String? fontFamily;
+  final String chordMode;
   final _Texts _texts;
   final _diagrams = <(Chord, bool, bool), ChordDiagramPainter?>{};
+  final _pianoDiagrams = <(Chord, bool), PianoChordPainter>{};
 
   PracticeController get p => clock.p;
 
@@ -1220,6 +1315,19 @@ class ChordsLanePainter extends CustomPainter {
   }
 
   double rulerHeight() => scaler.scale(labelStyle.fontSize ?? 11) * 1.5 + 6;
+
+  PianoChordPainter _pianoDiagram(Chord c, bool lit) => _pianoDiagrams.putIfAbsent((c, lit), () {
+    // When painted over an active primary-colored block, highlight active keys in crisp inverse contrast.
+    final effectiveScheme = lit
+        ? scheme.copyWith(primary: scheme.onPrimary, onPrimary: scheme.primary)
+        : scheme;
+    return PianoChordPainter(
+      keys: pianoKeysForChord(c),
+      rootPitchClass: c.root.pitchClass,
+      scheme: effectiveScheme,
+      highlight: lit,
+    );
+  });
 
   ChordDiagramPainter? _diagram(Chord c, bool lit, bool showFingers) => _diagrams.putIfAbsent((c, lit, showFingers), () {
     final shape = GuitarShapes.shapeFor(c);
@@ -1291,34 +1399,59 @@ class ChordsLanePainter extends CustomPainter {
       final tp = _texts.get(names[i], nameStyle.copyWith(color: now ? scheme.onPrimary : (past ? scheme.onSurfaceVariant : scheme.onSurface)), maxWidth: max(0, block.width - 12));
       final lx = max(block.left + 6, min(6.0, block.right - tp.width - 6));
       final availBelow = block.height - tp.height - 10;
+      final isPiano = chordMode == 'piano';
       if (availBelow >= 34) {
-        // Vertical layout: chord name above a clear guitar fretboard diagram (with finger numbers when wide enough).
+        // Vertical layout: chord name above a clear guitar fretboard or 2-octave piano keyboard diagram.
         tp.paint(canvas, Offset(lx, block.top + 4));
-        final dw = min(availBelow / 1.15, block.width - 10);
-        final dh = min(availBelow, dw * 1.15);
-        if (dw >= 24 && dh >= 28) {
-          final d = _diagram(c.chord!, now, dw >= 40);
-          if (d != null) {
+        if (isPiano) {
+          final dw = min(block.width - 10, min(availBelow * 2.25, 118.0));
+          final dh = min(availBelow, dw * 0.48);
+          if (dw >= 44 && dh >= 22) {
+            final pd = _pianoDiagram(c.chord!, now);
             final dx = max(block.left + 5, min(6.0, block.right - dw - 5));
             canvas.save();
             canvas.translate(dx, block.top + tp.height + 6 + (availBelow - dh) / 2);
-            d.paint(canvas, Size(dw, dh));
+            pd.paint(canvas, Size(dw, dh));
             canvas.restore();
+          }
+        } else {
+          final dw = min(availBelow / 1.15, block.width - 10);
+          final dh = min(availBelow, dw * 1.15);
+          if (dw >= 24 && dh >= 28) {
+            final d = _diagram(c.chord!, now, dw >= 40);
+            if (d != null) {
+              final dx = max(block.left + 5, min(6.0, block.right - dw - 5));
+              canvas.save();
+              canvas.translate(dx, block.top + tp.height + 6 + (availBelow - dh) / 2);
+              d.paint(canvas, Size(dw, dh));
+              canvas.restore();
+            }
           }
         }
       } else {
-        // Compact block: chord name on the left and mini guitar diagram beside it so it is never text-only.
+        // Compact block: chord name on the left and mini guitar or piano diagram beside it.
         tp.paint(canvas, Offset(lx, block.center.dy - tp.height / 2));
         final dh = block.height - 6;
-        final dw = dh / 1.15;
         final rightRoom = block.right - (lx + tp.width + 6) - 4;
-        if (dh >= 24 && rightRoom >= dw && dw >= 20) {
-          final d = _diagram(c.chord!, now, dw >= 40);
-          if (d != null) {
+        if (isPiano) {
+          final dw = min(rightRoom, dh * 2.2);
+          if (dh >= 20 && dw >= 42) {
+            final pd = _pianoDiagram(c.chord!, now);
             canvas.save();
             canvas.translate(lx + tp.width + 6, block.top + 3);
-            d.paint(canvas, Size(dw, dh));
+            pd.paint(canvas, Size(dw, dh));
             canvas.restore();
+          }
+        } else {
+          final dw = dh / 1.15;
+          if (dh >= 24 && rightRoom >= dw && dw >= 20) {
+            final d = _diagram(c.chord!, now, dw >= 40);
+            if (d != null) {
+              canvas.save();
+              canvas.translate(lx + tp.width + 6, block.top + 3);
+              d.paint(canvas, Size(dw, dh));
+              canvas.restore();
+            }
           }
         }
       }
@@ -2240,9 +2373,10 @@ class _ClockCountdownRingPainter extends CustomPainter {
 
 /// Compact `[Guitar | Piano]` icon switch for chord diagram mode.
 class _ChordModeMiniToggle extends StatelessWidget {
-  const _ChordModeMiniToggle({super.key, required this.mode, required this.onChanged});
+  const _ChordModeMiniToggle({super.key, required this.mode, required this.onChanged, this.keyPrefix = 'chord-mode'});
   final String mode;
   final ValueChanged<String> onChanged;
+  final String keyPrefix;
 
   @override
   Widget build(BuildContext context) {
@@ -2252,7 +2386,7 @@ class _ChordModeMiniToggle extends StatelessWidget {
       return Tooltip(
         message: tip,
         child: InkWell(
-          key: ValueKey('chord-mode-$id'),
+          key: ValueKey('$keyPrefix-$id'),
           onTap: () => onChanged(id),
           borderRadius: BorderRadius.circular(5),
           child: Container(

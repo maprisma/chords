@@ -435,5 +435,6 @@
   "Open in browser": "Apri nel browser",
   "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Cerca accordi, struttura del brano e video/stream importabili per titolo e artista (mai testi).",
   "Couldn’t reach YouTube. Check your connection and try again.": "Impossibile raggiungere YouTube. Controlla la connessione e riprova.",
-  "Retry": "Riprova"
+  "Retry": "Riprova",
+  "Drag to reorder": "Trascina per riordinare"
 }
