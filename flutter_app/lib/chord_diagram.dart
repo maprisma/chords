@@ -198,7 +198,7 @@ class ChordDiagram extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (showName)
-            Text(name, style: (width > 140 ? text.headlineSmall : (width >= 88 ? text.titleMedium : text.titleSmall))?.copyWith(color: highlight ? Theme.of(context).colorScheme.primary : null, fontWeight: FontWeight.w600), maxLines: 1),
+            Text(name, style: (width > 140 ? text.headlineSmall : (width >= 88 ? text.titleMedium : text.titleSmall))?.copyWith(color: highlight ? accentText(context) : null, fontWeight: FontWeight.w600), maxLines: 1),
           if (shape == null)
             // an exotic chord without a voicing in the table
             Tooltip(

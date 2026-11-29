@@ -199,7 +199,8 @@ pub struct Melody {
 }
 
 fn r3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
+    // NaN/Inf would be `null` in the JSON reply.
+    if x.is_finite() { (x * 1000.0).round() / 1000.0 } else { 0.0 }
 }
 
 /// Per-frame data kept after the STFT.
@@ -357,6 +358,7 @@ pub fn melody_in_key_with_context(
 
 /// [`melody_in_key_with_context`] with an explicit [`CaptureLevel`].
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))] // the engine uses the metered variants
 pub fn melody_in_key_with_capture(
     x: &[f32],
     rate: u32,
@@ -429,6 +431,7 @@ pub fn transcribe_with_context(
 }
 
 /// [`transcribe_with_context`] with an explicit [`CaptureLevel`].
+#[cfg_attr(not(test), allow(dead_code))] // the engine uses the metered variants
 pub fn transcribe_with_capture(
     x: &[f32],
     rate: u32,
@@ -436,6 +439,21 @@ pub fn transcribe_with_capture(
     stereo_pcm: Option<(&[f32], usize, u32)>,
     capture: CaptureLevel,
     cancel: &AtomicBool,
+) -> EResult<Transcription> {
+    transcribe_metered(x, rate, tag, stereo_pcm, capture, cancel, &super::Meter::default())
+}
+
+/// [`transcribe_with_capture`] that reports its progress (0…1) in `meter`,
+/// for the progress events of the thread that waits for it. A `cancel` at
+/// any point, also during the recovery passes, ends in `Cancelled`.
+pub fn transcribe_metered(
+    x: &[f32],
+    rate: u32,
+    tag: Option<&super::tagger::TagTrack>,
+    stereo_pcm: Option<(&[f32], usize, u32)>,
+    capture: CaptureLevel,
+    cancel: &AtomicBool,
+    meter: &super::Meter,
 ) -> EResult<Transcription> {
     let duration = x.len() as f64 / rate as f64;
     let r = rate as f32;
@@ -445,7 +463,11 @@ pub fn transcribe_with_capture(
     let mut louds: Vec<f32> = Vec::new();
     let mut fluxes: Vec<f32> = Vec::new();
     let mut prev: Vec<f32> = Vec::new();
-    stft_for_each(x, N, HOP, cancel, |_, mag| {
+    let frames_1 = super::spectrum::stft_frames(x.len(), N, HOP);
+    stft_for_each(x, N, HOP, cancel, |t, mag| {
+        if t % 64 == 0 {
+            meter.set(super::P_MEL_PEAKS * t as f64 / frames_1 as f64);
+        }
         let mut peaks = pick_peaks(mag, r, N, 70.0, 5000.0);
         peaks.sort_by(|a, b| b.amp.partial_cmp(&a.amp).unwrap_or(std::cmp::Ordering::Equal));
         peaks.truncate(MAX_PEAKS);
@@ -464,19 +486,28 @@ pub fn transcribe_with_capture(
     let table = spread_table();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
     let chunk = all_peaks.len().div_ceil(threads).max(1);
+    let salience_done = std::sync::atomic::AtomicUsize::new(0);
+    let n_all = all_peaks.len().max(1);
     let parts: Vec<Vec<Frame>> = std::thread::scope(|sc| {
         let hs: Vec<_> = all_peaks
             .chunks(chunk)
             .enumerate()
             .map(|(ci, ps)| {
-                let (table, louds, fluxes) = (&table, &louds, &fluxes);
+                let (table, louds, fluxes, salience_done) = (&table, &louds, &fluxes, &salience_done);
                 sc.spawn(move || {
                     let mut sal = vec![0.0f32; N_BINS];
                     let mut out = Vec::with_capacity(ps.len());
                     for (j, peaks) in ps.iter().enumerate() {
                         let i = ci * chunk + j;
-                        if j % 256 == 0 && cancel.load(Ordering::Relaxed) {
-                            break;
+                        if j % 256 == 0 {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if j > 0 {
+                                let done = salience_done.fetch_add(256, Ordering::Relaxed) + 256;
+                                let f = (done as f64 / n_all as f64).min(1.0);
+                                meter.set(super::P_MEL_PEAKS + (super::P_MEL_SALIENCE - super::P_MEL_PEAKS) * f);
+                            }
                         }
                         salience(peaks, tuning, table, &mut sal);
                         let mut c = candidates(&sal);
@@ -496,6 +527,7 @@ pub fn transcribe_with_capture(
     if cancel.load(Ordering::Relaxed) {
         return err(ErrorCode::Cancelled, "cancelled");
     }
+    meter.set(super::P_MEL_SALIENCE);
     let frames: Vec<Frame> = parts.into_iter().flatten().collect();
     if frames.len() != all_peaks.len() {
         return err(ErrorCode::Internal, "melody frames lost");
@@ -836,6 +868,10 @@ pub fn transcribe_with_capture(
     }
     let stereo_pans = compute_note_stereo_pans(&notes, stereo_pcm);
     classify_solo_instruments_with_context(&mut notes, &timbres, tag, &stereo_pans);
+    // The four recovery passes return early on a cancel; it is turned into
+    // `Cancelled` below (agy M6), never into a partial result.
+    let pass = |k: f64| meter.set(super::P_MEL_NOTES + (1.0 - super::P_MEL_NOTES) * k / 4.0);
+    pass(0.0);
     recover_treble_voice(
         &mut notes,
         &all_peaks,
@@ -850,6 +886,7 @@ pub fn transcribe_with_capture(
         tag,
         cancel,
     );
+    pass(1.0);
     recover_keys_accompaniment(
         &mut notes,
         &all_peaks,
@@ -863,6 +900,7 @@ pub fn transcribe_with_capture(
         fsd,
         cancel,
     );
+    pass(2.0);
     recover_second_guitar(
         &mut notes,
         &all_peaks,
@@ -877,6 +915,7 @@ pub fn transcribe_with_capture(
         capture,
         cancel,
     );
+    pass(3.0);
     recover_third_guitar(
         &mut notes,
         &all_peaks,
@@ -891,6 +930,10 @@ pub fn transcribe_with_capture(
         capture,
         cancel,
     );
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
+    meter.set(1.0);
 
     Ok(Transcription { notes, speech, duration, capture })
 }
@@ -1623,7 +1666,8 @@ fn compute_note_stereo_pans(notes: &[Note], stereo_pcm: Option<(&[f32], usize, u
             f += 4;
         }
         let sum = el + er;
-        if sum > 1e-12 {
+        // Direct callers may pass unsanitised PCM: a non-finite sum is no pan.
+        if sum > 1e-12 && sum.is_finite() {
             pans[i] = ((er - el) / sum) as f32;
         }
     }

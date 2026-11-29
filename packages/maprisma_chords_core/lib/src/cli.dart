@@ -27,8 +27,9 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:maprisma_core_kit/files.dart' show readRegularBytes;
+import 'package:maprisma_core_kit/files.dart' show readRegularBytes, readRegularNoFollow;
 
 import 'formats.dart';
 import 'library.dart';
@@ -105,6 +106,7 @@ Future<int> runCli(
   ChordsPaths? paths,
   StringSink? out,
   String? stdinText,
+  Stream<List<int>>? stdinBytes,
   DateTime Function()? clock,
   Map<String, String>? environment,
 }) async {
@@ -124,7 +126,7 @@ Future<int> runCli(
   final where = paths ?? ChordsPaths.fromEnvironment(environment);
 
   try {
-    final result = await _dispatch(args, where, stdinText: stdinText, clock: clock);
+    final result = await _dispatch(args, where, stdinText: stdinText, stdinBytes: stdinBytes, clock: clock);
     write({'ok': true, ...result});
     return 0;
   } on UsageError catch (e) {
@@ -148,22 +150,37 @@ Future<int> runCli(
   }
 }
 
+const _maxSheetBytes = 4 * 1024 * 1024;
+
+/// stdin as bytes, at most [_maxSheetBytes] (like a sheet file), malformed UTF-8 replaced.
+Future<String> _readStdin(Stream<List<int>> input) async {
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in input) {
+    if (bytes.length + chunk.length > _maxSheetBytes) {
+      throw UsageError('The sheet on stdin is too long');
+    }
+    bytes.add(chunk);
+  }
+  return utf8.decode(bytes.takeBytes(), allowMalformed: true);
+}
+
 Future<String> _readSheetInput(
   CliArgs args,
   int fileWordIndex, {
   String? stdinText,
+  Stream<List<int>>? stdinBytes,
 }) async {
   if (args.has('text')) return args.one('text')!;
   if (args.words.length > fileWordIndex) {
     final filePath = args.words[fileWordIndex];
-    final bytes = readRegularBytes(filePath, maxBytes: 4 * 1024 * 1024, follow: true);
+    final bytes = readRegularBytes(filePath, maxBytes: _maxSheetBytes, follow: true);
     if (bytes == null) {
       throw FileSystemException('Could not read file', filePath);
     }
     return utf8.decode(bytes, allowMalformed: true);
   }
   if (stdinText != null) return stdinText;
-  final raw = await stdin.transform(const Utf8Decoder(allowMalformed: true)).join();
+  final raw = await _readStdin(stdinBytes ?? stdin);
   if (raw.isEmpty) {
     throw UsageError('Provide a file path, --text <sheet>, or pipe input on stdin');
   }
@@ -187,12 +204,13 @@ Future<Map<String, Object?>> _dispatch(
   CliArgs args,
   ChordsPaths paths, {
   String? stdinText,
+  Stream<List<int>>? stdinBytes,
   DateTime Function()? clock,
 }) async {
   final cmd = args.words.first;
   switch (cmd) {
     case 'parse':
-      final text = await _readSheetInput(args, 1, stdinText: stdinText);
+      final text = await _readSheetInput(args, 1, stdinText: stdinText, stdinBytes: stdinBytes);
       final detected = detectFormat(text);
       final song = _parseInputText(text, args.one('format'));
       return {
@@ -202,7 +220,7 @@ Future<Map<String, Object?>> _dispatch(
       };
 
     case 'simplify':
-      final text = await _readSheetInput(args, 1, stdinText: stdinText);
+      final text = await _readSheetInput(args, 1, stdinText: stdinText, stdinBytes: stdinBytes);
       final song = _parseInputText(text, args.one('format'));
       final maxCapo = args.has('max-capo') ? _parseInt(args.one('max-capo'), '--max-capo') : 7;
       final reduce = args.has('reduce') && _parseOnOff(args.one('reduce')!, '--reduce');
@@ -234,14 +252,26 @@ Future<Map<String, Object?>> _dispatch(
     case 'library' || 'songs':
       final libDir = args.one('library-dir') ?? paths.libraryDir;
       final library = SongLibrary(libDir, clock: clock);
-      return _libraryCommand(args, library);
+      return _libraryCommand(args, library, paths);
 
     default:
       throw UsageError('Unknown command "$cmd" (expected parse|simplify|shape|library)');
   }
 }
 
-Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library) {
+/// Settings › Maximum import length (1…120 minutes, else the default 30): caps the audio copy of
+/// `library add --audio` like the window's import.
+int _maxImportMinutes(ChordsPaths paths) {
+  try {
+    final data = jsonDecode(readRegularNoFollow(paths.settingsFile, maxBytes: 256 * 1024));
+    final v = data is Map ? data['max_import_minutes'] : null;
+    return v is int && v >= 1 && v <= 120 ? v : 30;
+  } on FormatException {
+    return 30;
+  }
+}
+
+Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library, ChordsPaths paths) {
   final sub = args.words.length > 1 ? args.words[1] : 'list';
   String requireId([int index = 2]) {
     if (args.words.length <= index) throw UsageError('missing entry id');
@@ -319,6 +349,7 @@ Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library) {
         song: song,
         audioSourcePath: args.one('audio'),
         keepAudio: !args.has('no-keep-audio'),
+        maxImportMinutes: args.one('audio') == null ? null : _maxImportMinutes(paths),
       );
       return {'entry': entry.toJson()};
 

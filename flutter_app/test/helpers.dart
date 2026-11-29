@@ -41,7 +41,13 @@ const sheetText = '''{title: Easy Song}
 ''';
 
 class ChordsTest {
-  ChordsTest(this.services, this.dir, this.engine, this.ai, this.opened);
+  ChordsTest(this.services, this.dir, this.engine, this.ai, this.opened, this.chosen, this.notified);
+
+  /// What the file chooser answers next (null: cancelled); the titles it was opened with.
+  final FakeChooser chosen;
+
+  /// Desktop notifications sent (summary, body).
+  final List<(String, String)> notified;
 
   /// Links opened in the browser (the portal call, faked).
   final List<String> opened;
@@ -51,6 +57,16 @@ class ChordsTest {
   final FakeAnswers ai;
   SongLibrary get library => services.library;
   ChordsAppState state(WidgetTester tester) => tester.state<ChordsAppState>(find.byType(ChordsApp));
+}
+
+/// The portal's file chooser, faked: [next] is the answer, [asked] the titles.
+class FakeChooser {
+  String? next;
+  final asked = <String>[];
+  Future<String?> call({required String title, required List<({String name, List<String> patterns})> filters, String? folder, String? acceptLabel}) async {
+    asked.add(title);
+    return next;
+  }
 }
 
 /// Services on a temporary HOME (never the real session): the fake engine, a fake AI.
@@ -70,6 +86,8 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? e
   final fake = engine ?? TestEngine();
   final fakeAi = ai ?? FakeAnswers(const []);
   final opened = <String>[];
+  final chooser = FakeChooser();
+  final notified = <(String, String)>[];
   final services = ChordsServices(
     settings: store,
     library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
@@ -81,9 +99,14 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? e
       opened.add(u);
       return true;
     },
+    chooseFile: chooser.call,
+    notify: (summary, body) async {
+      notified.add((summary, body));
+      return true;
+    },
     environment: env,
   );
-  return ChordsTest(services, dir, fake, fakeAi, opened);
+  return ChordsTest(services, dir, fake, fakeAi, opened, chooser, notified);
 }
 
 /// The window at 1280 × 860 on a temporary HOME.
@@ -127,6 +150,8 @@ Future<void> pumpUntil(WidgetTester tester, Finder finder, {Duration max = const
   while (finder.evaluate().isEmpty) {
     if (waited > max || DateTime.now().isAfter(end)) throw TestFailure('not found: $finder');
     await tester.pump(const Duration(milliseconds: 50));
+    // real file I/O (the library's streamed audio copy) runs on the real event loop
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
     waited += const Duration(milliseconds: 50);
   }
 }

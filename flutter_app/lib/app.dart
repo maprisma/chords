@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_ui/window.dart';
@@ -59,6 +60,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   late final esc = EscFallback(
     onClose: () {
       home.currentState?.resetForClose();
+      model.windowHidden = true;
       unawaited(AppWindow.hide());
     },
     sidePage: () => home.currentState?.hasSidePage ?? false,
@@ -89,6 +91,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
       home.currentState?.resetForClose();
+      // while an import runs the window only hides (the app goes on)
+      if (model.busy) model.windowHidden = true;
       await AppWindow.close();
     });
     // the close button asks Dart first (close-request above), so a pending size is saved
@@ -96,6 +100,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_f12);
     _windowPlace.start();
     model.addListener(_modelChanged);
+    model.onSettingSaved = _settingSaved;
     if (widget.relook case final every?) {
       _relook = Timer.periodic(every, (_) => _reloadLook());
       _windowStyle = WindowStyleWatcher();
@@ -137,7 +142,12 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
     // hidden (Esc, the bar's --toggle) or gone: the practice stops playing
-    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) unawaited(model.practice?.hold());
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      model.windowHidden = true;
+      unawaited(model.practice?.hold());
+    }
+    // shown again: notices are seen in the window
+    if (state == AppLifecycleState.resumed) model.windowHidden = false;
     if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
   }
 
@@ -169,7 +179,27 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   }
 
   /// A second start's words: `--page <name>`, a file or a link to import.
-  void openWords(List<String> words) => home.currentState?.openWords(words);
+  void openWords(List<String> words) {
+    // a second start shows the window
+    model.windowHidden = false;
+    home.currentState?.openWords(words);
+  }
+
+  /// The model saved a setting itself (a Practice toggle, the zoom, "Don't show again"): the
+  /// copy the pages show is read again (Settings never shows an old value).
+  void _settingSaved(String key) {
+    if (!mounted) return;
+    void reread() {
+      if (mounted) setState(() => settings = widget.services.settings.read());
+    }
+
+    // never a setState while a frame is being built
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => reread());
+    } else {
+      reread();
+    }
+  }
 
   /// Settings › Language, Corners, F12 and the rest: saved, then shown at once.
   void setSetting(String key, Object? value) {
@@ -189,6 +219,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
         model.onNoteCaptureChanged(value);
       }
     });
+    if (key.startsWith('ai_')) model.aiSettingsChanged(key);
     if (key == 'appearance' || key == skinKey) _titlebar();
   }
 

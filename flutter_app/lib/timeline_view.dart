@@ -16,6 +16,7 @@ import 'dart:math';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import 'app_look.dart';
 import 'band_lanes.dart';
@@ -144,6 +145,9 @@ class TimelineClock extends ChangeNotifier {
     return i < 0 ? x : p.beats[i];
   }
 
+  /// The lanes paint again without a new time (a loop being dragged).
+  void repaint() => notifyListeners();
+
   void _set(double x) {
     if (x == t) return;
     t = x;
@@ -198,8 +202,14 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       _dragFrom = null;
       _dragDx = 0;
       _pendingSeek = null;
+      _loopFrom = _loopTo = null;
+      oldWidget.controller.loopPreview = null;
     }
   }
+
+  /// Shift+drag on a lane: the loop being made, from this time to the pointer ([_loopTo], raw:
+  /// snapped once, when the drag ends; snapping the shown preview again added a chord).
+  double? _loopFrom, _loopTo;
 
   /// Scrubbing: where the drag started and how far it went.
   double? _dragFrom;
@@ -209,6 +219,9 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
 
   @override
   void dispose() {
+    // a Shift+drag cut short (Big chord view, another page): no preview stays on the lanes
+    if (_loopFrom != null) widget.controller.loopPreview = null;
+    _loopFrom = _loopTo = null;
     _lanesScroll.dispose();
     clock.dispose();
     super.dispose();
@@ -362,7 +375,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             children: [
               Icon(Icons.groups_outlined, size: 14, color: scheme.primary),
               const SizedBox(width: 4),
-              Text(tr('Band'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+              Text(tr('Band'), style: text.labelSmall?.copyWith(color: accentText(context), fontWeight: FontWeight.w700)),
             ],
           ),
         );
@@ -382,7 +395,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                             ],
                             Expanded(
                               child: Text(
-                                tr('Drag the lanes to move through the song.'),
+                                tr('Drag the lanes to move through the song. Shift+drag sets a loop.'),
                                 style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -407,7 +420,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                     if (wide) ...[
                       Expanded(
                         child: Text(
-                          tr('Drag the lanes to move through the song.'),
+                          tr('Drag the lanes to move through the song. Shift+drag sets a loop.'),
                           style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -781,17 +794,53 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     Widget scrubbable(double laneWidth, Widget child) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       dragStartBehavior: DragStartBehavior.down,
-      onHorizontalDragStart: (_) {
+      onHorizontalDragStart: (d) {
+        // Shift+drag: a loop over the chords dragged across (snapped to whole chords)
+        if (HardwareKeyboard.instance.isShiftPressed && laneWidth > 0) {
+          _loopFrom = TimelineGeometry(laneWidth, seconds, clock.t).timeAt(d.localPosition.dx);
+          _loopTo = _loopFrom;
+          _dragFrom = null;
+          return;
+        }
+        _loopFrom = _loopTo = null;
         _dragFrom = p.position.value;
         _dragDx = 0;
       },
       onHorizontalDragUpdate: (d) {
+        final loopFrom = _loopFrom;
+        if (loopFrom != null) {
+          final to = _loopTo = TimelineGeometry(laneWidth, seconds, clock.t).timeAt(d.localPosition.dx);
+          p.loopPreview = p.snapLoop(loopFrom, to);
+          clock.repaint();
+          return;
+        }
         final from = _dragFrom;
         if (from == null || laneWidth <= 0) return;
         _dragDx += d.delta.dx;
         _seek(from - _dragDx / (laneWidth / seconds));
       },
-      onHorizontalDragEnd: (_) => _dragFrom = null,
+      onHorizontalDragEnd: (_) {
+        _dragFrom = null;
+        final from = _loopFrom, to = _loopTo;
+        _loopFrom = _loopTo = null;
+        if (from != null) {
+          // the raw times: setLoopRange snaps them (the preview is already snapped)
+          if (to != null && p.loopPreview != null) {
+            unawaited(p.setLoopRange(from, to));
+          } else {
+            p.loopPreview = null;
+            clock.repaint();
+          }
+        }
+      },
+      onHorizontalDragCancel: () {
+        _dragFrom = null;
+        if (_loopFrom != null) {
+          _loopFrom = _loopTo = null;
+          p.loopPreview = null;
+          clock.repaint();
+        }
+      },
       onTapUp: (d) {
         if (laneWidth <= 0) return;
         _seek(TimelineGeometry(laneWidth, seconds, clock.t).timeAt(d.localPosition.dx));
@@ -1284,7 +1333,8 @@ class _Texts {
 
 /// Bar lines, beat ticks and the A–B loop: the same in every lane.
 void paintTimelineGrid(Canvas canvas, Size size, TimelineGeometry g, PracticeController p, ColorScheme scheme, {double top = 0}) {
-  final a = p.loopA, b = p.loopB;
+  // a loop being dragged (Shift+drag) shows where it will be
+  final a = p.loopPreview?.$1 ?? p.loopA, b = p.loopPreview?.$2 ?? p.loopB;
   if (a != null) {
     final x1 = g.xOf(a), x2 = b == null ? x1 + 3 : g.xOf(b);
     canvas.drawRect(Rect.fromLTRB(x1, top, x2, size.height), Paint()..color = scheme.tertiary.withValues(alpha: .14));
@@ -2214,7 +2264,7 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                           child: Text(
                             tr('Unmute all'),
-                            style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
+                            style: text.labelSmall?.copyWith(color: accentText(context), fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
@@ -2298,7 +2348,8 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
         child: widget.vertical
             ? LayoutBuilder(
                 builder: (context, box) {
-                  final diagW = (box.maxWidth - 40).clamp(76.0, 94.0);
+                  // 88–150 px, as the height allows (the next chord's ring and the filters below)
+                  final diagW = min(box.maxWidth - 40, (box.maxHeight - 190) / 1.15).clamp(88.0, 150.0);
                   final ringSize = (box.maxWidth - 48).clamp(66.0, 82.0);
                   return SingleChildScrollView(
                     primary: false,

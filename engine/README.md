@@ -41,8 +41,9 @@ Build needs the ALSA and PipeWire headers (`alsa-lib`, `libpipewire`) and clang
   On EOF, `quit` and a broken pipe, half-written temporary files are removed first.
 - Job threads (load/analyse) are panic-guarded: a panic answers `internal` and frees the
   job slot. `cancel` and the job's final commit are atomic: once `cancel` answered
-  `cancelled: true`, the job answers `cancelled` and never replaces the track.
-- A request line may be at most 64 KiB; longer lines are skipped and answered with
+  `cancelled: true`, the job answers `cancelled` (also when it fails afterwards, e.g.
+  `nothing_captured` or `io`) and never replaces the track.
+- A request line may be at most 2 MiB; longer lines are skipped and answered with
   `{"id":null,"ok":false,"error":{"code":"bad_request",…}}`.
 - The stdin loop never blocks. `load` and `analyse` run on a job thread (one job at a time),
   playback commands go to the player thread, which owns the audio stream and answers them.
@@ -67,22 +68,27 @@ Events (no id): `{"event":"…", …fields}`.
 | `load` | `path` (local file) **or** `url` (YouTube link) + `dest_dir` (absolute path, required with `url`) | `duration` (s), `sample_rate` (original Hz), `channels` (1 or 2), `audio_path` (absolute), `title` (only when known), `reused` (YouTube only: `true` when `dest_dir/audio.m4a` already existed and nothing was downloaded) |
 | `analyse` (also `analyze`) | – (current track) | see *Analysis result*; cached per track, a second call answers at once (but `busy` while a load runs) |
 | `melody` | optional `beats` (s[]), `key` (`{root, mode}`) | `notes`, `sections` (see *Melody*): re-runs only the melody step (uses the given `beats`/`key` or the cached ones when `analyse` ran) and updates the cached analysis; progress stage `melody`; `busy` / `no_track` like `analyse` |
-| `band` | optional `beats` (s[]) | `is_band`, `instruments`, `bass`, `drums` (see *Band*): re-runs only the band/instrument separation step (uses the given `beats` or the cached ones) and updates the cached analysis; progress stage `band`; `busy` / `no_track` like `analyse` |
+| `band` | optional `beats` (s[]), `chords`, `sections`, `tuning_cents` | `is_band`, `instruments`, `bass`, `drums` (see *Band*): re-runs only the band/instrument separation step (uses the given `beats` or the cached ones) and updates the cached analysis; progress stage `band`; `busy` / `no_track` like `analyse` |
 | `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs |
 | `pause` | – | `position` (s) |
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
 | `speed` | `factor` 0.5…1.0 | `factor`. Works without a track (kept for the next one) |
 | `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
-| `cancel` | – | `cancelled`: `true` when a load/analyse/melody was running. The cancelled request then answers with error `cancelled` |
+| `cancel` | – | `cancelled`: `true` when a load/analyse/melody/band was running, or a `capture_stop` was saving. The cancelled request then answers with error `cancelled` (a cancelled `capture_stop` leaves no `audio.wav`) |
 | `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
-| `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"` |
+| `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"`. Saving holds the job slot; a `cancel` meanwhile answers it with `cancelled`, and `audio.wav` appears only when the save is committed |
 | `capture_cancel` | – | `cancelled: true`; nothing is saved |
 | `quit` | – | `{}`, then the process exits |
+
+The `beats`, `chords` and `sections` lists of `melody` / `band` hold at most 40 000 entries
+each (a 120-minute track at 240 BPM has 28 800 beats); more is `bad_request`.
 
 `load` replaces the current track only when it succeeds; playback of the old track stops.
 For YouTube the audio is saved as `dest_dir/audio.m4a` and reused offline on the next load
 of the same folder (only when it is a regular, non-empty file, never a symlink).
-`load` of a local file never copies the file (the Library does that).
+`load` of a local file never copies the file (the Library does that). `path` must be a regular
+file (a symlink to one is fine); a FIFO, device or directory is refused at once with `io`
+(opened non-blocking, so a named pipe can never block the job thread).
 
 **File safety** (downloads and recordings): `dest_dir` must be a real directory, not a
 symlink (created with mode 0700 when missing). Files are written to a fresh temporary file
@@ -94,7 +100,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 
 | event | fields | when |
 |---|---|---|
-| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody` \| `band`), `fraction` (0…1) | during `load` / `analyse` / `melody` / `band`: on every 1 % step, and at least every 250 ms while a stage reports |
+| `progress` | `stage` (`download` \| `decode` \| `analyse` \| `melody` \| `band`), `fraction` (0…1, never lower than the stage's previous event) | during `load` / `analyse` / `melody` / `band`: on every 1 % step, and at least every 250 ms while a stage reports |
 | `position` | `t` (s, 3 decimals), `playing` (bool) | every ~30 ms while playing, and after `play`, `pause`, `seek` and at the end |
 | `ended` | – | playback reached the end (no loop); a `position` with `playing:false` comes first |
 | `playback_error` | `error`: `{code:"no_audio_device", message}` | the audio stream failed while playing (device gone); playback stopped |
@@ -168,11 +174,14 @@ yt-dlp uses without a JS runtime (state 2026-11-27):
 If a client is refused (not playable, no stream, 403), the next one is tried. The engine takes
 the best audio-only `audio/mp4` (AAC) stream with a direct URL, without DRM, on the default
 audio track, and downloads it in 1 MiB HTTP ranges. Limits: HTTPS only; hosts only
-`youtube.com`, `*.youtube.com`, `*.googlevideo.com` (redirects elsewhere are refused);
+`youtube.com`, `*.youtube.com`, `*.googlevideo.com` (redirects elsewhere are refused); every
+answer is streamed into the temporary file as it arrives (also a whole-file HTTP 200), with
+`download` progress per piece;
 connect timeout 15 s, 60 s per range, 30 s per API call; API answers at most 8 MB; audio at
 most 250 MB (`too_long`); videos over `max_seconds` (default 30 minutes) refused before downloading (`too_long`);
 live streams refused. A server that sends the whole file (HTTP 200) in the middle of a ranged
-download, a short or empty download, all end with `network` (nothing is saved).
+download, a short or empty download, all end with `network` (nothing is saved). A `cancel`
+up to the end of the last read also saves nothing (`audio.m4a` is committed only after it).
 
 When YouTube closes these clients, the old wall comes back: other clients get only about the
 first minute without a GVS PO token (HTTP 403 after ~1 MiB). The engine then answers
@@ -197,7 +206,12 @@ trims leading silence (keeping 0.5 s) and trailing silence (keeping 1 s), writes
 ## Chord detection (own code, `src/analysis/`)
 
 0. Decoded samples are sanitised (NaN/Inf → 0, clamped to −1…1); sample rates outside
-   8000…384000 Hz are rejected. Every chord list covers 0 … duration (a tiny or silent
+   8000…384000 Hz are rejected. The analysis entry points check their input again and
+   sanitise a copy only when it holds NaN/Inf or values beyond ±4 (direct callers; the
+   engine's own signal is used as it is). Melody, band and chroma/beats run on their own
+   threads and report their progress, so `progress` events come every 1 % and at least every
+   250 ms during `analyse`, `melody` and `band`; a `cancel` at any point (also during the
+   melody's recovery passes) ends in `cancelled`, never in a partial result. Every chord list covers 0 … duration (a tiny or silent
    track gives one `N`).
 1. Mono 22050 Hz, Hann window 4096, hop 2048 → magnitude spectrum (rustfft).
 2. Spectral peaks (local maxima above −60 dB, frequency refined by parabolic interpolation of
@@ -319,6 +333,13 @@ melody inside `analyse` (or standalone via `cmd: "band"`):
   a phantom sub-octave guard, 29-state Viterbi smoothing, re-attack splitting, and a solo-guitar
   guard (`has_bass`).
 - `is_band` is `true` when `has_drums` or `has_bass`, or when at least two instruments are active.
+
+Tracks of 12 s and more are also tagged by the EfficientAT `mn10_as` model
+(`models/efficientat-mn10-as-mel.onnx`, run with tract), which gates the solo instruments,
+bass and drums. The model file is used only when it is a regular file of 1 B…64 MiB whose last
+path component is not a symlink (`MAPRISMA_CHORDS_MODEL_DIR`, next to the binary, the
+`share/maprisma-chords/models` folder, or `~/.local/share/maprisma-chords/models`); it is read
+bounded and non-blocking. Without it the DSP gates alone decide.
 
 ## Playback (`src/player.rs`, `src/wsola.rs`)
 

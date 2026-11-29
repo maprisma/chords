@@ -63,6 +63,38 @@ String? fontFamily(Map? fonts, String key) {
   return v is String && v.trim().isNotEmpty ? v.trim() : null;
 }
 
+/// WCAG contrast ratio of two opaque colours (1 … 21).
+double contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance(), lb = b.computeLuminance();
+  return (max(la, lb) + .05) / (min(la, lb) + .05);
+}
+
+/// [accent] moved toward [foreground] until it reaches [minimum] contrast on every one of
+/// [backgrounds] (unchanged when it already does).
+Color readableAccent(Color accent, List<Color> backgrounds, Color foreground, {double minimum = 4.5}) {
+  bool ok(Color c) => backgrounds.every((b) => contrastRatio(c, b) >= minimum);
+  if (ok(accent)) return accent;
+  for (var t = .05; t < 1; t += .05) {
+    final c = Color.lerp(accent, foreground, t)!;
+    if (ok(c)) return c;
+  }
+  return foreground;
+}
+
+/// The accent as a text colour: at least 4.5:1 on the page and the cards (WCAG AA for body
+/// text). The accent itself stays for fills, borders, rings and icons.
+class AccentText extends ThemeExtension<AccentText> {
+  const AccentText(this.color);
+  final Color color;
+  @override
+  AccentText copyWith({Color? color}) => AccentText(color ?? this.color);
+  @override
+  AccentText lerp(AccentText? other, double t) => other ?? this;
+}
+
+/// Accent-coloured text (chord names, the open page in the sidebar, outlined and text buttons).
+Color accentText(BuildContext context) => Theme.of(context).extension<AccentText>()?.color ?? Theme.of(context).colorScheme.primary;
+
 MarkColors markColors(BuildContext context) =>
     Theme.of(context).extension<MarkColors>() ??
     const MarkColors(running: Color(0xff3a944a), update: Color(0xffed5b00), fresh: Color(0xffc88800));
@@ -123,6 +155,7 @@ ThemeData appTheme(Brightness platform, Map colors, double radius, {Map? fonts, 
   }
   final sizes = Corners(radius);
   final control = sizes.control, small = sizes.small;
+  final primaryText = readableAccent(scheme.primary, [scheme.surface, scheme.surfaceContainerLow, scheme.surfaceContainerHigh], scheme.onSurface);
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius));
   final controlShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(control));
   OutlineInputBorder field([BorderSide side = BorderSide.none]) =>
@@ -140,6 +173,7 @@ ThemeData appTheme(Brightness platform, Map colors, double radius, {Map? fonts, 
       sizes,
       MaprismaStyleExtension(radius: radius, monoFontFamily: fontFamily(fonts, 'mono')),
       AppFonts(mono: fontFamily(fonts, 'mono')),
+      AccentText(primaryText),
       MarkColors(
         running: hexColor(effectiveColors, 'green') ?? const Color(0xff3a944a),
         update: hexColor(effectiveColors, 'orange') ?? const Color(0xffed5b00),
@@ -193,8 +227,8 @@ ThemeData appTheme(Brightness platform, Map colors, double radius, {Map? fonts, 
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: controlShape)),
-    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: controlShape)),
-    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: controlShape)),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: controlShape, foregroundColor: primaryText)),
+    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: controlShape, foregroundColor: primaryText)),
     elevatedButtonTheme: ElevatedButtonThemeData(style: ElevatedButton.styleFrom(shape: controlShape)),
     iconButtonTheme: IconButtonThemeData(style: IconButton.styleFrom(shape: controlShape)),
     segmentedButtonTheme: SegmentedButtonThemeData(style: SegmentedButton.styleFrom(shape: controlShape)),

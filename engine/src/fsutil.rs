@@ -109,7 +109,43 @@ pub fn commit(tmp: &Path, target: &Path) -> EResult<()> {
     Ok(())
 }
 
+/// A temporary file for `target` that is removed when dropped, unless
+/// [`PendingFile::commit`] renamed it over the target first.
+pub struct PendingFile {
+    tmp: Option<PathBuf>,
+    target: PathBuf,
+}
+
+impl PendingFile {
+    /// Create a fresh temporary file next to `target` (see [`create_temp`]).
+    pub fn create(target: &Path) -> EResult<(File, PendingFile)> {
+        let (f, tmp) = create_temp(target)?;
+        Ok((f, PendingFile { tmp: Some(tmp), target: target.to_path_buf() }))
+    }
+
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Rename the temporary file over the target.
+    pub fn commit(mut self) -> EResult<PathBuf> {
+        if let Some(tmp) = self.tmp.take() {
+            commit(&tmp, &self.target)?;
+        }
+        Ok(self.target.clone())
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if let Some(tmp) = self.tmp.take() {
+            discard(&tmp);
+        }
+    }
+}
+
 /// Write `bytes` to `target` atomically and privately.
+#[cfg(test)]
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> EResult<()> {
     use std::io::Write;
     let (mut f, tmp) = create_temp(target)?;
@@ -171,6 +207,23 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("real"), &f).unwrap();
         assert!(!is_regular_nonempty(&f));
         assert!(is_regular_nonempty(&dir.join("real")));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn pending_file_is_removed_unless_committed() {
+        use std::io::Write;
+        let dir = crate::decode::tests::temp_dir("fs5");
+        let target = dir.join("audio.wav");
+        let (mut f, pending) = PendingFile::create(&target).unwrap();
+        f.write_all(b"x").unwrap();
+        drop(pending);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "temp left after drop");
+        let (mut f, pending) = PendingFile::create(&target).unwrap();
+        f.write_all(b"y").unwrap();
+        assert_eq!(pending.commit().unwrap(), target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"y");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 

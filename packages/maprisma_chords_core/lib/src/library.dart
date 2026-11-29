@@ -5,17 +5,20 @@
 library;
 
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:ffi/ffi.dart';
 import 'package:maprisma_core_kit/files.dart'
     show
-        atomicPrivateWrite,
-        atomicPrivateWriteBytes,
+        StagingFile,
         chmodPath,
+        fileIdentity,
         makePrivateFolder,
-        readRegularBytes,
-        readRegularNoFollow;
+        readRegularNoFollow,
+        requirePrivateFolder,
+        withFileLock;
 import 'package:path/path.dart' as p;
 
 import 'engine.dart';
@@ -67,7 +70,249 @@ const supportedAudioExtensions = {
 
 const _maxMetaBytes = 2 * 1024 * 1024;
 const _maxAnalysisBytes = 16 * 1024 * 1024;
-const _maxAudioCopyBytes = 350 * 1024 * 1024;
+
+/// The audio copy into a song folder is capped by the import length (Settings › Maximum import
+/// length, 1…120 min): 1 MB per second covers stereo PCM up to 32-bit/96 kHz (and 5.1 at
+/// 24-bit/48 kHz), never below the earlier fixed 350 MiB. The engine refuses longer tracks anyway.
+const audioCopyBytesPerSecond = 1000000;
+const minAudioCopyBytes = 350 * 1024 * 1024;
+const _defaultImportMinutes = 30;
+const _maxImportMinutes = 120;
+
+/// Largest audio file [SongLibrary.add] copies for the maximum import length [maxImportMinutes]
+/// (minutes, clamped to 1…120; `null` = the default 30).
+int audioCopyLimitBytes([int? maxImportMinutes]) {
+  final minutes = (maxImportMinutes ?? _defaultImportMinutes).clamp(1, _maxImportMinutes);
+  return max(minAudioCopyBytes, minutes * 60 * audioCopyBytesPerSecond);
+}
+
+/// The `max_seconds` to load a song that is already in the library with (Practice, melody/band
+/// backfill, Find the chords again): the import limit, or the song's own length when it is longer,
+/// at most 2 hours. A song that was imported once is never refused for its length.
+int engineMaxSeconds(LibraryEntry entry, int maxImportMinutes) {
+  final limit = maxImportMinutes.clamp(1, _maxImportMinutes) * 60;
+  final d = entry.durationSeconds;
+  final own = d != null && d.isFinite && d > 0 ? d.ceil() : 0;
+  return min(max(limit, own), _maxImportMinutes * 60);
+}
+
+/// An entry's own audio file: `audio.<supported ext>` with no path parts, at most 64 characters
+/// (so a shared or edited `entry.json` can never make remove/export touch `song.cho`, `entry.json` …).
+bool validAudioFileName(Object? name) {
+  if (name is! String || !name.startsWith('audio.') || name.length > 64) return false;
+  if (name.contains('/') || name.contains('\\') || name.contains('\x00') || name.contains('..')) return false;
+  return supportedAudioExtensions.contains(p.extension(name).toLowerCase());
+}
+
+/// `path` without trailing slashes (`/` stays `/`): `lstat("link/")` follows the link, so every
+/// "is it a symlink" check needs the bare name.
+String _bare(String path) {
+  var end = path.length;
+  while (end > 1 && path.codeUnitAt(end - 1) == 0x2f) {
+    end--;
+  }
+  return path.substring(0, end);
+}
+
+final _tempRandom = Random.secure();
+
+/// A new exclusive (`O_EXCL|O_NOFOLLOW`, 0600) staging file next to `dir/name`. The name carries
+/// 64 random bits besides the pid, so two isolates of one process never pick the same one
+/// (`pid` + microseconds did collide); a taken name is retried a few times.
+StagingFile _stagingFor(String dir, String name) {
+  for (var attempt = 0;; attempt++) {
+    final suffix = List.generate(16, (_) => _tempRandom.nextInt(16).toRadixString(16)).join();
+    try {
+      return StagingFile(p.join(dir, '.$name.$pid.$suffix.tmp'), exclusive: true);
+    } on FileSystemException catch (e) {
+      if (e.osError?.errorCode != 17 || attempt >= 7) rethrow;
+    }
+  }
+}
+
+/// Atomic private write (temp file, fsync, rename) of [bytes] to [path]; with [privateFolder] the
+/// folder must be this account's own 0700 folder.
+void _atomicWrite(String path, List<int> bytes, {bool privateFolder = true}) {
+  final dir = p.dirname(path);
+  if (FileSystemEntity.typeSync(dir, followLinks: false) == FileSystemEntityType.notFound) {
+    makePrivateFolder(dir);
+  }
+  if (privateFolder) requirePrivateFolder(dir);
+  final out = _stagingFor(dir, p.basename(path));
+  try {
+    out.add(bytes);
+    out.publish(path);
+  } finally {
+    out.close();
+  }
+}
+
+void _atomicWriteText(String path, String text, {bool privateFolder = true}) =>
+    _atomicWrite(path, utf8.encode(text), privateFolder: privateFolder);
+
+const _copyChunk = 1024 * 1024;
+
+LibraryError _tooLarge(String path, int limit) =>
+    LibraryError('audio_too_large', 'Audio file is larger than ${limit ~/ 1000000} MB: $path');
+
+// open(2) / close(2) for the copy source: the checks run on the opened descriptor, so the file
+// cannot be swapped (FIFO, symlink) between the check and the read.
+final _libc = DynamicLibrary.open('libc.so.6');
+final _open = _libc.lookupFunction<
+  Int32 Function(Pointer<Utf8>, Int32, VarArgs<(Uint32,)>),
+  int Function(Pointer<Utf8>, int, int)
+>('open');
+final _close = _libc.lookupFunction<Int32 Function(Int32), int Function(int)>('close');
+const _oRdonly = 0, _oNoctty = 0x100, _oNonblock = 0x800, _oNofollow = 0x20000, _oCloexec = 0x80000;
+
+LibraryError _unreadable(String src) => LibraryError('audio_unreadable', 'Could not read audio file: $src');
+
+/// Opens the copy source without blocking (`O_NONBLOCK`, so a FIFO cannot hang the call) and,
+/// unless [follow], without following a final symlink (`O_NOFOLLOW`), then checks the opened
+/// file: a regular file (no FIFO, device or folder) of at most [limit] bytes. Returns the
+/// descriptor (close it with [_closeSource]).
+int _openSource(String src, int limit, {required bool follow}) {
+  if (src.isEmpty || src.contains('\x00')) throw _unreadable(src);
+  final name = src.toNativeUtf8();
+  int fd;
+  try {
+    fd = _open(name, _oRdonly | _oNonblock | _oNoctty | _oCloexec | (follow ? 0 : _oNofollow), 0);
+  } finally {
+    malloc.free(name);
+  }
+  if (fd < 0) throw _unreadable(src);
+  final id = fileIdentity('', fd: fd);
+  if (id == null || id.mode & 0xf000 != 0x8000) {
+    _close(fd);
+    throw _unreadable(src);
+  }
+  if (id.size > limit) {
+    _close(fd);
+    throw _tooLarge(src, limit);
+  }
+  return fd;
+}
+
+void _closeSource(int fd) => _close(fd);
+
+/// The checked source descriptor as a [File]: `/proc/self/fd/<fd>` opens that very file (the
+/// inode, not the path again), so a file swapped in after [_openSource] is never read.
+File _sourceFile(int fd) => File('/proc/self/fd/$fd');
+
+/// Runs a write to the copy's destination: its errors (disk full, I/O, a folder in the way)
+/// are `audio_write_failed`, not the source's `audio_unreadable`.
+T _toDest<T>(String dest, T Function() write) {
+  try {
+    return write();
+  } on FileSystemException catch (e) {
+    final why = e.osError?.message ?? e.message;
+    throw LibraryError('audio_write_failed', 'Could not save the audio file ($why): $dest');
+  }
+}
+
+/// Streams [src] into a new private file [dest] (1 MiB chunks, bounded memory, atomic): at most
+/// [limit] bytes; [isCancelled] stops it with `LibraryError('cancelled')`. Nothing is left on failure.
+void _copyFileSync(String src, String dest, int limit,
+    {required bool follow, bool privateFolder = true, bool Function()? isCancelled}) {
+  final fd = _openSource(src, limit, follow: follow);
+  try {
+    final dir = p.dirname(dest);
+    if (privateFolder) requirePrivateFolder(dir);
+    final out = _toDest(dest, () => _stagingFor(dir, p.basename(dest)));
+    RandomAccessFile? input;
+    try {
+      try {
+        input = _sourceFile(fd).openSync();
+      } on FileSystemException {
+        throw _unreadable(src);
+      }
+      var total = 0;
+      while (true) {
+        if (isCancelled?.call() == true) throw LibraryError('cancelled', 'Import cancelled');
+        List<int> chunk;
+        try {
+          chunk = input.readSync(_copyChunk);
+        } on FileSystemException {
+          throw _unreadable(src);
+        }
+        if (chunk.isEmpty) break;
+        total += chunk.length;
+        if (total > limit) throw _tooLarge(src, limit);
+        _toDest(dest, () => out.add(chunk));
+      }
+      _toDest(dest, () => out.publish(dest));
+    } finally {
+      try {
+        input?.closeSync();
+      } on FileSystemException {
+        // read-only: nothing to lose
+      }
+      out.close();
+    }
+  } finally {
+    _closeSource(fd);
+  }
+}
+
+/// [_copyFileSync] with asynchronous reads (the event loop keeps running while a big file copies).
+Future<void> _copyFileAsync(String src, String dest, int limit,
+    {required bool follow, bool privateFolder = true, bool Function()? isCancelled}) async {
+  final fd = _openSource(src, limit, follow: follow);
+  try {
+    final dir = p.dirname(dest);
+    if (privateFolder) requirePrivateFolder(dir);
+    final out = _toDest(dest, () => _stagingFor(dir, p.basename(dest)));
+    try {
+      var total = 0;
+      try {
+        await for (final chunk in _sourceFile(fd).openRead()) {
+          if (isCancelled?.call() == true) throw LibraryError('cancelled', 'Import cancelled');
+          total += chunk.length;
+          if (total > limit) throw _tooLarge(src, limit);
+          _toDest(dest, () => out.add(chunk));
+        }
+      } on FileSystemException {
+        // only the source's reads get here: destination errors are LibraryErrors already
+        throw _unreadable(src);
+      }
+      if (isCancelled?.call() == true) throw LibraryError('cancelled', 'Import cancelled');
+      _toDest(dest, () => out.publish(dest));
+    } finally {
+      out.close();
+    }
+  } finally {
+    _closeSource(fd);
+  }
+}
+
+void _removeTree(String dir) {
+  try {
+    if (FileSystemEntity.typeSync(dir, followLinks: false) == FileSystemEntityType.directory) {
+      Directory(dir).deleteSync(recursive: true);
+    }
+  } on FileSystemException {
+    // best effort
+  }
+}
+
+/// What [SongLibrary.add] stores (gathered before the folder exists).
+typedef _NewSong = ({
+  String? id,
+  String title,
+  String artist,
+  SongSource source,
+  double? durationSeconds,
+  MusicalKey? key,
+  int capo,
+  List<String> tags,
+  bool favourite,
+  String notes,
+  Song? song,
+  AnalysisResult? analysis,
+  String? audioExt,
+  String? audioSourcePath,
+  int limit,
+});
 
 final _validEntryId = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
 final _youtubeIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
@@ -132,10 +377,10 @@ String? findYouTubeUrl(String rawText) {
   if (trimmed.isEmpty) return null;
   final direct = normalizeYouTubeUrl(trimmed);
   if (direct != null) return direct;
-  // Scan whitespace/newline-separated tokens (strip surrounding punctuation/brackets).
-  final strip = RegExp(r'''^[<("'\[{\s]+|[>)"'\]}\s,;]+$''');
+  // Scan whitespace/newline-separated tokens (strip surrounding punctuation/brackets; by hand:
+  // the regex `[>)…]+$` was quadratic on a long run of brackets).
   for (final token in trimmed.split(RegExp(r'\s+'))) {
-    final cleaned = token.replaceAll(strip, '');
+    final cleaned = _stripEnds(token);
     if (cleaned.isEmpty) continue;
     final found = normalizeYouTubeUrl(cleaned);
     if (found != null) return found;
@@ -146,6 +391,20 @@ String? findYouTubeUrl(String rawText) {
     if (found != null) return found;
   }
   return null;
+}
+
+const _leadPunctuation = '<("\'[{';
+const _trailPunctuation = '>)"\']},;';
+
+String _stripEnds(String token) {
+  var start = 0, end = token.length;
+  while (start < end && _leadPunctuation.contains(token[start])) {
+    start++;
+  }
+  while (end > start && _trailPunctuation.contains(token[end - 1])) {
+    end--;
+  }
+  return token.substring(start, end);
 }
 
 /// True when [rawUrl] points to a YouTube host (even if it has no single video
@@ -618,15 +877,67 @@ final class ExportResult {
 }
 
 /// File-backed song library under [rootDir] (`~/.local/share/maprisma-chords/library/`).
+///
+/// Every read-modify-write holds the library's lock ([lock]), so the window and the
+/// `maprisma-chords-core` CLI (or two isolates) never lose each other's changes.
 final class SongLibrary {
-  SongLibrary(this.rootDir, {DateTime Function()? clock})
-    : _clock = clock ?? DateTime.now;
+  /// [rootDir] is used without trailing slashes (`"link/"` would make the symlink checks follow
+  /// the link). A NUL in it is refused: `dart:io` cuts a path at the NUL and would use another
+  /// folder.
+  SongLibrary(String rootDir, {DateTime Function()? clock})
+    : rootDir = _bare(_noNul(rootDir)),
+      _clock = clock ?? DateTime.now;
+
+  static String _noNul(String path) {
+    if (path.isEmpty || path.contains('\x00')) throw ArgumentError.value(path, 'rootDir', 'invalid folder');
+    return path;
+  }
 
   final String rootDir;
   final DateTime Function() _clock;
   static final _random = Random.secure();
 
+  /// Tests only: caps the audio copy of [add] / [addAsync] instead of [audioCopyLimitBytes].
+  static int? debugAudioCopyLimitBytes;
+
+  /// Tests only: called before `entry.json` is written (throw to simulate a failing disk).
+  static void Function(String id)? debugBeforeEntryWrite;
+
+  /// Lock depth per library folder in this isolate (the file lock is taken once, by the outermost
+  /// [lock]; a second `flock` on another descriptor would wait for ourselves).
+  static final _lockDepth = <String, int>{};
+
   String get trashDir => p.join(rootDir, '.trash');
+
+  /// Runs [body] (synchronous) holding the library's exclusive lock: `flock` on `<root>/.lock`
+  /// (an empty 0600 file; dot names are no entries), re-entrant within this isolate. Other
+  /// processes and isolates wait. Maprisma Chords and Chords (the Python port) use the same file.
+  T lock<T>(T Function() body) {
+    _ensureRoot();
+    String key;
+    try {
+      key = Directory(rootDir).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      key = p.canonicalize(rootDir);
+    }
+    final depth = _lockDepth[key] ?? 0;
+    if (depth > 0) {
+      _lockDepth[key] = depth + 1;
+      try {
+        return body();
+      } finally {
+        _lockDepth[key] = depth;
+      }
+    }
+    return withFileLock(p.join(rootDir, '.lock'), () {
+      _lockDepth[key] = 1;
+      try {
+        return body();
+      } finally {
+        _lockDepth.remove(key);
+      }
+    });
+  }
 
   void _ensureRoot() {
     makePrivateFolder(rootDir);
@@ -717,8 +1028,9 @@ final class SongLibrary {
 
   void _writeEntry(LibraryEntry entry) {
     final dir = prepareEntryDir(entry.id);
+    debugBeforeEntryWrite?.call(entry.id);
     final jsonText = '${const JsonEncoder.withIndent('  ').convert(entry.toJson())}\n';
-    atomicPrivateWrite(p.join(dir, 'entry.json'), jsonText, privateFolder: true);
+    _atomicWriteText(p.join(dir, 'entry.json'), jsonText);
   }
 
   /// Finds an existing library entry matching a YouTube [videoId].
@@ -815,6 +1127,13 @@ final class SongLibrary {
   ///
   /// If [source] is a YouTube URL whose video ID is already in the library,
   /// returns the existing entry without creating a duplicate.
+  ///
+  /// The audio copy ([audioSourcePath]) streams in 1 MiB chunks and is capped by
+  /// [maxImportMinutes] (Settings › Maximum import length, see [audioCopyLimitBytes]): a bigger
+  /// file fails with `audio_too_large`. [isCancelled] stops the copy with `cancelled`. The copy can
+  /// take seconds for a big file and blocks: the window uses [addAsync]. The library lock is not
+  /// held while copying, and on any failure the new song folder is removed again (so a retry with
+  /// the same [id] works). `entry.json` is written last: the folder is an entry only when complete.
   LibraryEntry add({
     String? id,
     required String title,
@@ -830,80 +1149,175 @@ final class SongLibrary {
     AnalysisResult? analysis,
     String? audioSourcePath,
     bool keepAudio = true,
+    int? maxImportMinutes,
+    bool Function()? isCancelled,
   }) {
-    // a YouTube video is in the library once, downloaded or recorded with Listen
-    if (source.kind == SourceKind.youtube || source.kind == SourceKind.capture) {
-      final videoId =
-          source.videoId ?? (source.url == null ? null : extractYouTubeVideoId(source.url!));
-      if (videoId != null) {
-        final existing = findByYouTubeId(videoId);
-        if (existing != null) return existing;
+    final req = _newSong(id, title, artist, source, durationSeconds, key, capo, tags, favourite, notes, song,
+        analysis, audioSourcePath, keepAudio, maxImportMinutes);
+    final (existing, entryId, dir) = _addBegin(req);
+    if (existing != null) return existing;
+    try {
+      if (req.audioExt != null) {
+        _copyFileSync(req.audioSourcePath!, p.join(dir, 'audio${req.audioExt}'), req.limit,
+            follow: true, isCancelled: isCancelled);
       }
+      return _addFinish(req, entryId, dir);
+    } catch (_) {
+      _removeTree(dir);
+      rethrow;
     }
+  }
 
-    final entryId = id ?? generateId();
-    _validateId(entryId);
-    if (id != null &&
-        FileSystemEntity.typeSync(entryDir(entryId), followLinks: false) !=
-            FileSystemEntityType.notFound) {
-      throw LibraryError('already_exists', 'Library entry "$entryId" already exists');
+  /// [add] with an asynchronous audio copy: the event loop (the window) keeps running while a big
+  /// file is copied. Same checks, cap, cancel and clean-up as [add].
+  Future<LibraryEntry> addAsync({
+    String? id,
+    required String title,
+    String artist = '',
+    required SongSource source,
+    double? durationSeconds,
+    MusicalKey? key,
+    int capo = 0,
+    List<String> tags = const [],
+    bool favourite = false,
+    String notes = '',
+    Song? song,
+    AnalysisResult? analysis,
+    String? audioSourcePath,
+    bool keepAudio = true,
+    int? maxImportMinutes,
+    bool Function()? isCancelled,
+  }) async {
+    final req = _newSong(id, title, artist, source, durationSeconds, key, capo, tags, favourite, notes, song,
+        analysis, audioSourcePath, keepAudio, maxImportMinutes);
+    final (existing, entryId, dir) = _addBegin(req);
+    if (existing != null) return existing;
+    try {
+      if (req.audioExt != null) {
+        await _copyFileAsync(req.audioSourcePath!, p.join(dir, 'audio${req.audioExt}'), req.limit,
+            follow: true, isCancelled: isCancelled);
+      }
+      if (isCancelled?.call() == true) throw LibraryError('cancelled', 'Import cancelled');
+      return _addFinish(req, entryId, dir);
+    } catch (_) {
+      _removeTree(dir);
+      rethrow;
     }
-    final dir = prepareEntryDir(entryId);
+  }
 
-    String? audioFile;
+  _NewSong _newSong(
+    String? id,
+    String title,
+    String artist,
+    SongSource source,
+    double? durationSeconds,
+    MusicalKey? key,
+    int capo,
+    List<String> tags,
+    bool favourite,
+    String notes,
+    Song? song,
+    AnalysisResult? analysis,
+    String? audioSourcePath,
+    bool keepAudio,
+    int? maxImportMinutes,
+  ) {
+    // everything that can be refused is checked before the folder exists
+    if (id != null) _validateId(id);
+    String? ext;
     if (keepAudio && audioSourcePath != null && audioSourcePath.isNotEmpty) {
-      final ext = p.extension(audioSourcePath).toLowerCase();
+      ext = p.extension(audioSourcePath).toLowerCase();
       if (!supportedAudioExtensions.contains(ext)) {
         throw LibraryError('unsupported_audio', 'Unsupported audio extension: $ext');
       }
-      final bytes = readRegularBytes(audioSourcePath, maxBytes: _maxAudioCopyBytes, follow: true);
-      if (bytes == null) {
-        throw LibraryError('audio_unreadable', 'Could not read audio file: $audioSourcePath');
-      }
-      audioFile = 'audio$ext';
-      atomicPrivateWriteBytes(p.join(dir, audioFile), bytes, privateFolder: true);
     }
-
-    final normalizedTags = _normalizeTags(tags);
-    final resolvedKey = key ?? song?.key ?? analysis?.key?.key;
-    final resolvedCapo = capo != 0 ? capo : (song?.capo ?? 0);
-
-    final entry = LibraryEntry(
-      id: entryId,
-      title: title.trim().isEmpty ? 'Untitled' : title.trim(),
-      artist: artist.trim(),
+    return (
+      id: id,
+      title: title,
+      artist: artist,
       source: source,
-      addedAt: _clock().toUtc(),
       durationSeconds: durationSeconds,
-      key: resolvedKey,
-      capo: resolvedCapo,
-      tags: normalizedTags,
+      key: key,
+      capo: capo,
+      tags: tags,
       favourite: favourite,
       notes: notes,
-      audioFile: audioFile,
+      song: song,
+      analysis: analysis,
+      audioExt: ext,
+      audioSourcePath: audioSourcePath,
+      limit: debugAudioCopyLimitBytes ?? audioCopyLimitBytes(maxImportMinutes),
     );
+  }
 
-    _writeEntry(entry);
+  static String? _videoIdOf(SongSource source) {
+    // a YouTube video is in the library once, downloaded or recorded with Listen
+    if (source.kind != SourceKind.youtube && source.kind != SourceKind.capture) return null;
+    return source.videoId ?? (source.url == null ? null : extractYouTubeVideoId(source.url!));
+  }
+
+  /// Under the lock: the existing entry of the same video, or a new id and its (empty) folder.
+  (LibraryEntry?, String, String) _addBegin(_NewSong req) => lock(() {
+    final videoId = _videoIdOf(req.source);
+    if (videoId != null) {
+      final existing = findByYouTubeId(videoId);
+      if (existing != null) return (existing, existing.id, '');
+    }
+    final entryId = req.id ?? generateId();
+    if (FileSystemEntity.typeSync(entryDir(entryId), followLinks: false) != FileSystemEntityType.notFound) {
+      throw LibraryError('already_exists', 'Library entry "$entryId" already exists');
+    }
+    return (null, entryId, prepareEntryDir(entryId));
+  });
+
+  LibraryEntry _addFinish(_NewSong req, String entryId, String dir) => lock(() {
+    final videoId = _videoIdOf(req.source);
+    if (videoId != null) {
+      final existing = findByYouTubeId(videoId);
+      if (existing != null) {
+        // added meanwhile by another writer
+        _removeTree(dir);
+        return existing;
+      }
+    }
+    final song = req.song;
+    final analysis = req.analysis;
+    final entry = LibraryEntry(
+      id: entryId,
+      title: req.title.trim().isEmpty ? 'Untitled' : req.title.trim(),
+      artist: req.artist.trim(),
+      source: req.source,
+      addedAt: _clock().toUtc(),
+      durationSeconds: req.durationSeconds,
+      key: req.key ?? song?.key ?? analysis?.key?.key,
+      capo: req.capo != 0 ? req.capo : (song?.capo ?? 0),
+      tags: _normalizeTags(req.tags),
+      favourite: req.favourite,
+      notes: req.notes,
+      audioFile: req.audioExt == null ? null : 'audio${req.audioExt}',
+    );
     if (song != null) {
-      atomicPrivateWrite(p.join(dir, 'song.cho'), ChordPro.write(song), privateFolder: true);
+      _atomicWriteText(p.join(dir, 'song.cho'), ChordPro.write(song));
     }
     if (analysis != null) {
-      atomicPrivateWrite(
-        p.join(dir, 'analysis.json'),
-        '${const JsonEncoder.withIndent('  ').convert(analysis.toJson())}\n',
-        privateFolder: true,
-      );
+      _atomicWriteText(p.join(dir, 'analysis.json'), '${const JsonEncoder.withIndent('  ').convert(analysis.toJson())}\n');
     }
-
+    _writeEntry(entry);
     return entry;
-  }
+  });
 
   /// Registers an audio file already written inside [entryDir] (e.g. `audio.m4a`
   /// saved by the engine's `load` command).
-  LibraryEntry attachAudioFile(String id, String fileName, {double? durationSeconds}) {
+  LibraryEntry attachAudioFile(String id, String fileName, {double? durationSeconds}) => lock(() {
     final entry = _require(id);
-    if (fileName.contains('/') || fileName.contains('..') || !fileName.startsWith('audio.')) {
-      throw LibraryError('invalid_audio', 'Invalid audio filename: $fileName');
+    if (fileName.contains('/') ||
+        fileName.contains('\\') ||
+        fileName.contains('\x00') ||
+        fileName.contains('..') ||
+        !fileName.startsWith('audio.') ||
+        fileName.length > 64) {
+      final shown = fileName.length > 80 ? '${fileName.substring(0, 80)}…' : fileName;
+      throw LibraryError('invalid_audio', 'Invalid audio filename: ${jsonEncode(shown)}');
     }
     final ext = p.extension(fileName).toLowerCase();
     if (!supportedAudioExtensions.contains(ext)) {
@@ -920,9 +1334,9 @@ final class SongLibrary {
     );
     _writeEntry(updated);
     return updated;
-  }
+  });
 
-  LibraryEntry rename(String id, {String? title, String? artist}) {
+  LibraryEntry rename(String id, {String? title, String? artist}) => lock(() {
     final entry = _require(id);
     final nextTitle = title == null ? entry.title : title.trim();
     if (nextTitle.isEmpty) {
@@ -934,54 +1348,62 @@ final class SongLibrary {
     );
     _writeEntry(updated);
     return updated;
-  }
+  });
 
-  LibraryEntry setNotes(String id, String notes) {
+
+  LibraryEntry setNotes(String id, String notes) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(notes: notes);
     _writeEntry(updated);
     return updated;
-  }
+  });
 
-  LibraryEntry setTags(String id, List<String> tags) {
+
+  LibraryEntry setTags(String id, List<String> tags) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(tags: _normalizeTags(tags));
     _writeEntry(updated);
     return updated;
-  }
+  });
 
-  LibraryEntry addTag(String id, String tag) {
+
+  LibraryEntry addTag(String id, String tag) => lock(() {
     final entry = _require(id);
     return setTags(id, [...entry.tags, tag]);
-  }
+  });
 
-  LibraryEntry removeTag(String id, String tag) {
+
+  LibraryEntry removeTag(String id, String tag) => lock(() {
     final entry = _require(id);
     final drop = tag.trim().toLowerCase();
     return setTags(
       id,
       entry.tags.where((t) => t.toLowerCase() != drop).toList(),
     );
-  }
+  });
 
-  LibraryEntry setFavourite(String id, bool favourite) {
+
+  LibraryEntry setFavourite(String id, bool favourite) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(favourite: favourite);
     _writeEntry(updated);
     return updated;
-  }
+  });
 
-  LibraryEntry toggleFavourite(String id) {
+
+  LibraryEntry toggleFavourite(String id) => lock(() {
     final entry = _require(id);
     return setFavourite(id, !entry.favourite);
-  }
+  });
 
-  LibraryEntry markPlayed(String id) {
+
+  LibraryEntry markPlayed(String id) => lock(() {
     final entry = _require(id);
     final updated = entry.copyWith(lastPlayedAt: _clock().toUtc());
     _writeEntry(updated);
     return updated;
-  }
+  });
+
 
   /// Reads the entry's saved ChordPro sheet (`song.cho`), or `null` if absent.
   Song? readSong(String id) {
@@ -994,16 +1416,17 @@ final class SongLibrary {
   /// Writes [song] to `song.cho` atomically and syncs sounding key/capo in `entry.json`.
   ///
   /// When [song.key] is `null`, the entry's existing sounding key is preserved.
-  void writeSong(String id, Song song) {
+  void writeSong(String id, Song song) => lock(() {
     final entry = _require(id);
     final dir = entryDir(id);
-    atomicPrivateWrite(p.join(dir, 'song.cho'), ChordPro.write(song), privateFolder: true);
+    _atomicWriteText(p.join(dir, 'song.cho'), ChordPro.write(song));
     final updated = entry.copyWith(
       key: song.key ?? entry.key,
       capo: song.capo,
     );
     _writeEntry(updated);
-  }
+  });
+
 
   /// Reads the cached engine analysis (`analysis.json`), or `null`.
   AnalysisResult? readAnalysis(String id) {
@@ -1027,18 +1450,18 @@ final class SongLibrary {
   }
 
   /// Atomically writes [analysis] to `analysis.json`.
-  void writeAnalysis(String id, AnalysisResult analysis) {
+  void writeAnalysis(String id, AnalysisResult analysis) => lock(() {
     final entry = _require(id);
     final dir = entryDir(id);
-    atomicPrivateWrite(
+    _atomicWriteText(
       p.join(dir, 'analysis.json'),
       '${const JsonEncoder.withIndent('  ').convert(analysis.toJson())}\n',
-      privateFolder: true,
     );
     if (analysis.key != null && entry.key == null) {
       _writeEntry(entry.copyWith(key: analysis.key!.key));
     }
-  }
+  });
+
 
   /// Reads `practice.json` (defaults to [PracticeState] if missing).
   PracticeState readPractice(String id) {
@@ -1062,22 +1485,22 @@ final class SongLibrary {
   }
 
   /// Atomically writes [state] to `practice.json`.
-  void writePractice(String id, PracticeState state) {
+  void writePractice(String id, PracticeState state) => lock(() {
     _require(id);
     final dir = entryDir(id);
-    atomicPrivateWrite(
+    _atomicWriteText(
       p.join(dir, 'practice.json'),
       '${const JsonEncoder.withIndent('  ').convert(state.toJson())}\n',
-      privateFolder: true,
     );
-  }
+  });
+
 
   /// Full path to the entry's stored audio file, or `null` if none exists.
   String? audioFilePath(String id) {
     final entry = _require(id);
     final name = entry.audioFile;
-    if (name == null || name.isEmpty || name.contains('/')) return null;
-    final full = p.join(entryDir(id), name);
+    if (!validAudioFileName(name)) return null;
+    final full = p.join(entryDir(id), name!);
     if (FileSystemEntity.typeSync(full, followLinks: false) != FileSystemEntityType.file) {
       return null;
     }
@@ -1086,7 +1509,7 @@ final class SongLibrary {
 
   /// Removes the entry's audio file while keeping the chord sheet, analysis,
   /// metadata, and practice state ("remove audio, keep sheet").
-  LibraryEntry removeAudio(String id) {
+  LibraryEntry removeAudio(String id) => lock(() {
     final entry = _require(id);
     final audioPath = audioFilePath(id);
     if (audioPath != null) {
@@ -1099,7 +1522,8 @@ final class SongLibrary {
     final updated = entry.copyWith(clearAudioFile: true);
     _writeEntry(updated);
     return updated;
-  }
+  });
+
 
   /// Re-analyses an entry using [engine] (local audio file or YouTube URL),
   /// saving the new `analysis.json` and optionally updating `song.cho`.
@@ -1122,6 +1546,8 @@ final class SongLibrary {
       loaded = await engine.loadUrl(entry.source.url!, destDir: dir, maxSeconds: maxSeconds);
     } else if (entry.source.kind == SourceKind.file &&
         entry.source.originalPath != null &&
+        // dart:io cuts a path at a NUL: never look up (or load) a shortened path
+        !entry.source.originalPath!.contains('\x00') &&
         FileSystemEntity.typeSync(entry.source.originalPath!, followLinks: true) ==
             FileSystemEntityType.file) {
       loaded = await engine.loadFile(entry.source.originalPath!, destDir: dir, maxSeconds: maxSeconds);
@@ -1130,21 +1556,29 @@ final class SongLibrary {
     }
 
     final analysis = await engine.analyse(capture: capture);
-    writeAnalysis(id, analysis);
-
-    var updated = _require(id).copyWith(
-      durationSeconds: loaded.duration,
-      key: analysis.key?.key ?? entry.key,
-    );
-    if (loaded.audioPath.isNotEmpty) {
-      final canonicalDir = _canonicalPath(dir);
-      final canonicalAudio = _canonicalPath(loaded.audioPath);
-      if (p.isWithin(canonicalDir, canonicalAudio)) {
-        chmodPath(canonicalAudio, 0x180);
-        updated = updated.copyWith(audioFile: p.basename(canonicalAudio));
+    var updated = lock(() {
+      writeAnalysis(id, analysis);
+      var next = _require(id).copyWith(
+        durationSeconds: loaded.duration,
+        // no key found: keep the entry's key as it is now (an edit during the analysis stays),
+        // not the one read before the await
+        key: analysis.key?.key,
+      );
+      if (loaded.audioPath.isNotEmpty) {
+        final canonicalDir = _canonicalPath(dir);
+        final canonicalAudio = _canonicalPath(loaded.audioPath);
+        final name = p.basename(canonicalAudio);
+        // only the folder's own regular audio.* file is recorded (never song.cho, a subfolder …)
+        if (p.dirname(canonicalAudio) == canonicalDir &&
+            validAudioFileName(name) &&
+            FileSystemEntity.typeSync(canonicalAudio, followLinks: false) == FileSystemEntityType.file) {
+          chmodPath(canonicalAudio, 0x180);
+          next = next.copyWith(audioFile: name);
+        }
       }
-    }
-    _writeEntry(updated);
+      _writeEntry(next);
+      return next;
+    });
 
     if (updateSheet) {
       final generated = Simplifier.fromTimeline(
@@ -1197,7 +1631,7 @@ final class SongLibrary {
   /// If an older trashed copy with the same [id] already exists, the older copy
   /// is preserved under a unique name (`<id>_2`, `<id>_3`, ...) instead of being
   /// permanently deleted.
-  void delete(String id) {
+  void delete(String id) => lock(() {
     _require(id);
     _ensureTrash();
     final src = entryDir(id);
@@ -1207,10 +1641,14 @@ final class SongLibrary {
       Directory(dst).renameSync(archived);
     }
     Directory(src).renameSync(dst);
-  }
+  });
+
 
   /// Restores a previously deleted entry from `.trash/<id>/`.
-  LibraryEntry undoDelete(String id) {
+  ///
+  /// A trashed folder without a readable `entry.json` stays in the trash; when `entry.json`
+  /// cannot be written after the move, the folder goes back into the trash.
+  LibraryEntry undoDelete(String id) => lock(() {
     _validateId(id);
     final src = _trashEntryDir(id);
     if (FileSystemEntity.typeSync(src, followLinks: false) != FileSystemEntityType.directory) {
@@ -1221,38 +1659,51 @@ final class SongLibrary {
       throw LibraryError('already_exists', 'Entry "$id" already exists in library');
     }
     final trashed = _readEntryFromDir(src, folderId: id);
-    if (trashed != null && (trashed.source.kind == SourceKind.youtube || trashed.source.kind == SourceKind.capture)) {
-      final videoId =
-          trashed.source.videoId ??
-          (trashed.source.url == null ? null : extractYouTubeVideoId(trashed.source.url!));
-      if (videoId != null && findByYouTubeId(videoId) != null) {
-        throw LibraryError(
-          'duplicate_youtube',
-          'An active library entry for YouTube video "$videoId" already exists',
-        );
-      }
+    if (trashed == null) {
+      // never move a broken folder into the library
+      throw LibraryError('not_found', 'Trashed entry "$id" is unreadable');
+    }
+    final videoId = _videoIdOf(trashed.source);
+    if (videoId != null && findByYouTubeId(videoId) != null) {
+      throw LibraryError(
+        'duplicate_youtube',
+        'An active library entry for YouTube video "$videoId" already exists',
+      );
     }
     Directory(src).renameSync(dst);
-    final restored = _require(id);
-    // Ensure entry.json id matches folder id if restored from an archived trash slot.
-    _writeEntry(restored);
-    return restored;
-  }
+    try {
+      final restored = _require(id);
+      // Ensure entry.json id matches folder id if restored from an archived trash slot.
+      _writeEntry(restored);
+      return restored;
+    } catch (_) {
+      // not restored after all: back into the trash, so a later undo can try again
+      try {
+        if (FileSystemEntity.typeSync(src, followLinks: false) == FileSystemEntityType.notFound) {
+          Directory(dst).renameSync(src);
+        }
+      } on FileSystemException {
+        // keep the first error
+      }
+      rethrow;
+    }
+  });
 
   /// Lists entries currently in the trash folder.
   List<LibraryEntry> listTrash() => _allEntries(trashDir);
 
   /// Permanently removes one entry from the trash folder.
-  void purgeFromTrash(String id) {
+  void purgeFromTrash(String id) => lock(() {
     _validateId(id);
     final target = _trashEntryDir(id);
     if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.directory) {
       Directory(target).deleteSync(recursive: true);
     }
-  }
+  });
+
 
   /// Permanently removes all entries in the trash folder.
-  void emptyTrash() {
+  void emptyTrash() => lock(() {
     if (FileSystemEntity.typeSync(trashDir, followLinks: false) !=
         FileSystemEntityType.directory) {
       return;
@@ -1260,7 +1711,8 @@ final class SongLibrary {
     for (final entity in Directory(trashDir).listSync(followLinks: false)) {
       entity.deleteSync(recursive: true);
     }
-  }
+  });
+
 
   /// Exports [id] into [destDir]: writes `<safe-title>.cho` if a sheet exists,
   /// and copies the audio file ONLY when [includeAudio] is `true` and the entry's
@@ -1269,6 +1721,10 @@ final class SongLibrary {
   /// Appends `-2`, `-3`, ... when the target filename already exists in [destDir].
   ExportResult exportEntry(String id, String destDir, {bool includeAudio = false}) {
     final entry = _require(id);
+    if (destDir.isEmpty || destDir.contains('\x00')) {
+      // dart:io cuts a path at a NUL: the files would land in another folder
+      throw LibraryError('invalid_path', 'Invalid export folder');
+    }
     Directory(destDir).createSync(recursive: true);
     final baseName = _safeFileStem(entry.title);
 
@@ -1294,15 +1750,18 @@ final class SongLibrary {
     String? chordProPath;
     if (song != null) {
       chordProPath = p.join(destDir, '$stem.cho');
-      atomicPrivateWrite(chordProPath, ChordPro.write(song));
+      _atomicWriteText(chordProPath, ChordPro.write(song), privateFolder: false);
     }
 
     String? exportedAudio;
     if (srcAudio != null && audioExt != null) {
-      final bytes = readRegularBytes(srcAudio, maxBytes: _maxAudioCopyBytes, follow: false);
-      if (bytes != null) {
-        exportedAudio = p.join(destDir, '$stem$audioExt');
-        atomicPrivateWriteBytes(exportedAudio, bytes);
+      final target = p.join(destDir, '$stem$audioExt');
+      try {
+        // streamed, up to the longest import (120 min)
+        _copyFileSync(srcAudio, target, audioCopyLimitBytes(_maxImportMinutes), follow: false, privateFolder: false);
+        exportedAudio = target;
+      } on LibraryError {
+        // the sheet is exported anyway
       }
     }
 
@@ -1390,10 +1849,18 @@ final class SongLibrary {
         .replaceAll(RegExp(r'\s+'), '_')
         .replaceAll(RegExp(r'^[_.\s]+|[_.\s]+$'), '');
     if (cleaned.isEmpty) return 'song';
-    final runes = cleaned.runes.toList();
-    if (runes.length > 64) {
-      cleaned = String.fromCharCodes(runes.sublist(0, 64));
+    // at most 64 characters and 120 UTF-8 bytes (whole characters): with the extension, the
+    // "-2" suffix and the staging name's ".<pid>.<random>.tmp" it stays under NAME_MAX (255 bytes)
+    final out = StringBuffer();
+    var count = 0, bytes = 0;
+    for (final r in cleaned.runes) {
+      final size = r < 0x80 ? 1 : r < 0x800 ? 2 : r < 0x10000 ? 3 : 4;
+      if (count == 64 || bytes + size > 120) break;
+      out.writeCharCode(r);
+      count++;
+      bytes += size;
     }
-    return cleaned;
+    cleaned = out.toString().replaceAll(RegExp(r'[_.\s]+$'), '');
+    return cleaned.isEmpty ? 'song' : cleaned;
   }
 }

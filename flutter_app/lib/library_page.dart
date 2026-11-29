@@ -9,6 +9,7 @@ import 'core_bridge.dart';
 import 'home.dart' show Section, askText;
 import 'labels.dart';
 import 'model.dart';
+import 'notes_export.dart';
 import 'pdf_export.dart';
 import 'theme.dart';
 
@@ -26,6 +27,7 @@ class LibraryPage extends StatefulWidget {
     required this.onTakeText,
     required this.onSetting,
     required this.onHelp,
+    this.onOpenFile,
   });
   final ChordsModel model;
   final void Function(String key, Object? value) onSetting;
@@ -35,6 +37,9 @@ class LibraryPage extends StatefulWidget {
   final Future<void> Function() onPaste;
   final Future<void> Function(String text) onTakeText;
   final VoidCallback onHelp;
+
+  /// "Open audio file…" (Ctrl+O): the desktop's file chooser.
+  final Future<void> Function()? onOpenFile;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -74,19 +79,46 @@ class _LibraryPageState extends State<LibraryPage> {
 
   bool get _hasYouTubeInput => findYouTubeUrl(widget.askField.text) != null;
 
-  void _askOrImport() {
-    final words = widget.askField.text.trim();
-    if (words.isEmpty || model.busy) return;
-    // Smart input: YouTube links (and other URLs) go through takeText so valid
-    // YouTube links import immediately and invalid URLs explain why.
+  static bool _isLink(String words) => findYouTubeUrl(words) != null || isYouTubeHostUrl(words) || RegExp(r'^https?://', caseSensitive: false).hasMatch(words);
+
+  /// Smart input: YouTube links (and other URLs) go through takeText so valid YouTube links
+  /// import immediately and invalid URLs explain why.
+  void _importLink(String words) {
     final yt = findYouTubeUrl(words);
     if (yt != null) {
       widget.askField.clear();
       unawaited(widget.onTakeText(yt));
       return;
     }
-    if (isYouTubeHostUrl(words) || RegExp(r'^https?://', caseSensitive: false).hasMatch(words)) {
-      unawaited(widget.onTakeText(words));
+    unawaited(widget.onTakeText(words));
+  }
+
+  /// Enter in the quick-add field: a link imports; plain words only search the library. Asking
+  /// the AI (which may cost tokens) needs the button: Enter here never sends anything to an AI.
+  void _enter() {
+    final words = widget.askField.text.trim();
+    if (words.isEmpty || model.busy) return;
+    if (_isLink(words)) {
+      _importLink(words);
+      return;
+    }
+    search.text = words;
+    model.setQuery(words);
+    if (model.aiPossible) {
+      model.notice(tr('Enter searches your library. To look the song up, press Ask AI.'), action: tr('Ask AI'), onAction: () => unawaited(model.askAiForSong(words)));
+    }
+  }
+
+  /// The button: Import for a link, else Ask AI (an explicit click).
+  void _go() {
+    final words = widget.askField.text.trim();
+    if (words.isEmpty || model.busy) return;
+    if (_isLink(words)) {
+      _importLink(words);
+      return;
+    }
+    if (!model.aiPossible) {
+      model.notice(tr('Ask AI is off. Turn it on in Settings › AI.'));
       return;
     }
     unawaited(model.askAiForSong(words));
@@ -170,13 +202,6 @@ class _LibraryPageState extends State<LibraryPage> {
                   ],
                 ),
               ),
-              const SizedBox(width: AppSpace.sm),
-              OutlinedButton.icon(
-                key: const ValueKey('library-help'),
-                onPressed: widget.onHelp,
-                icon: const Icon(Icons.help_outline, size: 18),
-                label: Text(tr('Help')),
-              ),
             ],
           ),
         ),
@@ -256,24 +281,25 @@ class _LibraryPageState extends State<LibraryPage> {
                   const SizedBox(height: AppSpace.md),
                   LayoutBuilder(
                     builder: (context, box) {
-                      final isYt = _hasYouTubeInput;
+                      final ai = model.aiPossible;
+                      final link = _hasYouTubeInput || !ai;
                       final field = TextField(
                         key: const ValueKey('ask-field'),
                         controller: widget.askField,
                         focusNode: askFocus,
                         enabled: !model.busy,
-                        onSubmitted: (_) => _askOrImport(),
+                        onSubmitted: (_) => _enter(),
                         decoration: InputDecoration(
-                          hintText: tr('Paste a YouTube link, or type title and artist for Ask AI…'),
-                          prefixIcon: Icon(isYt ? Icons.ondemand_video_outlined : Icons.auto_awesome_outlined, size: 18),
+                          hintText: ai ? tr('Paste a YouTube link, or type title and artist for Ask AI…') : tr('Paste a YouTube link…'),
+                          prefixIcon: Icon(link ? Icons.ondemand_video_outlined : Icons.auto_awesome_outlined, size: 18),
                           suffixIcon: MicButton(appId: 'com.maprisma.Chords', tr: tr, controller: widget.askField, focusNode: askFocus, enabled: !model.busy),
                         ),
                       );
                       final go = FilledButton.icon(
                         key: const ValueKey('ask-go'),
-                        onPressed: model.busy ? null : _askOrImport,
-                        icon: Icon(isYt ? Icons.download : Icons.auto_awesome_outlined, size: 18),
-                        label: Text(isYt ? tr('Import') : tr('Ask AI')),
+                        onPressed: model.busy ? null : _go,
+                        icon: Icon(link ? Icons.download : Icons.auto_awesome_outlined, size: 18),
+                        label: Text(link ? tr('Import') : tr('Ask AI')),
                       );
                       if (box.maxWidth < 300 * MediaQuery.textScalerOf(context).scale(1)) {
                         return Column(
@@ -294,12 +320,28 @@ class _LibraryPageState extends State<LibraryPage> {
                       );
                     },
                   ),
+                  // what pressing Ask AI costs, right where it is pressed (the Ask AI page has the long hint)
+                  if (_aiHint() case final hint?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: AppSpace.xs, left: AppSpace.xs),
+                      child: Text(hint, key: const ValueKey('ask-field-hint'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                    ),
                   const SizedBox(height: AppSpace.md),
                   Wrap(
                     spacing: AppSpace.sm,
                     runSpacing: AppSpace.sm,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      if (widget.onOpenFile != null)
+                        Tooltip(
+                          message: tr('Choose an audio file or chord sheet to import (Ctrl+O)'),
+                          child: FilledButton.tonalIcon(
+                            key: const ValueKey('open-file'),
+                            onPressed: () => unawaited(widget.onOpenFile!()),
+                            icon: const Icon(Icons.folder_open_outlined, size: 18),
+                            label: Text(tr('Open audio file…')),
+                          ),
+                        ),
                       Tooltip(
                         message: tr('Paste a YouTube link, audio file path or chord sheet (Ctrl+V)'),
                         child: FilledButton.tonalIcon(
@@ -326,29 +368,24 @@ class _LibraryPageState extends State<LibraryPage> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: AppSpace.xs),
-                  Row(
-                    children: [
-                      Checkbox(
-                        key: const ValueKey('keep-audio'),
-                        visualDensity: VisualDensity.compact,
-                        value: widget.settings['keep_audio'] != false,
-                        onChanged: (v) => widget.onSetting('keep_audio', v ?? true),
-                      ),
-                      Expanded(
-                        child: Text(
-                          tr('Keep a copy of dropped audio in the library'),
-                          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
+                  // "Keep a copy of dropped audio" is one setting: Settings › Practice and export
                 ],
               ),
       ),
     );
+  }
+
+  /// Under the quick-add field while its button says Ask AI: where the title goes and what it
+  /// costs; null when the button imports.
+  String? _aiHint() {
+    final words = widget.askField.text.trim();
+    if (words.isEmpty || !model.aiEnabled || _isLink(words)) return null;
+    final helper = model.aiHelperInUse;
+    if (helper == null) return null;
+    final name = ChordsModel.helperName(helper);
+    return ChordsModel.helperIsLocal(helper)
+        ? trf('Ask AI runs on this PC with {0}.', [name])
+        : trf('Ask AI sends the title to {0} and uses its tokens. Enter only searches your library.', [name]);
   }
 
   /// Listen: a live level meter, the time, Stop and Cancel.
@@ -543,11 +580,12 @@ class _LibraryPageState extends State<LibraryPage> {
           },
         ),
         const SizedBox(height: AppSpace.sm),
-        Wrap(
+        // only the filters that can match something (none on an empty library)
+        if (model.allKinds.isNotEmpty || model.favourites || model.source != null) Wrap(
           spacing: AppSpace.xs,
           runSpacing: AppSpace.xs,
           children: [
-            FilterChip(
+            if (model.hasFavourites || model.favourites) FilterChip(
               key: const ValueKey('filter-favourites'),
               visualDensity: VisualDensity.compact,
               avatar: const Icon(Icons.star_outline, size: 15),
@@ -556,7 +594,7 @@ class _LibraryPageState extends State<LibraryPage> {
               onSelected: (v) => model.setFilter(favourites: v),
             ),
             for (final k in SourceKind.values)
-              FilterChip(
+              if (model.allKinds.contains(k) || model.source == k) FilterChip(
                 key: ValueKey('filter-${k.name}'),
                 visualDensity: VisualDensity.compact,
                 avatar: Icon(sourceIcon(k), size: 15),
@@ -592,10 +630,19 @@ class _LibraryPageState extends State<LibraryPage> {
                 Text(filtering ? tr('No song matches.') : tr('No songs yet.'), style: text.titleSmall),
                 const SizedBox(height: AppSpace.xs),
                 Text(
-                  filtering ? tr('Clear the search or the filters to see all songs.') : tr('Drop an audio file above, paste a YouTube link or a chord sheet, or ask the AI.'),
+                  filtering ? tr('Clear the search or the filters to see all songs.') : (model.aiPossible ? tr('Drop an audio file above, paste a YouTube link or a chord sheet, or ask the AI.') : tr('Drop an audio file above, or paste a YouTube link or a chord sheet.')),
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   textAlign: TextAlign.center,
                 ),
+                if (!filtering && widget.onOpenFile != null) ...[
+                  const SizedBox(height: AppSpace.md),
+                  OutlinedButton.icon(
+                    key: const ValueKey('empty-open-file'),
+                    onPressed: () => unawaited(widget.onOpenFile!()),
+                    icon: const Icon(Icons.folder_open_outlined, size: 18),
+                    label: Text(tr('Choose a file')),
+                  ),
+                ],
               ],
             ),
           )
@@ -638,9 +685,21 @@ class _LibraryPageState extends State<LibraryPage> {
       case 'favourite':
         model.toggleFavourite(e.id);
       case 'reanalyse':
-        await model.reanalyse(e.id);
+        // a hand-edited sheet: keep it (timing, key and solos only) or replace it
+        bool? replace;
+        if (model.sheetEdited(e.id)) {
+          replace = await showDialog<bool>(context: context, builder: (_) => const ReplaceSheetDialog());
+          if (replace == null || !mounted) return;
+        }
+        await model.reanalyse(e.id, replaceSheet: replace);
       case 'remove-audio':
-        model.removeAudio(e.id);
+        if (!mounted) return;
+        final ok = await showDialog<bool>(context: context, builder: (_) => RemoveAudioDialog(title: e.title, bytes: model.audioBytes(e.id)));
+        if (ok == true) model.removeAudio(e.id);
+      case 'export-notes':
+        await model.open(e.id);
+        if (!mounted || model.currentId != e.id) return;
+        await chooseNotesInstrument(context, model, widget.settings);
       case 'export':
         await model.open(e.id);
         if (!mounted) return;
@@ -714,7 +773,11 @@ class SongRow extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(e.title.isEmpty ? tr('Untitled') : e.title, style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        Tooltip(
+                          message: [e.title.isEmpty ? tr('Untitled') : e.title, if (e.artist.isNotEmpty) e.artist].join(' — '),
+                          waitDuration: const Duration(milliseconds: 600),
+                          child: Text(e.title.isEmpty ? tr('Untitled') : e.title, style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
                         if (facts.isNotEmpty) ...[
                           const SizedBox(height: 2),
                           Text(facts.join(' · '), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -770,7 +833,7 @@ class SongRow extends StatelessWidget {
                       return [
                         _item('open', Icons.article_outlined, tr('Open sheet')),
                         _item('practice', Icons.play_circle_outline, tr('Practice')),
-                        if (canReanalyse) _item('reanalyse', Icons.refresh, tr('Reanalyse')),
+                        if (canReanalyse) _item('reanalyse', Icons.refresh, tr('Find the chords again')),
                         if (hasVideoUrl) _item('open-video', Icons.smart_display_outlined, tr('Open original video')),
                         const PopupMenuDivider(),
                         _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
@@ -778,6 +841,7 @@ class SongRow extends StatelessWidget {
                         _item('favourite', e.favourite ? Icons.star : Icons.star_outline, e.favourite ? tr('Remove from favourites') : tr('Add to favourites')),
                         if (e.hasAudio) _item('remove-audio', Icons.music_off_outlined, tr('Remove audio, keep sheet')),
                         _item('export', Icons.picture_as_pdf_outlined, tr('Export PDF and ChordPro')),
+                        if (e.hasAudio) _item('export-notes', Icons.queue_music_outlined, tr('Export notes PDF…')),
                         const PopupMenuDivider(),
                         PopupMenuItem(
                           key: const ValueKey('menu-delete'),
@@ -885,6 +949,49 @@ class _PasteChordsDialogState extends State<PasteChordsDialog> {
     actions: [
       TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Cancel'))),
       FilledButton(key: const ValueKey('paste-ok'), onPressed: () => Navigator.pop(context, text.text), child: Text(tr('Open in the editor'))),
+    ],
+  );
+}
+
+/// "Find the chords again" on a hand-edited sheet: keep it (only timing, key and solos are new)
+/// or replace it with a new sheet from the recording. true: replace, false: keep, null: cancel.
+class ReplaceSheetDialog extends StatelessWidget {
+  const ReplaceSheetDialog({super.key});
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(tr('Replace your edited chords?')),
+    content: SizedBox(
+      width: 440,
+      child: Text(tr('This sheet was edited. Finding the chords again makes a new sheet from the recording. Keep your sheet and only update the timing, key and solos, or replace it?')),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Cancel'))),
+      OutlinedButton(key: const ValueKey('reanalyse-replace'), onPressed: () => Navigator.pop(context, true), child: Text(tr('Replace the sheet'))),
+      FilledButton(key: const ValueKey('reanalyse-keep'), onPressed: () => Navigator.pop(context, false), child: Text(tr('Keep my sheet'))),
+    ],
+  );
+}
+
+/// "Remove audio, keep sheet" cannot be undone: it asks first, with the room it frees.
+class RemoveAudioDialog extends StatelessWidget {
+  const RemoveAudioDialog({super.key, required this.title, required this.bytes});
+  final String title;
+  final int bytes;
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(trf('Remove the audio of “{0}”?', [title.isEmpty ? tr('Untitled') : title])),
+    content: SizedBox(
+      width: 440,
+      child: Text(trf('The sheet stays, and {0} are freed. Practice then plays a click track, and “Find the chords again” needs the original file or link. This cannot be undone.', [sizeLabel(bytes)])),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Cancel'))),
+      FilledButton(
+        key: const ValueKey('remove-audio-ok'),
+        style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error, foregroundColor: Theme.of(context).colorScheme.onError),
+        onPressed: () => Navigator.pop(context, true),
+        child: Text(tr('Remove audio')),
+      ),
     ],
   );
 }

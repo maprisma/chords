@@ -910,24 +910,61 @@ Future<int> folderSize(String folder, {int maxEntries = 2000}) async {
   return total;
 }
 
+/// One Ask, from the helper look-up to the answer ([AskRunner.begin] … [AskRunner.end]).
+/// [AskRunner.cancel] marks the session that is running; a cancel while nothing runs is
+/// forgotten, so it never stops a later Ask.
+final class AskSession {
+  AskSession._();
+  var _cancelled = false;
+  bool get cancelled => _cancelled;
+}
+
 /// Runs one Ask at a time in a private directory bounded by time, output, and disk.
 final class AskRunner {
-  AskRunner({required this.home, required this.environment});
+  AskRunner({
+    required this.home,
+    required this.environment,
+    this.debugLocalLlmPort,
+    this.debugPortIsTrusted,
+  });
 
   final String home;
   final Map<String, String> environment;
 
+  /// Tests only: the loopback port a direct local LLM Ask (`llama:` / `ollama:`) connects to
+  /// instead of 8080 / 11434, and the check that the port's listener is trusted
+  /// ([portIsTrusted] when null).
+  final int? debugLocalLlmPort;
+  final bool? Function(int port)? debugPortIsTrusted;
+
   Process? _running;
   Socket? _activeSocket;
-  var _cancelled = false;
+  AskSession? _session;
+  bool get _cancelled => _session?._cancelled ?? false;
   var _busy = false;
   bool get busy => _busy;
+
+  /// Starts an Ask's session before anything is awaited (e.g. the helper look-up), so a
+  /// [cancel] in that time stops this Ask instead of being lost. Throws while another Ask runs.
+  /// Always pair with [end].
+  AskSession begin() {
+    if (_busy) throw AskError('another Ask is running');
+    _busy = true;
+    return _session = AskSession._();
+  }
+
+  /// Ends [session] (nothing when it is not the running one).
+  void end(AskSession session) {
+    if (!identical(_session, session)) return;
+    _session = null;
+    _busy = false;
+  }
 
   final owned = <String, (LocalModel, String?)>{};
   Future<void> _unloading = Future.value();
 
   void cancel() {
-    _cancelled = true;
+    _session?._cancelled = true;
     final proc = _running;
     if (proc != null) _killGroup(proc);
     _activeSocket?.destroy();
@@ -943,11 +980,13 @@ final class AskRunner {
     String prompt, {
     Duration timeout = askTimeout,
     bool web = false,
+    AskSession? session,
   }) async {
-    if (_busy) throw AskError('another Ask is running');
-    _busy = true;
-    _cancelled = false;
+    final own = session == null;
+    final current = session ?? begin();
+    if (!identical(current, _session)) throw AskError('another Ask is running');
     try {
+      if (current.cancelled) throw AskError('cancelled');
       if (helperId.startsWith('llama:') || helperId.startsWith('ollama:')) {
         return await _runDirectLocalLlm(helperId, prompt, timeout);
       }
@@ -985,7 +1024,7 @@ final class AskRunner {
         if (local != null) await _remember(local, before);
       }
     } finally {
-      _busy = false;
+      if (own) end(current);
     }
   }
 
@@ -1181,8 +1220,11 @@ final class AskRunner {
         throw AskError('the answer is too long');
       }
       String text;
-      if (FileSystemEntity.typeSync(answerFile, followLinks: false) !=
-          FileSystemEntityType.notFound) {
+      // only a helper that was given {answer} writes its answer there; any other's stdout counts
+      final usesAnswerFile = catalog == null && helper.argv.contains('{answer}');
+      if (usesAnswerFile &&
+          FileSystemEntity.typeSync(answerFile, followLinks: false) !=
+              FileSystemEntityType.notFound) {
         final bytes = readRegularBytes(answerFile, maxBytes: maxAnswerBytes, follow: false);
         if (bytes == null) {
           throw AskError('the answer file is not a regular file within the size limit');
@@ -1191,10 +1233,14 @@ final class AskRunner {
       } else {
         text = utf8.decode(out.takeBytes(), allowMalformed: true);
       }
-      if (code != 0 && text.trim().isEmpty) {
+      if (code != 0) {
+        // a failing helper often prints its error (auth, rate limit, usage) on stdout: never an answer
         var tail = utf8.decode(errTail, allowMalformed: true).trim();
+        if (tail.isEmpty) tail = text.trim();
+        // an empty (or half-written) answer file must not hide the error the helper printed
+        if (tail.isEmpty) tail = utf8.decode(out.takeBytes(), allowMalformed: true).trim();
         if (tail.length > 400) tail = tail.substring(tail.length - 400);
-        throw AskError(tail.isEmpty ? 'exit $code' : tail);
+        throw AskError(tail.isEmpty ? 'exit $code' : 'exit $code: $tail');
       }
       return text;
     } on ProcessException catch (e) {
@@ -1213,9 +1259,9 @@ final class AskRunner {
     final isOllama = helperId.startsWith('ollama:');
     final model = helperId.substring(isOllama ? 7 : 6);
     if (!_name.hasMatch(model)) throw AskError('unknown local model');
-    final port = isOllama ? 11434 : 8080;
+    final port = debugLocalLlmPort ?? (isOllama ? 11434 : 8080);
     const host = '127.0.0.1';
-    if (portIsTrusted(port) != true) {
+    if ((debugPortIsTrusted ?? portIsTrusted)(port) != true) {
       throw AskError('the local LLM server on port $port is not running');
     }
     final path = isOllama ? '/api/chat' : '/v1/chat/completions';
@@ -1265,6 +1311,9 @@ final class AskRunner {
       socket?.destroy();
       _activeSocket = null;
     }
+    // cancel() destroys the socket: the read loop then just ends (no error), so the partial
+    // reply must not be parsed as an answer or reported as an invalid reply
+    if (_cancelled) throw AskError('cancelled');
     final bytes = reply.takeBytes();
     var split = -1;
     for (var i = 0; i + 3 < bytes.length; i++) {
@@ -1284,7 +1333,12 @@ final class AskRunner {
       if (un == null) throw AskError('invalid chunked reply from local LLM');
       body = un;
     }
-    final decoded = jsonDecode(utf8.decode(body, allowMalformed: true));
+    Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(body, allowMalformed: true));
+    } on FormatException {
+      throw AskError('invalid JSON reply from local LLM');
+    }
     if (decoded is! Map) throw AskError('invalid JSON reply from local LLM');
     String? content;
     if (isOllama) {

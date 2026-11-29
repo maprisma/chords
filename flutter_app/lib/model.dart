@@ -2,9 +2,12 @@
 // and the practice player. Pages listen to it; the practice clock has its own notifier so the
 // 30 ms position ticks only redraw the practice page.
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
+import 'dart:math' show max, min;
 
 import 'package:flutter/foundation.dart';
+import 'package:maprisma_core_kit/ai.dart' show resolveSharedHelper;
 import 'package:path/path.dart' as p;
 
 import 'core_bridge.dart';
@@ -39,10 +42,13 @@ class ImportJob {
 
 /// A snack bar message, optionally with one action (Undo, Listen instead).
 class Notice {
-  const Notice(this.text, {this.action, this.onAction});
+  const Notice(this.text, {this.action, this.onAction, this.sticky = false});
   final String text;
   final String? action;
   final VoidCallback? onAction;
+
+  /// Stays until it is closed (an import that failed).
+  final bool sticky;
 }
 
 /// How the sheet is shown: transposed (the sound moves), a capo ([capo] null: the song's own),
@@ -205,6 +211,8 @@ class ChordsModel extends ChangeNotifier {
       // the trash stays until next time
     }
     refresh();
+    // Ask AI's automatic state needs to know whether a helper is ready
+    unawaited(refreshAiHelpers());
   }
 
   final ChordsServices services;
@@ -240,10 +248,17 @@ class ChordsModel extends ChangeNotifier {
   int diskUsage = 0;
   Set<String> allTags = {};
 
+  /// The kinds of song in the library (its filter chips show only these).
+  Set<SourceKind> allKinds = {};
+  bool hasFavourites = false;
+
   void refresh() {
     try {
       // a tag nobody has any more stops filtering first
-      allTags = {for (final e in library.list()) ...e.tags};
+      final all = library.list();
+      allTags = {for (final e in all) ...e.tags};
+      allKinds = {for (final e in all) e.source.kind};
+      hasFavourites = all.any((e) => e.favourite);
       if (tag != null && !allTags.contains(tag)) tag = null;
       final importing = job?.entryId;
       entries = [
@@ -253,6 +268,8 @@ class ChordsModel extends ChangeNotifier {
       diskUsage = library.totalSizeBytes();
     } on Object {
       entries = [];
+      allKinds = {};
+      hasFavourites = false;
     }
     notifyListeners();
   }
@@ -264,15 +281,11 @@ class ChordsModel extends ChangeNotifier {
 
   void setSort(LibrarySort s) {
     sort = s;
-    try {
-      services.settings.set('library_sort', switch (s) {
-        LibrarySort.titleAsc || LibrarySort.titleDesc => 'title',
-        LibrarySort.lastPlayedDesc => 'lastPlayed',
-        _ => 'added',
-      });
-    } on Object {
-      // shown sorted anyway
-    }
+    _save('library_sort', switch (s) {
+      LibrarySort.titleAsc || LibrarySort.titleDesc => 'title',
+      LibrarySort.lastPlayedDesc => 'lastPlayed',
+      _ => 'added',
+    });
     refresh();
   }
 
@@ -288,8 +301,45 @@ class ChordsModel extends ChangeNotifier {
   // --- notices --------------------------------------------------------------------------------
   final _notices = StreamController<Notice>.broadcast();
   Stream<Notice> get notices => _notices.stream;
-  void notice(String text, {String? action, VoidCallback? onAction}) {
-    if (!_notices.isClosed) _notices.add(Notice(text, action: action, onAction: onAction));
+  /// A setting the model saved itself (Practice and Sheet toggles, the zoom, the token hint's
+  /// "Don't show again"): the window reads its settings again, so Settings shows what is saved.
+  void Function(String key)? onSettingSaved;
+
+  /// Saves [key]; false when it cannot be saved (the value then holds for this session).
+  bool _save(String key, Object? value) {
+    try {
+      services.settings.set(key, value);
+    } on Object {
+      return false;
+    }
+    onSettingSaved?.call(key);
+    return true;
+  }
+
+  /// [key] saved (also from a page without the model's setters, the Timeline's tooltips).
+  bool saveSetting(String key, Object? value) => _save(key, value);
+
+  void notice(String text, {String? action, VoidCallback? onAction, bool sticky = false}) {
+    if (!_notices.isClosed) _notices.add(Notice(text, action: action, onAction: onAction, sticky: sticky));
+  }
+
+  /// The window is hidden (Esc, Ctrl+W, the close button while an import runs, the bar's
+  /// toggle): an import that ends tells the desktop, as nobody sees the in-window notice.
+  bool windowHidden = false;
+
+  void _tellHidden(String summary, String body) {
+    if (!windowHidden || _disposed) return;
+    unawaited(services.notify(summary, body).catchError((Object _) => false));
+  }
+
+  /// An import that failed: the notice stays until closed, and the desktop hears of it while
+  /// the window is hidden.
+  void _importFailed(String label, Object e) {
+    final why = errorText(e);
+    // too long: the way out is Settings › Maximum import length
+    final long = _tooLong(e);
+    notice(why, action: long ? tr('Open Settings') : null, onAction: long ? () => onOpenPage?.call('settings') : null, sticky: true);
+    _tellHidden(trf('“{0}” could not be imported', [label]), why);
   }
 
   /// Something asks the window to open a page (after an import: the sheet).
@@ -397,13 +447,19 @@ class ChordsModel extends ChangeNotifier {
 
   /// A dropped or chosen file: audio is imported, a chord sheet opened as text.
   Future<void> importFile(String path, {bool? keepAudio}) async {
+    // dart:io cuts a path at a NUL: such a path is refused, never opened shortened
+    if (path.contains('\x00')) {
+      notice(tr('That file can’t be opened from here.'));
+      return;
+    }
     final ext = p.extension(path).toLowerCase();
     if (sheetExtensions.contains(ext)) {
       String text;
       try {
-        final f = File(path);
-        if (f.lengthSync() > 1024 * 1024) throw const FileSystemException('too big');
-        text = f.readAsStringSync();
+        // a regular file (a FIFO never blocks the window), 1 MiB at most
+        final bytes = readRegularBytes(path, maxBytes: 1024 * 1024, follow: true);
+        if (bytes == null) throw const FileSystemException('not a readable chord sheet');
+        text = utf8.decode(bytes);
       } on Object {
         notice(trf('{0} can’t be read.', [p.basename(path)]));
         return;
@@ -425,12 +481,29 @@ class ChordsModel extends ChangeNotifier {
       await _stopMelody();
       if (j.cancelled) return;
       final keep = keepAudio ?? services.settings.read()['keep_audio'] != false;
-      var entry = library.add(
-        title: p.basenameWithoutExtension(path),
-        source: SongSource(kind: SourceKind.file, originalPath: path),
-        audioSourcePath: keep ? path : null,
-        keepAudio: keep,
-      );
+      // a big file's copy streams on (the window keeps painting) and stops at Cancel; a small one
+      // is copied at once. A failed copy leaves no song folder behind (the core removes it)
+      final source = SongSource(kind: SourceKind.file, originalPath: path);
+      var entry = keep && _bigFile(path)
+          ? await library.addAsync(
+              title: p.basenameWithoutExtension(path),
+              source: source,
+              audioSourcePath: path,
+              keepAudio: keep,
+              maxImportMinutes: maxImportMinutes,
+              isCancelled: () => j.cancelled,
+            )
+          : library.add(
+              title: p.basenameWithoutExtension(path),
+              source: source,
+              audioSourcePath: keep ? path : null,
+              keepAudio: keep,
+              maxImportMinutes: maxImportMinutes,
+            );
+      if (j.cancelled) {
+        _discard(entry.id);
+        return;
+      }
       j.entryId = entry.id;
       final audio = library.audioFilePath(entry.id) ?? path;
       final loaded = await engine.loadFile(audio, destDir: library.entryDir(entry.id), maxSeconds: maxImportSeconds);
@@ -442,7 +515,18 @@ class ChordsModel extends ChangeNotifier {
       if (j.cancelled) return;
       _discard(j.entryId);
       _endJob();
-      notice(errorText(e));
+      _importFailed(j.label, e);
+    }
+  }
+
+  /// Larger than this, the audio copy runs asynchronously (a few MB copy in a blink).
+  static const asyncCopyBytes = 16 * 1024 * 1024;
+
+  static bool _bigFile(String path) {
+    try {
+      return File(path).lengthSync() > asyncCopyBytes;
+    } on Object {
+      return false;
     }
   }
 
@@ -499,9 +583,10 @@ class ChordsModel extends ChangeNotifier {
       _endJob();
       if (e is EngineError && e.code == 'youtube_unavailable') {
         // play it in the browser and record what the desktop plays
-        notice(e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}', action: tr('Listen instead'), onAction: () => unawaited(listenInstead(normalized)));
+        notice(e.message.isEmpty ? errorText(e) : '${errorText(e)} ${e.message}', action: tr('Listen instead'), onAction: () => unawaited(listenInstead(normalized)), sticky: true);
+        _tellHidden(trf('“{0}” could not be imported', [normalized]), errorText(e));
       } else {
-        notice(errorText(e));
+        _importFailed(normalized, e);
       }
     }
   }
@@ -586,21 +671,54 @@ class ChordsModel extends ChangeNotifier {
       await _analyse(j, entry);
     } on Object catch (e) {
       if (j.cancelled) return;
+      // the stop timed out (or the engine ended) after the recording was written: it stays
+      if (e is EngineError && (e.code == 'timeout' || e.code == 'process_exited') && _keepRecording(id)) {
+        _endJob();
+        final why = '${errorText(e)} ${tr('The song stays in your library without chords.')}';
+        notice(why, action: tr('Find the chords again'), onAction: () => unawaited(reanalyse(id)), sticky: true);
+        _tellHidden(trf('“{0}” could not be imported', [j.label]), why);
+        return;
+      }
       _discard(id);
       _endJob();
-      notice(errorText(e));
+      _importFailed(j.label, e);
     } finally {
       _stopping = false;
     }
   }
 
+  /// The engine's recording (`audio.wav` in the song's folder) is there: the entry keeps it.
+  bool _keepRecording(String id) {
+    try {
+      final f = p.join(library.entryDir(id), 'audio.wav');
+      if (FileSystemEntity.typeSync(f, followLinks: false) != FileSystemEntityType.file || File(f).lengthSync() == 0) return false;
+      library.attachAudioFile(id, 'audio.wav');
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   static String _stamp(DateTime t) => '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
+  /// The audio is in the library: the chords are found. A failed or timed-out analysis keeps the
+  /// song (without chords) with "Find the chords again" instead of deleting the import.
   Future<void> _analyse(ImportJob j, LibraryEntry entry) async {
     j.stage = 'analyse';
     j.fraction = null;
     notifyListeners();
-    final a = await engine.analyse(capture: noteCapture);
+    final AnalysisResult a;
+    try {
+      a = await engine.analyse(capture: noteCapture);
+    } on Object catch (e) {
+      if (j.cancelled) return;
+      _endJob();
+      final id = entry.id;
+      final why = '${errorText(e)} ${tr('The song stays in your library without chords.')}';
+      notice(why, action: tr('Find the chords again'), onAction: () => unawaited(reanalyse(id)), sticky: true);
+      _tellHidden(trf('“{0}” could not be imported', [entry.title]), why);
+      return;
+    }
     if (j.cancelled) return;
     library.writeAnalysis(entry.id, a);
     final now = library.get(entry.id) ?? entry;
@@ -608,13 +726,56 @@ class ChordsModel extends ChangeNotifier {
     _endJob();
     await open(entry.id);
     onOpenPage?.call('sheet');
+    _tellHidden(trf('“{0}” is ready', [now.title]), tr('The chords are found. Open Maprisma Chords to practise.'));
   }
+
+  /// The song is longer than Settings › Maximum import length (the engine's code).
+  static bool _tooLong(Object e) => e is EngineError && e.code == 'too_long';
 
   static Song _fromAnalysis(AnalysisResult a, LibraryEntry e) =>
       Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats, title: e.title, artist: e.artist, key: a.key?.key ?? e.key, tempo: a.tempoBpm > 0 ? a.tempoBpm : null);
 
-  /// Again from the kept audio (or the YouTube link); a sheet with words keeps them.
-  Future<void> reanalyse(String id) async {
+  /// The song's sheet was changed by hand since the detection made it (words, or other chords):
+  /// "Find the chords again" asks before it replaces it.
+  bool sheetEdited(String id) {
+    try {
+      final saved = library.readSong(id);
+      if (saved == null) return false;
+      final a = library.readAnalysis(id);
+      // a kept import whose analysis failed has no detection to compare with: any chord, word
+      // or comment on its sheet was put there by hand
+      if (a == null) {
+        return saved.allChords.isNotEmpty ||
+            saved.sections.any((x) => x.lines.any((l) => l.lyrics.trim().isNotEmpty || (l.comment?.trim().isNotEmpty ?? false)));
+      }
+      return !_untouched(saved, a) && !_untouchedMain(saved, a);
+    } on Object {
+      return false;
+    }
+  }
+
+  /// [saved] is the sheet made from the main chords only (Main chords only on).
+  static bool _untouchedMain(Song saved, AnalysisResult a) {
+    if (songHasLyrics(saved)) return false;
+    final tempo = a.tempoBpm > 0 ? a.tempoBpm : null;
+    final main = Simplifier.cleanTimeline(a.chords, barSeconds: Simplifier.barSeconds(a.beats, tempo: a.tempoBpm), key: a.key?.key);
+    return listEquals(saved.allChords, Simplifier.fromTimeline(main, a.beats, downbeats: a.downbeats, tempo: tempo).allChords);
+  }
+
+  /// The kept audio's size (Remove audio frees it).
+  int audioBytes(String id) {
+    try {
+      final path = library.audioFilePath(id);
+      return path == null ? 0 : File(path).lengthSync();
+    } on Object {
+      return 0;
+    }
+  }
+
+  /// Again from the kept audio (or the YouTube link). [replaceSheet] null: a sheet with words
+  /// keeps them; true: a new sheet from the detection; false: the sheet stays as it is (only the
+  /// timing, key and solos are new).
+  Future<void> reanalyse(String id, {bool? replaceSheet}) async {
     final entry = library.get(id);
     if (entry == null) return;
     final j = ImportJob(entry.title);
@@ -627,8 +788,9 @@ class ChordsModel extends ChangeNotifier {
       await library.reanalyse(
         id,
         engine,
-        updateSheet: old == null || !songHasLyrics(old),
-        maxSeconds: maxImportSeconds,
+        updateSheet: replaceSheet ?? (old == null || !songHasLyrics(old)),
+        // a song already in the library: its own length, also beyond today's import limit
+        maxSeconds: engineMaxSeconds(entry, maxImportMinutes),
         capture: noteCapture,
       );
       if (j.cancelled) return;
@@ -637,10 +799,13 @@ class ChordsModel extends ChangeNotifier {
       refresh();
       if (currentId == id) await open(id);
       notice(tr('Song reanalysed.'));
+      _tellHidden(trf('“{0}” is ready', [entry.title]), tr('The chords are found. Open Maprisma Chords to practise.'));
     } on Object catch (e) {
       if (j.cancelled) return;
       _endJob();
-      notice(e is LibraryError && e.code == 'no_audio' ? tr('There is no audio kept for this song.') : errorText(e));
+      final why = e is LibraryError && e.code == 'no_audio' ? tr('There is no audio kept for this song.') : errorText(e);
+      notice(why, sticky: true);
+      _tellHidden(trf('“{0}” could not be imported', [entry.title]), why);
     }
   }
 
@@ -681,9 +846,20 @@ class ChordsModel extends ChangeNotifier {
   /// plus real importable YouTube videos/streams fetched in parallel.
   Future<void> askAiForSong(String request) async {
     final words = request.trim();
-    if (words.isEmpty) return;
+    if (words.isEmpty || busy) {
+      if (busy) notice(tr('An import is running; wait for it or cancel it.'));
+      return;
+    }
+    // the job runs from the click on: Cancel reaches the helper check too, a second click waits
     final j = ImportJob(words, stage: 'ai');
     if (!_startJob(j)) return;
+    if (_aiUnknown) await _aiCheck();
+    // closed or cancelled meanwhile (cancelImport ended the job)
+    if (_disposed || j.cancelled || !identical(job, j)) return;
+    if (_aiOff()) {
+      _endJob();
+      return;
+    }
     final (title, artist) = splitRequest(words);
     final videoQuery = artist.isEmpty ? title : '$title $artist';
     // Search real YouTube videos/streams in parallel so they are ready alongside the chords.
@@ -702,12 +878,14 @@ class ChordsModel extends ChangeNotifier {
         suggestedVideosForId = entry.id;
       }
       _endJob();
+      _tellHidden(trf('“{0}” is ready', [entry.title]), tr('The chords are found. Open Maprisma Chords to practise.'));
       await open(entry.id);
       onOpenPage?.call('sheet');
     } on Object catch (e) {
-      if (j.cancelled) return;
+      if (j.cancelled || _disposed) return;
       _endJob();
-      notice(errorText(e));
+      // as a failed import: the notice stays, the desktop hears of it while hidden
+      _importFailed(words, e);
     }
   }
 
@@ -878,6 +1056,7 @@ class ChordsModel extends ChangeNotifier {
     if (library.get(id) == null) return;
     practice?.dispose();
     practice = null;
+    if (currentId != id) _dropSongAi();
     currentId = id;
     practiceState = library.readPractice(id);
     _load(id);
@@ -974,6 +1153,9 @@ class ChordsModel extends ChangeNotifier {
   void closeSong() {
     practice?.dispose();
     practice = null;
+    _dropSongAi();
+    tips = null;
+    corrections = null;
     currentId = null;
     current = null;
     base = null;
@@ -1007,7 +1189,13 @@ class ChordsModel extends ChangeNotifier {
   double get tempoFactor => practiceState.tempoFactor;
 
   /// The song's tempo as shown (with the factor), null when unknown.
-  double? get shownTempo => base?.tempo == null ? null : base!.tempo! * tempoFactor;
+  /// The tempo as practised; null without one (also for a sheet's broken `{tempo: Infinity}`).
+  double? get shownTempo {
+    final t = base?.tempo;
+    if (t == null || !t.isFinite || t <= 0) return null;
+    final shown = t * tempoFactor;
+    return shown.isFinite && shown > 0 ? shown : null;
+  }
 
   void setTempoFactor(double f) {
     _savePractice(practiceState.copyWith(tempoFactor: f));
@@ -1070,11 +1258,7 @@ class ChordsModel extends ChangeNotifier {
     };
     if (chordDiagramMode == next) return;
     chordDiagramMode = next;
-    try {
-      services.settings.set('chord_mode', next);
-    } on Object {
-      // kept for this session
-    }
+    _save('chord_mode', next);
     notifyListeners();
   }
 
@@ -1090,11 +1274,7 @@ class ChordsModel extends ChangeNotifier {
       default:
         return;
     }
-    try {
-      services.settings.set('sheet_$section', next);
-    } on Object {
-      // kept for this session
-    }
+    _save('sheet_$section', next);
     notifyListeners();
   }
 
@@ -1137,22 +1317,14 @@ class ChordsModel extends ChangeNotifier {
       default:
         return false;
     }
-    try {
-      services.settings.set('timeline_$lane', value);
-    } on Object {
-      // kept for this session
-    }
+    _save('timeline_$lane', value);
     return true;
   }
 
   void setTimelineSplit(bool split) {
     if (split == timelineSplit) return;
     timelineSplit = split;
-    try {
-      services.settings.set('timeline_split', split);
-    } on Object {
-      // kept for this session
-    }
+    _save('timeline_split', split);
     notifyListeners();
   }
 
@@ -1172,11 +1344,7 @@ class ChordsModel extends ChangeNotifier {
     merged.removeAt(fromIdx);
     merged.insert(toIdx, fromId);
     laneOrder = List.unmodifiable(merged);
-    try {
-      services.settings.set('timeline_lane_order', laneOrder);
-    } on Object {
-      // kept for this session
-    }
+    _save('timeline_lane_order', laneOrder);
     notifyListeners();
   }
 
@@ -1317,13 +1485,8 @@ class ChordsModel extends ChangeNotifier {
   void setTimelineSeconds(double s, {bool persist = true}) {
     if (!timelineZooms.contains(s) || s == timelineSeconds) return;
     timelineSeconds = s;
-    if (persist) {
-      try {
-        services.settings.set('timeline_seconds', s.round());
-      } on Object {
-        // kept for this session
-      }
-    }
+    // kept for this session when it cannot be saved
+    if (persist) _save('timeline_seconds', s.round());
     notifyListeners();
   }
 
@@ -1475,6 +1638,125 @@ class ChordsModel extends ChangeNotifier {
     return true;
   }
 
+  // --- Ask AI: on, off or automatic (Settings › AI) ------------------------------------------------
+  /// The AI agents and local LLMs found (null: not checked yet).
+  List<Map<String, dynamic>>? aiHelpers;
+  bool aiHelpersLoading = false;
+  Future<List<Map<String, dynamic>>>? _aiHelpersTask;
+
+  /// The token-use card on the Ask AI page was closed for this run.
+  bool tokenHintClosed = false;
+
+  /// The helpers that can answer now (signed in, or a local LLM that runs).
+  List<Map<String, dynamic>> get aiReadyHelpers => [
+    for (final h in aiHelpers ?? const <Map<String, dynamic>>[])
+      if (h['signed_in'] == true && h['id'] is String) h,
+  ];
+
+  /// Settings › AI › Ask AI: null = automatic (the default, until the user switches it).
+  bool? get aiSetting {
+    final v = services.settings.read()['ai_enabled'];
+    return v is bool ? v : null;
+  }
+
+  bool get aiAuto => aiSetting == null;
+
+  /// Ask AI is on: switched on, or automatic while at least one helper is ready. Off: every Ask
+  /// AI entry point is hidden or disabled and nothing is sent anywhere.
+  bool get aiEnabled => aiEffective(services.settings.read()['ai_enabled'], readyHelperIds(aiHelpers ?? const []));
+
+  /// Automatic and not checked yet: it may turn out on (entry points stay usable meanwhile).
+  bool get aiPossible => aiEnabled || (aiAuto && aiHelpers == null);
+
+  /// The helper a question would go to: the one chosen in Settings › AI when it is ready, else
+  /// Maprisma Settings' choice, else the first one ready (as ChordsAi resolves it).
+  Map<String, dynamic>? get aiHelperInUse {
+    final ready = aiReadyHelpers;
+    if (ready.isEmpty) return null;
+    final chosen = (services.settings.read()['ai_helper'] as String?)?.trim();
+    if (chosen != null && chosen.isNotEmpty && chosen != 'shared') {
+      final match = ready.where((h) => h['id'] == chosen).firstOrNull;
+      if (match != null) return match;
+    }
+    String shared;
+    try {
+      shared = services.ai.sharedHelperId ?? '';
+    } on Object {
+      shared = '';
+    }
+    final id = resolveSharedHelper(shared, [for (final h in ready) h['id'] as String]);
+    return ready.where((h) => h['id'] == id).firstOrNull ?? ready.first;
+  }
+
+  /// [h] runs on this PC (a local LLM): no tokens.
+  static bool helperIsLocal(Map<String, dynamic> h) => h['local'] == true || h['kind'] == 'local' || h['tokens'] == 'free';
+
+  static String helperName(Map<String, dynamic> h) => (h['name'] as String?)?.trim().isNotEmpty == true ? h['name'] as String : '${h['id']}';
+
+  /// The token hint card on the Ask AI page: not closed, not switched off, a helper in use.
+  bool get showTokenHint => !tokenHintClosed && services.settings.read()['ai_token_hint'] != false && aiEnabled && aiHelperInUse != null;
+
+  /// Close (this run) or "Don't show again" ([forever]: setting ai_token_hint off).
+  void closeTokenHint({bool forever = false}) {
+    tokenHintClosed = true;
+    // closed for this run anyway when it cannot be saved
+    if (forever) _save('ai_token_hint', false);
+    notifyListeners();
+  }
+
+  /// Settings › AI changed (the switch, the helper, the hint): the pages follow.
+  void aiSettingsChanged(String key) {
+    if (key == 'ai_token_hint' && services.settings.read()['ai_token_hint'] != false) tokenHintClosed = false;
+    notifyListeners();
+  }
+
+  /// One helper check at a time; a second caller joins the running one.
+  Future<List<Map<String, dynamic>>> refreshAiHelpers() {
+    final running = _aiHelpersTask;
+    if (running != null) return running;
+    aiHelpersLoading = true;
+    final task = () async {
+      List<Map<String, dynamic>> found;
+      try {
+        found = await services.ai.listHelpers();
+      } on Object {
+        found = const [];
+      }
+      return found;
+    }();
+    _aiHelpersTask = task;
+    return task.then((found) {
+      if (identical(_aiHelpersTask, task)) {
+        _aiHelpersTask = null;
+        aiHelpersLoading = false;
+      }
+      aiHelpers = found;
+      if (!_disposed) notifyListeners();
+      return found;
+    });
+  }
+
+  /// Ask AI's state is not known yet: automatic and the helpers not checked.
+  bool get _aiUnknown => !aiEnabled && aiAuto && aiHelpers == null;
+
+  /// While automatic and not checked yet, the check is waited for (never sends anything by
+  /// itself). Only then: the Ask call follows [_aiOff] without another await, so a Cancel
+  /// right after the click reaches it (the core opens its session synchronously).
+  Future<void> _aiCheck() async {
+    try {
+      await refreshAiHelpers().timeout(const Duration(seconds: 15));
+    } on Object {
+      // decided on what is known
+    }
+  }
+
+  /// True (and a notice) when Ask AI is off.
+  bool _aiOff() {
+    if (aiEnabled) return false;
+    notice(aiAuto ? tr('No AI agent or local LLM is ready. Sign in to an agent or start a local LLM, then try again.') : tr('Ask AI is off. Turn it on in Settings › AI.'), action: tr('Open Settings'), onAction: () => onOpenPage?.call('settings'));
+    return true;
+  }
+
   // --- AI on the sheet & interactive Guitar Coach -------------------------------------------------
   bool askingAi = false;
   bool askingCoach = false;
@@ -1482,10 +1764,43 @@ class ChordsModel extends ChangeNotifier {
   GuitarCoachResult? coachAnswer;
   String? coachError;
 
+  /// Answers belong to the song and the question they were asked for: another song opened (or a
+  /// Cancel) meanwhile and they are dropped.
+  int _aiSeq = 0, _coachSeq = 0;
+
+  /// Another song opens or the song closes: answers on their way for the old one are dropped.
+  void _dropSongAi() {
+    if (askingAi || askingCoach) {
+      // the old song's question stops (a song look-up of the Library is its own job)
+      if (job?.stage != 'ai') services.ai.cancel();
+    }
+    _aiSeq++;
+    _coachSeq++;
+    askingAi = false;
+    askingCoach = false;
+    coachQuestion = null;
+    coachAnswer = null;
+    coachError = null;
+  }
+
   Future<void> askGuitarCoach(String question, {String category = 'chords', String? instrument, String? language}) async {
     final q = question.trim();
     if (q.isEmpty || askingCoach) return;
+    // the song and the question are taken at the click, before the helper check: a Cancel, a
+    // song opened or the window closed meanwhile and nothing is asked
     askingCoach = true;
+    final seq = ++_coachSeq, id = currentId;
+    bool current() => !_disposed && seq == _coachSeq && currentId == id;
+    if (_aiUnknown) {
+      notifyListeners();
+      await _aiCheck();
+      if (!current()) return;
+    }
+    if (_aiOff()) {
+      askingCoach = false;
+      notifyListeners();
+      return;
+    }
     coachQuestion = q;
     coachError = null;
     notifyListeners();
@@ -1505,20 +1820,23 @@ class ChordsModel extends ChangeNotifier {
         tempoBpm: shownTempo,
         language: language,
       );
-      if (_disposed) return;
+      if (!current()) return;
       coachAnswer = res;
     } on Object catch (e) {
-      if (_disposed) return;
+      if (!current()) return;
       coachError = errorText(e);
     } finally {
-      askingCoach = false;
-      if (!_disposed) notifyListeners();
+      if (current()) {
+        askingCoach = false;
+        notifyListeners();
+      }
     }
   }
 
   void cancelCoach() {
     if (!askingCoach) return;
     services.ai.cancel();
+    _coachSeq++;
     askingCoach = false;
     notifyListeners();
   }
@@ -1534,19 +1852,33 @@ class ChordsModel extends ChangeNotifier {
   static const defaultStrum = 'D DU UDU';
 
   Future<void> askTips() async {
-    final s = sheet;
-    if (s == null || askingAi) return;
+    if (sheet == null || askingAi) return;
     askingAi = true;
+    final seq = ++_aiSeq, id = currentId;
+    bool current() => !_disposed && seq == _aiSeq && currentId == id;
     notifyListeners();
+    if (_aiUnknown) {
+      await _aiCheck();
+      if (!current()) return;
+    }
+    final s = sheet;
+    if (s == null || _aiOff()) {
+      askingAi = false;
+      notifyListeners();
+      return;
+    }
     try {
       final t = await services.ai.beginnerTips(chords: s.played.distinctChords, key: s.soundingKey, tempoBpm: base?.tempo, capo: s.capo);
+      if (!current()) return;
       tips = t;
       _savePractice(practiceState.copyWith(strum: t.strumming));
     } on Object catch (e) {
-      notice(errorText(e));
+      if (current()) notice(errorText(e));
     } finally {
-      askingAi = false;
-      notifyListeners();
+      if (current()) {
+        askingAi = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1554,16 +1886,36 @@ class ChordsModel extends ChangeNotifier {
     final a = analysis;
     if (a == null || a.chords.isEmpty || askingAi) return;
     askingAi = true;
+    final seq = ++_aiSeq, id = currentId;
+    bool current() => !_disposed && seq == _aiSeq && currentId == id && identical(analysis, a);
     notifyListeners();
+    if (_aiUnknown) {
+      await _aiCheck();
+      if (!current()) {
+        if (seq == _aiSeq && !_disposed) {
+          askingAi = false;
+          notifyListeners();
+        }
+        return;
+      }
+    }
+    if (_aiOff()) {
+      askingAi = false;
+      notifyListeners();
+      return;
+    }
     try {
       final r = await services.ai.checkDetection(timeline: a.chords, key: a.key?.key, tempoBpm: a.tempoBpm > 0 ? a.tempoBpm : null);
+      if (!current()) return;
       corrections = r;
       if (r.corrections.isEmpty) notice(tr('The AI found nothing to correct.'));
     } on Object catch (e) {
-      notice(errorText(e));
+      if (current()) notice(errorText(e));
     } finally {
-      askingAi = false;
-      notifyListeners();
+      if (seq == _aiSeq && !_disposed) {
+        askingAi = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1636,8 +1988,9 @@ class ChordsModel extends ChangeNotifier {
       if (_loaded == id) return;
     }
     _loadingId = id;
+    final entry = library.get(id);
     final load = () async {
-      await engine.loadFile(audio, destDir: library.entryDir(id));
+      await engine.loadFile(audio, destDir: library.entryDir(id), maxSeconds: entry == null ? maxImportSeconds : engineMaxSeconds(entry, maxImportMinutes));
       _loaded = id;
       if (mutedChannels.isNotEmpty) _mixSynced = false;
     }();
@@ -2296,9 +2649,25 @@ class PracticeController extends ChangeNotifier {
 
   Future<void> restart() => seek(loopA ?? 0);
 
+  /// The engine's range (time-stretch without changing the pitch) and the step of [ / ].
+  static const speedMin = .5, speedMax = 1.0, speedStep = .05;
+
+  /// [f] on the 5 % grid within the engine's range.
+  static double speedOnGrid(double f) => (((f.isFinite ? f : 1.0) * 20).round() * 5).clamp(50, 100) / 100;
+
+  /// [ / ] (also − / +): 5 % slower or faster.
+  Future<void> stepSpeed(int by) {
+    final next = speedOnGrid(speedOnGrid(speed) + by * speedStep);
+    return next == speed ? Future.value() : setSpeed(next);
+  }
+
+  /// The tempo heard at this speed (null: the song's tempo is unknown).
+  double? get effectiveBpm => model.shownTempo == null ? null : model.shownTempo! * speed;
+
   Future<void> setSpeed(double f) async {
     // a player of a song no longer open does nothing
     if (_disposed) return;
+    f = speedOnGrid(f);
     speed = f;
     model._savePracticeTiming(speed: f);
     if (!hasAudio) {
@@ -2323,6 +2692,40 @@ class PracticeController extends ChangeNotifier {
       if (end <= loopA! + .1) return;
       loopB = end;
     }
+    await _saveLoop();
+  }
+
+  /// L: A, then B, then the loop is cleared.
+  Future<void> cycleLoop() => loopA != null && loopB != null ? clearLoop() : markLoop();
+
+  /// A loop dragged across the chords (live while the drag runs; not saved).
+  (double, double)? loopPreview;
+
+  /// The whole chords between [from] and [to] (in either order): A at the first one's start, B
+  /// at the last one's end.
+  (double, double)? snapLoop(double from, double to) {
+    if (timeline.isEmpty) return null;
+    final lo = min(from, to).clamp(0.0, duration), hi = max(from, to).clamp(0.0, duration);
+    final i = indexAt(lo).clamp(0, timeline.length - 1);
+    var j = indexAt(hi).clamp(0, timeline.length - 1);
+    // a drag ending right on a chord's start ends with the chord before (snapping a snapped
+    // range again gives the same range, never one chord more)
+    if (j > i && hi <= timeline[j].start) j--;
+    final a = timeline[i].start, b = timeline[max(i, j)].end;
+    return b <= a + .1 ? null : (a, b);
+  }
+
+  /// A drag across the chords ended: the loop is set (snapped to whole chords) and saved.
+  Future<void> setLoopRange(double from, double to) async {
+    if (_disposed) return;
+    loopPreview = null;
+    final r = snapLoop(from, to);
+    if (r == null) {
+      notifyListeners();
+      return;
+    }
+    loopA = r.$1;
+    loopB = r.$2;
     await _saveLoop();
   }
 

@@ -268,7 +268,8 @@ abstract final class ChordPro {
             }
           case 'tempo':
             final parsedTempo = double.tryParse(value);
-            if (parsedTempo != null && parsedTempo > 0) tempo = parsedTempo;
+            // `Infinity` / `1e400` parse to infinity: never a tempo (JSON, round() and prompts fail on it)
+            if (parsedTempo != null && parsedTempo.isFinite && parsedTempo > 0) tempo = parsedTempo;
           case 'start_of_verse' || 'sov':
             flushSection();
             inExplicitSection = true;
@@ -604,7 +605,7 @@ abstract final class ChordPro {
     if (song.artist.isNotEmpty) header('artist', song.artist);
     if (song.key != null) header('key', song.key.toString());
     if (song.capo > 0) header('capo', '${song.capo}');
-    if (song.tempo != null) {
+    if (song.tempo != null && song.tempo!.isFinite) {
       final t = song.tempo!;
       header('tempo', t == t.roundToDouble() ? '${t.round()}' : t.toStringAsFixed(1));
     }
@@ -872,7 +873,7 @@ abstract final class ChordsOverLyrics {
           if (c != null && c >= 0 && c <= 12) capo = c;
         case 'tempo' || 'bpm':
           final t = double.tryParse(RegExp(r'\d+(?:\.\d+)?').firstMatch(value)?.group(0) ?? '');
-          if (t != null && t > 0) tempo = t;
+          if (t != null && t.isFinite && t > 0) tempo = t; // 400 nines parse to infinity
       }
       startIndex++;
     }

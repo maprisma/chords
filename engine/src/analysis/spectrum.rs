@@ -20,6 +20,11 @@ pub fn hann(n: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Number of frames [`stft_for_each`] calls back for `len` samples.
+pub fn stft_frames(len: usize, n: usize, hop: usize) -> usize {
+    if len <= n { 1 } else { 1 + (len - n).div_ceil(hop) }
+}
+
 /// Magnitude STFT with a Hann window. Frame `t` covers samples
 /// `t*hop .. t*hop+n` (zero padded at the end). Calls `per_frame` with every
 /// magnitude spectrum (`n/2+1` values) so callers need not store them.
@@ -35,7 +40,7 @@ pub fn stft_for_each(
     let mut buf = vec![Complex::new(0.0f32, 0.0); n];
     let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
     let mut mag = vec![0.0f32; n / 2 + 1];
-    let frames = if x.len() <= n { 1 } else { 1 + (x.len() - n).div_ceil(hop) };
+    let frames = stft_frames(x.len(), n, hop);
     for t in 0..frames {
         if t % 64 == 0 && cancel.load(Ordering::Relaxed) {
             return err(ErrorCode::Cancelled, "cancelled");
@@ -65,7 +70,13 @@ pub struct Peak {
 /// parabolic interpolation of the log magnitude.
 pub fn pick_peaks(mag: &[f32], rate: f32, n: usize, fmin: f32, fmax: f32) -> Vec<Peak> {
     let mut peaks = Vec::new();
-    let maxv = mag.iter().cloned().fold(0.0f32, f32::max);
+    // A peak needs a neighbour on each side (`mag.len() - 2` underflowed
+    // below 2 bins). The level floor comes from finite bins only: one +Inf
+    // bin made it +Inf and dropped every finite peak.
+    if mag.len() < 3 {
+        return peaks;
+    }
+    let maxv = mag.iter().cloned().filter(|v| v.is_finite()).fold(0.0f32, f32::max);
     if maxv <= 1e-9 {
         return peaks;
     }
@@ -75,7 +86,10 @@ pub fn pick_peaks(mag: &[f32], rate: f32, n: usize, fmin: f32, fmax: f32) -> Vec
     let k_hi = ((fmax / bin_hz).ceil() as usize).min(mag.len() - 2);
     for k in k_lo..=k_hi {
         let b = mag[k];
-        if !b.is_finite() || b < floor || b <= mag[k - 1] || b < mag[k + 1] {
+        // Non-finite neighbours (a frame with NaN/Inf input) would give a
+        // NaN frequency or amplitude.
+        let (a, c) = (mag[k - 1], mag[k + 1]);
+        if !b.is_finite() || !a.is_finite() || !c.is_finite() || b < floor || b <= a || b < c {
             continue;
         }
         let (la, lb, lc) = ((mag[k - 1] + 1e-12).ln(), (b + 1e-12).ln(), (mag[k + 1] + 1e-12).ln());
@@ -240,6 +254,31 @@ mod tests {
         let x = synth::chord_tone(&[57, 61, 64, 69], 3.0, rate, 0.30);
         let c = chroma(&x, rate, &AtomicBool::new(false)).unwrap();
         assert!((c.tuning - 0.30).abs() < 0.08, "tuning {}", c.tuning);
+    }
+
+    /// agy r1 #17: a +Inf bin no longer hides the finite peaks, and fewer
+    /// than 3 bins give no peaks instead of an index underflow.
+    #[test]
+    fn pick_peaks_ignores_inf_bins_and_short_spectra() {
+        let (rate, n) = (22050.0, 2048);
+        let mut mag = vec![0.001f32; n / 2 + 1];
+        for k in [40usize, 80, 120] {
+            mag[k] = 1.0;
+            mag[k - 1] = 0.5;
+            mag[k + 1] = 0.5;
+        }
+        let clean = pick_peaks(&mag, rate, n, 50.0, 2200.0);
+        assert_eq!(clean.len(), 3);
+        let mut bad = mag.clone();
+        bad[150] = f32::INFINITY;
+        let got = pick_peaks(&bad, rate, n, 50.0, 2200.0);
+        assert_eq!(got.len(), 3, "finite peaks dropped next to an Inf bin");
+        for (g, c) in got.iter().zip(&clean) {
+            assert_eq!((g.freq, g.amp), (c.freq, c.amp));
+        }
+        for len in 0..3 {
+            assert!(pick_peaks(&vec![1.0; len], rate, n, 0.0, 22050.0).is_empty(), "len {len}");
+        }
     }
 
     #[test]

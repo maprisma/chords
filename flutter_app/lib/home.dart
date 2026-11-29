@@ -5,11 +5,13 @@ import 'dart:math';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import 'app_look.dart';
 import 'appearance.dart';
 import 'ask_ai_page.dart';
 import 'core_bridge.dart';
+import 'desktop_dbus.dart' show FileChooserUnavailable, localFilePath;
 import 'help_page.dart';
 import 'library_page.dart';
 import 'model.dart';
@@ -44,6 +46,15 @@ class ChordsHomeState extends State<ChordsHome> {
 
   ChordsModel get model => widget.model;
 
+  /// Help opened by Ctrl+? scrolls to its shortcut list (a new number each time).
+  int _helpShortcuts = 0;
+
+  /// The sidebar shown in full by the user while the window is narrow (not saved).
+  bool _expandedNarrow = false;
+
+  /// Below this window width the sidebar is the icon rail by itself (not saved as a choice).
+  static const autoRailWidth = 900.0;
+
   /// Esc's side page: anything but the library.
   bool get hasSidePage => section != Section.library;
 
@@ -71,10 +82,73 @@ class ChordsHomeState extends State<ChordsHome> {
   /// A page; Sheet and Practice only with a song open (`--page sheet` without one stays put).
   void open(Section s) {
     if ((s == Section.sheet || s == Section.practice) && !model.hasSong) return;
+    if (s == Section.help) _helpShortcuts = 0;
     setState(() {
       if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
       section = s;
     });
+  }
+
+  /// Ctrl+1 … Ctrl+6: the pages in the sidebar's order; Sheet and Practice say why they wait.
+  void openByKey(Section s) {
+    if ((s == Section.sheet || s == Section.practice) && !model.hasSong) {
+      model.notice(tr('Open a song from the Library first.'));
+      return;
+    }
+    open(s);
+  }
+
+  /// Ctrl+?: Help, scrolled to the keyboard shortcuts.
+  void showShortcuts() {
+    // a new number each time (open() sets 0 for a plain visit): a second Ctrl+? on Help scrolls too
+    final next = _helpShortcuts + 1;
+    open(Section.help);
+    setState(() => _helpShortcuts = next);
+  }
+
+  /// Ctrl+W: the window hides (an import goes on), as Esc on the Library does.
+  void hideWindow() {
+    resetForClose();
+    model.windowHidden = true;
+    unawaited(AppWindow.hide());
+  }
+
+  bool _choosing = false;
+
+  /// "Open audio file…" / Ctrl+O: the desktop's file chooser (audio files and chord sheets),
+  /// starting in ~/Music; the file is imported as a dropped one.
+  Future<void> chooseAudioFile() async {
+    if (model.busy) {
+      model.notice(tr('An import is running; wait for it or cancel it.'));
+      return;
+    }
+    if (_choosing) return;
+    _choosing = true;
+    try {
+      final home = model.services.environment['HOME'] ?? Platform.environment['HOME'];
+      final music = home == null || home.isEmpty ? null : p.join(home, 'Music');
+      List<String> globs(Iterable<String> exts) => [for (final e in exts) ...['*$e', '*${e.toUpperCase()}']];
+      final path = await model.services.chooseFile(
+        title: tr('Open audio file'),
+        acceptLabel: tr('Open'),
+        filters: [
+          (name: tr('Audio files'), patterns: globs(audioExtensions)),
+          (name: tr('Chord sheets'), patterns: globs(sheetExtensions)),
+        ],
+        folder: music != null && Directory(music).existsSync() ? music : null,
+      );
+      if (path == null || !mounted) return;
+      if (model.busy) {
+        model.notice(tr('An import is running; wait for it or cancel it.'));
+        return;
+      }
+      _showProgressPage();
+      await model.importFile(path);
+    } on FileChooserUnavailable {
+      model.notice(tr('The file chooser could not be opened. Drop the file on the window or paste its path.'));
+    } finally {
+      _choosing = false;
+    }
   }
 
   void openAskAi({String? prompt, String? category}) {
@@ -153,6 +227,11 @@ class ChordsHomeState extends State<ChordsHome> {
     super.initState();
     model.addListener(_changed);
     model.onOpenPage = (page) {
+      // a notice's "Open Settings" is no import's page
+      if (page == 'settings') {
+        if (mounted) open(Section.settings);
+        return;
+      }
       final pending = pendingPage;
       pendingPage = null;
       final s = pending ?? Section.values.where((x) => x.name == page).firstOrNull;
@@ -187,7 +266,7 @@ class ChordsHomeState extends State<ChordsHome> {
           behavior: SnackBarBehavior.floating,
           margin: EdgeInsets.fromLTRB(16, 0, 16, section == Section.practice ? 76 : 16),
           content: Text(n.text),
-          duration: n.action == null ? const Duration(seconds: 7) : const Duration(seconds: 12),
+          duration: n.sticky ? const Duration(hours: 1) : (n.action == null ? const Duration(seconds: 7) : const Duration(seconds: 12)),
           showCloseIcon: true,
           action: n.action == null ? null : SnackBarAction(label: n.action!, onPressed: n.onAction ?? () {}),
         ),
@@ -237,16 +316,8 @@ class ChordsHomeState extends State<ChordsHome> {
   static const maxSheetChars = 1024 * 1024;
 
   /// A local path from a `file://` URI (also `file://localhost/…`); null when it is none.
-  static String? filePath(String text) {
-    final uri = Uri.tryParse(text.trim());
-    if (uri == null || uri.scheme != 'file') return null;
-    if (uri.host.isNotEmpty && uri.host != 'localhost') return null;
-    try {
-      return Uri(scheme: 'file', path: uri.path).toFilePath();
-    } on Object {
-      return null;
-    }
-  }
+  /// Relative paths, a query/fragment/port/user and NUL bytes give null (`localFilePath`).
+  static String? filePath(String text) => localFilePath(text);
 
   void _showProgressPage() {
     if (mounted && section != Section.library) open(Section.library);
@@ -349,6 +420,7 @@ class ChordsHomeState extends State<ChordsHome> {
       onTakeText: takeText,
       onSetting: widget.onSetting,
       onHelp: () => open(Section.help),
+      onOpenFile: chooseAudioFile,
     ),
     Section.sheet => SheetPage(
       key: const ValueKey('sheet-page'),
@@ -376,26 +448,39 @@ class ChordsHomeState extends State<ChordsHome> {
       initialCategory: _askCategory,
       promptTrigger: _askTrigger,
     ),
-    Section.help => HelpPage(onBack: back, onGoLibrary: () => open(Section.library)),
+    Section.help => HelpPage(onBack: back, onGoLibrary: () => open(Section.library), showShortcuts: _helpShortcuts),
     Section.settings => ChordsSettingsPage(
       key: const ValueKey('settings-page'),
       settings: widget.settings,
       onSetting: widget.onSetting,
       onBack: back,
       ai: model.services.ai,
+      model: model,
     ),
+  };
+
+  /// The window's keys (also listed in Help › Keyboard shortcuts).
+  Map<ShortcutActivator, VoidCallback> get shortcuts => {
+    const SingleActivator(LogicalKeyboardKey.comma, control: true): () => open(Section.settings),
+    const SingleActivator(LogicalKeyboardKey.keyL, control: true): () => open(Section.library),
+    const SingleActivator(LogicalKeyboardKey.keyO, control: true): () => unawaited(chooseAudioFile()),
+    const SingleActivator(LogicalKeyboardKey.keyW, control: true): hideWindow,
+    const SingleActivator(LogicalKeyboardKey.f1): () => open(Section.help),
+    const CharacterActivator('?', control: true): showShortcuts,
+    const SingleActivator(LogicalKeyboardKey.slash, control: true, shift: true): showShortcuts,
+    for (final (i, s) in Section.values.indexed)
+      SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), control: true): () => openByKey(s),
   };
 
   @override
   Widget build(BuildContext context) {
-    final collapsed = widget.settings['sidebar_collapsed'] == true;
+    final saved = widget.settings['sidebar_collapsed'] == true;
+    final narrow = MediaQuery.sizeOf(context).width < autoRailWidth;
+    if (!narrow) _expandedNarrow = false;
+    final collapsed = saved || (narrow && !_expandedNarrow);
     final scheme = Theme.of(context).colorScheme;
     return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.comma, control: true): () => open(Section.settings),
-        const SingleActivator(LogicalKeyboardKey.keyL, control: true): () => open(Section.library),
-        const SingleActivator(LogicalKeyboardKey.f1): () => open(Section.help),
-      },
+      bindings: shortcuts,
       child: Focus(
         autofocus: true,
         child: Scaffold(
@@ -415,7 +500,16 @@ class ChordsHomeState extends State<ChordsHome> {
                       songTitle: model.current?.title,
                       busy: model.busy,
                       appearance: widget.settings['appearance'] as String? ?? 'desktop',
-                      onCollapse: () => widget.onSetting('sidebar_collapsed', !collapsed),
+                      // narrow: the rail is the window's, not the user's choice (not saved)
+                      onCollapse: () {
+                        if (narrow && !saved) {
+                          setState(() => _expandedNarrow = !_expandedNarrow);
+                          return;
+                        }
+                        // a saved-collapsed sidebar in a narrow window: one click shows it
+                        if (narrow && collapsed) _expandedNarrow = true;
+                        widget.onSetting('sidebar_collapsed', !collapsed);
+                      },
                       onOpen: open,
                       onAppearance: (v) => widget.onSetting('appearance', v),
                     ),
@@ -434,7 +528,7 @@ class ChordsHomeState extends State<ChordsHome> {
                           borderRadius: BorderRadius.circular(corners(context)),
                         ),
                         alignment: Alignment.center,
-                        child: Text(tr('Drop to import'), style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: scheme.primary)),
+                        child: Text(tr('Drop to import'), style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: accentText(context))),
                       ),
                     ),
                   ),
@@ -539,9 +633,9 @@ class ChordsSidebar extends StatelessWidget {
     final radius = cornerSizes(context);
     final pill = min(radius.radius, 16.0);
     final dark = Theme.of(context).brightness == Brightness.dark;
-    Widget entry(String key, IconData icon, String label, bool on, VoidCallback? onTap, {Widget? busy, VoidCallback? onLongPress, String? detail}) => Padding(
+    Widget entry(String key, IconData icon, String label, bool on, VoidCallback? onTap, {Widget? busy, VoidCallback? onLongPress, String? detail, String? tooltip}) => Padding(
       padding: const EdgeInsets.only(bottom: gap),
-      child: SidebarEntry(key: ValueKey(key), icon: icon, label: label, detail: detail, on: on, radius: pill, rail: collapsed, onTap: onTap, busy: busy, onLongPress: onLongPress),
+      child: SidebarEntry(key: ValueKey(key), icon: icon, label: label, detail: detail, on: on, radius: pill, rail: collapsed, onTap: onTap, busy: busy, onLongPress: onLongPress, tooltip: tooltip),
     );
     Widget nav(Section s, {String? detail, bool enabled = true, Widget? busy}) => entry(
       'nav-${s.name}',
@@ -551,6 +645,8 @@ class ChordsSidebar extends StatelessWidget {
       enabled ? () => onOpen(s) : null,
       detail: detail,
       busy: busy,
+      // the key, or why the page waits
+      tooltip: enabled ? trf('{0} (Ctrl+{1})', [name(s), s.index + 1]) : '${name(s)}: ${tr('Open a song from the Library first.')}',
     );
     final divider = Divider(height: AppSpace.md, color: scheme.outlineVariant.withValues(alpha: .6));
     return AnimatedContainer(
@@ -581,10 +677,12 @@ class ChordsSidebar extends StatelessWidget {
             entry(
               'appearance-toggle',
               dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-              appearance == 'desktop' ? (dark ? tr('Light mode') : tr('Dark mode')) : (dark ? tr('Light mode (hold: follow the desktop)') : tr('Dark mode (hold: follow the desktop)')),
+              dark ? tr('Light mode') : tr('Dark mode'),
               false,
               () => onAppearance(toggledAppearance(Theme.of(context).brightness)),
               onLongPress: () => onAppearance('desktop'),
+              // the long label didn't fit the sidebar: the hold hint is in the tooltip only
+              tooltip: appearance == 'desktop' ? (dark ? tr('Light mode') : tr('Dark mode')) : (dark ? tr('Light mode (hold: follow the desktop)') : tr('Dark mode (hold: follow the desktop)')),
             ),
             nav(Section.help),
             nav(Section.settings),
@@ -596,9 +694,12 @@ class ChordsSidebar extends StatelessWidget {
 }
 
 class SidebarEntry extends StatelessWidget {
-  const SidebarEntry({super.key, required this.icon, required this.label, required this.on, required this.radius, required this.onTap, this.rail = false, this.busy, this.onLongPress, this.detail});
+  const SidebarEntry({super.key, required this.icon, required this.label, required this.on, required this.radius, required this.onTap, this.rail = false, this.busy, this.onLongPress, this.detail, this.tooltip});
   final IconData icon;
   final String label;
+
+  /// The tooltip (the key, or why the entry is off); null: the label in the rail only.
+  final String? tooltip;
 
   /// A second, smaller line (the open song's title).
   final String? detail;
@@ -614,10 +715,10 @@ class SidebarEntry extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final enabled = onTap != null;
-    final color = !enabled ? scheme.onSurface.withValues(alpha: .38) : (on ? scheme.primary : scheme.onSurface);
+    final color = !enabled ? scheme.onSurface.withValues(alpha: .38) : (on ? accentText(context) : scheme.onSurface);
     final text = Theme.of(context).textTheme;
     final entry = LayoutBuilder(builder: (context, box) => _entry(context, rail || box.maxWidth < 120, color, text));
-    final tip = rail ? label : '';
+    final tip = tooltip ?? (rail ? label : '');
     return Semantics(
       selected: on,
       button: true,
@@ -636,7 +737,8 @@ class SidebarEntry extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         onLongPress: onLongPress,
-        canRequestFocus: false,
+        // Tab reaches every entry; Enter or Space opens it
+        focusColor: scheme.onSurface.withValues(alpha: .16),
         hoverColor: scheme.onSurface.withValues(alpha: .08),
         child: SizedBox(
           height: ChordsSidebar.itemHeight,

@@ -218,12 +218,46 @@ pub fn find_model_path() -> Option<PathBuf> {
     }
     #[cfg(debug_assertions)]
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models").join(MODEL_FILENAME));
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| model_file_ok(p))
+}
+
+/// Largest model file we read (the bundled one is ~20 MB).
+const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The same checks as [`read_model_file`], without opening: a regular file
+/// (the last path component is not followed when it is a symlink) of
+/// 1 B … 64 MiB.
+fn model_file_ok(p: &Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .is_ok_and(|m| m.file_type().is_file() && m.len() > 0 && m.len() <= MAX_MODEL_BYTES)
+}
+
+/// Read the model file bounded: `O_NOFOLLOW` (no symlink as the last
+/// component), `O_NONBLOCK` (a FIFO swapped in never blocks open(2)), a
+/// regular file by fstat, at most [`MAX_MODEL_BYTES`]. Read into memory
+/// instead of tract's mmap, so a file truncated while loading cannot SIGBUS
+/// the engine.
+fn read_model_file(p: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(p)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.len() == 0 || m.len() > MAX_MODEL_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(m.len() as usize);
+    f.take(MAX_MODEL_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty() && bytes.len() as u64 <= MAX_MODEL_BYTES).then_some(bytes)
 }
 
 fn load_model_from(path: &Path) -> Option<Runnable> {
+    let bytes = read_model_file(path)?;
     let model = tract_onnx::onnx()
-        .model_for_path(path)
+        .model_for_read(&mut bytes.as_slice())
         .ok()?
         .with_input_fact(0, f32::fact([1, 1, N_MELS, N_FRAMES]).into())
         .ok()?
@@ -315,7 +349,13 @@ fn stat_of(vals: &[f32]) -> InstStat {
 
 /// Tag mono audio at `rate` Hz across sliding 10-second windows (5-second hop).
 /// Returns `None` if the ONNX model file is unavailable, audio is too short, or cancelled.
+#[cfg(test)]
 pub fn tag_audio(mono: &[f32], rate: u32, cancel: &AtomicBool) -> Option<TagTrack> {
+    tag_audio_metered(mono, rate, cancel, &super::Meter::default())
+}
+
+/// [`tag_audio`] that reports its progress (0…1) in `meter`.
+pub fn tag_audio_metered(mono: &[f32], rate: u32, cancel: &AtomicBool, meter: &super::Meter) -> Option<TagTrack> {
     if mono.len() < rate as usize || cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -328,6 +368,7 @@ pub fn tag_audio(mono: &[f32], rate: u32, cancel: &AtomicBool) -> Option<TagTrac
     if wav32.is_empty() || cancel.load(Ordering::Relaxed) {
         return None;
     }
+    meter.set(0.3);
 
     let n_win = if wav32.len() <= WIN_SAMPLES {
         1
@@ -340,6 +381,7 @@ pub fn tag_audio(mono: &[f32], rate: u32, cancel: &AtomicBool) -> Option<TagTrac
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
     let chunk = n_win.div_ceil(threads).max(1);
+    let windows_done = std::sync::atomic::AtomicUsize::new(0);
     let parts: Vec<Vec<TagWindow>> = std::thread::scope(|sc| {
         let mut hs = Vec::new();
         for start_w in (0..n_win).step_by(chunk) {
@@ -348,6 +390,7 @@ pub fn tag_audio(mono: &[f32], rate: u32, cancel: &AtomicBool) -> Option<TagTrac
             let fft = fft.clone();
             let wav = &wav32;
             let hann = &hann;
+            let windows_done = &windows_done;
             hs.push(sc.spawn(move || {
                 let mut out = Vec::with_capacity(end_w - start_w);
                 let mut padded_short = Vec::new();
@@ -389,6 +432,8 @@ pub fn tag_audio(mono: &[f32], rate: u32, cancel: &AtomicBool) -> Option<TagTrac
                         percussion: group_max(p, IDX_PERCUSSION),
                         singing: group_max(p, IDX_SINGING),
                     };
+                    let done = windows_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    meter.set(0.3 + 0.7 * done as f64 / n_win as f64);
                     let start_s = s as f64 / TAGGER_RATE as f64;
                     let end_s = (s + WIN_SAMPLES).min(wav.len()) as f64 / TAGGER_RATE as f64;
                     out.push(TagWindow { start: start_s, end: end_s, probs });
@@ -442,6 +487,34 @@ mod tests {
         let t = tag_audio(&x, TAGGER_RATE, &AtomicBool::new(false)).expect("tag_audio");
         assert_eq!(t.windows.len(), 1);
         assert!(t.guitar.max.is_finite());
+    }
+
+    /// The model file is found and read only when it is a regular file of
+    /// 1 B … 64 MiB that is not a symlink; a FIFO never blocks (agy L5).
+    #[test]
+    fn model_file_checks_refuse_links_fifos_empty_and_huge_files() {
+        let dir = crate::decode::tests::temp_dir("model");
+        let real = dir.join("real.onnx");
+        std::fs::write(&real, b"not really a model").unwrap();
+        assert!(model_file_ok(&real));
+        assert_eq!(read_model_file(&real).as_deref(), Some(&b"not really a model"[..]));
+        let link = dir.join("link.onnx");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let empty = dir.join("empty.onnx");
+        std::fs::write(&empty, b"").unwrap();
+        let huge = dir.join("huge.onnx");
+        std::fs::File::create(&huge).unwrap().set_len(MAX_MODEL_BYTES + 1).unwrap();
+        let fifo = dir.join("fifo.onnx");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo with a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        for p in [&link, &empty, &huge, &fifo, &dir.join("missing.onnx")] {
+            assert!(!model_file_ok(p), "{}", p.display());
+            assert!(read_model_file(p).is_none(), "{}", p.display());
+        }
+        // A broken model file is no model (the DSP gates then decide).
+        assert!(load_model_from(&real).is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

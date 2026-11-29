@@ -12,10 +12,24 @@ Shell on Hyprland). The bar icon opens the window and closes it again. **Esc** c
 innermost thing first (a menu, a dialog, the editor), goes back from a side page, and on the
 Library closes the window. The window remembers its size.
 
-The sidebar on the left switches pages; **Collapse** makes it narrow. Below it, **Light mode** /
-**Dark mode** switches the look for this app (hold the button to follow the desktop again).
-Keys: **Ctrl+L** Library, **Ctrl+,** Settings, **Ctrl+V** pastes a YouTube link or a chord sheet
-anywhere, **F12** saves a screenshot.
+The sidebar on the left switches pages; **Collapse** makes it narrow (a window narrower than
+900 px shows the narrow rail by itself). **Tab** reaches every entry; Sheet and Practice wait
+until a song is open, and their tooltip says so. Below it, **Light mode** / **Dark mode**
+switches the look for this app (hold the button to follow the desktop again).
+
+Keys (**Ctrl+?** shows them all in Help):
+
+| Key | What it does |
+|---|---|
+| **Ctrl+1 … Ctrl+6** | Library, Sheet, Practice, Ask AI, Help, Settings |
+| **Ctrl+L**, **Ctrl+,**, **F1** | Library, Settings, Help |
+| **Ctrl+O** | open an audio file or chord sheet |
+| **Ctrl+V** | paste a YouTube link, an audio file's path or a chord sheet anywhere |
+| **Ctrl+W** | hide the window (an import goes on) |
+| **F12** | save a screenshot |
+
+When an import ends while the window is hidden, a desktop notification says that the song is
+ready, or why it failed.
 
 ## Library
 
@@ -23,10 +37,13 @@ anywhere, **F12** saves a screenshot.
 
 Every song you bring in is kept here, ready to practise again. At the top are the ways in:
 
-- **Drop an audio file** on the window: WAV, FLAC, MP3, OGG or M4A. The audio is decoded and
-  the chords, beats, tempo and key are found; then the Sheet opens. With **Keep a copy of
-  dropped audio in the library** on, the library keeps the file, so Practice and *Find the
-  chords again* still work after you move or delete the original.
+- **Open audio file…** (or **Ctrl+O**; *Choose a file* on an empty library) opens the
+  desktop's file chooser, or **drop an audio file** on the window: WAV, FLAC, MP3, OGG or M4A.
+  The audio is decoded and the chords, beats, tempo and key are found; then the Sheet opens.
+  With **Keep a copy of dropped audio** on (Settings), the library keeps the file, so Practice
+  and *Find the chords again* still work after you move or delete the original. If finding the
+  chords fails or takes too long, the song stays in the library without chords, with **Find the
+  chords again** right in the message.
 - **Paste** (or Ctrl+V) a **YouTube link**: the audio is downloaded into the library and
   analysed. A link that is already in the library just opens. YouTube downloads are for
   personal practice and may stop working when YouTube changes something; then use Listen.
@@ -35,9 +52,12 @@ Every song you bring in is kept here, ready to practise again. At the top are th
   itself when the song is over (or press **Stop and find the chords**).
 - **Paste chords…** opens the editor for a chord sheet you copied: ChordPro (`[G]` inside the
   words) or chords on their own line above the words, as on chord websites.
-- **Ask AI for a song**: type title and artist (or dictate with the microphone button). The AI
-  helper chosen in Maprisma Settings › AI gives the chords and the song's structure, **never
-  the lyrics**. Paste the words yourself if you want them on the sheet.
+- **Ask AI for a song**: type title and artist (or dictate with the microphone button) and press
+  **Ask AI**. The AI helper chosen in Settings › AI gives the chords and the song's structure,
+  **never the lyrics**. Paste the words yourself if you want them on the sheet. The line under
+  the field says where the title goes and whether it uses tokens. **Enter** in this field only
+  searches your library; it never sends anything to an AI. With Ask AI off, the field only
+  imports links.
 
 While a song is being downloaded, recorded or analysed, its progress shows with a **Cancel**
 button.
@@ -46,9 +66,12 @@ button.
 is kept. Search by title, artist or tag; the chips filter by favourites or by where a song came
 from (YouTube, audio file, pasted, Ask AI, recorded); the sort button orders by newest, title or
 last practised. Click a song to open its sheet. The star marks a favourite; the **⋮** menu has
-Open sheet, Practice, Open in the editor, Rename, Tags, Find the chords again, Export PDF and
-ChordPro, Remove audio, keep sheet, and Delete (with **Undo** right after). The footer shows how
-many songs there are and how much disk space they use.
+Open sheet, Practice, Find the chords again, Open original video, Rename, Tags, Export PDF and
+ChordPro, **Export notes PDF…**, Remove audio, keep sheet, and Delete (with **Undo** right
+after). The filter chips show only what your library has. *Find the chords again* on a sheet you
+edited asks first: **Keep my sheet** (only the timing, key and solos are new) or **Replace the
+sheet**. *Remove audio* cannot be undone, so it asks first and says how much space it frees. The
+footer shows how many songs there are and how much disk space they use.
 
 ## Sheet
 
@@ -74,12 +97,21 @@ Above the toolbar:
 
 - **Edit** opens the song as ChordPro text with a live preview (`{title: …}`, `[G]` chords in
   the words, `{start_of_chorus}` … `{end_of_chorus}`). Fix a chord the detection got wrong, or
-  paste the words in. **Done** saves it.
+  paste the words in. **Done** or **Esc** saves it; **Cancel** closes the editor without the
+  changes; **Ctrl+Z** undoes typing.
 - **Ask AI** › **Check the detected chords** suggests corrections with a reason; nothing changes
   until you press **Apply**. **Beginner tips and strumming** gives a strumming pattern and the
   chord changes worth practising.
 - **Export PDF** saves a printable sheet (A4 or Letter, see Settings) and a ChordPro `.cho` file
   next to it in `~/Documents/Maprisma Chords`.
+- **Export notes PDF…** (songs with detected notes) saves the notes of one instrument as sheet
+  music: pick a detected instrument (Guitar, Guitar 1–3, Violin, Saxophone, Trumpet, Flute, Keys,
+  Bass) or the **Lead line**. The staff has the clef of the Practice notation lane, the key
+  signature, 4/4, bar lines and numbers, the chord names, the notes quantised to a 16th grid
+  with ties, rests, beams, flags and accidentals per bar, and a tab staff under it for guitar and
+  bass. Transpose and capo are applied as played (the header says so). The file is called
+  `<title> – <instrument>.pdf` in `~/Documents/Maprisma Chords`; an existing file is never
+  overwritten (the new one gets " (2)").
 - **Practice** goes to the Practice page.
 
 ## Practice
@@ -95,10 +127,31 @@ Practice plays the recording and shows what to play:
   (↓ down, ↑ up, – miss) under it.
 
 At the bottom are the time line (click or drag to jump), **Restart**, **Chord back**,
-**Play / Pause**, **Chord on**, the half/double time choice, the **speed** (50 %, 75 %, 100 %;
-slower keeps the pitch) and **Loop A–B**: press it at the start of the part you want to repeat,
-**Set B** at its end; **Clear the loop** ends it. Keys: **Space** play/pause, **← / →** chord
-back / on.
+**Play / Pause**, **Chord on**, the half/double time choice, the **speed** and **Loop A–B**:
+
+- **Speed**: **−** / **+** in 5 % steps from 50 % to 100 %, or the presets 50 %, 75 % and
+  100 %; slower keeps the pitch. The label shows the tempo you hear, for example
+  "75 % · 72 BPM".
+- **Count-in** (the clock button, or Settings › Count-in; off by default): one bar is counted
+  in big numbers before playing starts. Space or Play during the count stops it.
+- **Loop A–B**: press it at the start of the part you want to repeat, **Set B** at its end;
+  **Clear the loop** ends it. Or drag across the chords: in the Big chord view drag across the
+  chord lane, in the Timeline hold **Shift** and drag across a lane. The loop snaps to whole
+  chords.
+
+Keys (a focused button or slider keeps Space and the arrows for itself):
+
+| Key | What it does |
+|---|---|
+| **Space** | play / pause (stops a count-in) |
+| **← / →** | chord back / on |
+| **P / N** | previous / next phrase of the instrument shown |
+| **[ / ]** (or **− / +**) | 5 % slower / faster |
+| **L** | set A, then B, then clear the loop |
+| **Shift+L** | clear the loop |
+| **Home** or **R** | restart (from A when a loop is set) |
+
+The tooltips of the transport buttons name their keys too.
 
 A song without audio (pasted or from Ask AI) plays its chords to a clock at the song's tempo.
 When the sheet is transposed, the recording still sounds in its own key, and Practice says so.
@@ -117,19 +170,37 @@ When the sheet is transposed, the recording still sounds in its own key, and Pra
 | **Left-handed diagrams** | the strings mirrored, the low E string on the right (the preview shows C, F and Bm) |
 | **Note names** | C D E F G A B, Do Re Mi Fa Sol La Si, or C D E F G A H (German) |
 | **Default speed** | where Practice starts for a song you haven't practised yet |
+| **Count-in** | count one bar in before Practice plays (off by default) |
 | **Paper size** | A4 or Letter for the PDF |
 | **Maximum import length** | longest audio file, YouTube video or Listen recording to import (15, 30, 60 or 120 min; default 30 min) |
 | **Keep a copy of dropped audio** | the library keeps dropped files; YouTube audio is always kept |
 
-Further down, **AI** shows the AI helper chosen in Maprisma Settings › AI (shared by every
-Maprisma app), and **Your data** says where everything is kept:
+Further down, **AI**:
+
+- **Ask AI** switches song look-ups, chord checks, tips and the practice coach on or off. Until
+  you switch it yourself it is automatic: on as soon as an AI agent (Claude Code, Codex, Gemini,
+  pi, …) is signed in or a local LLM (llama.cpp, Ollama, LM Studio) runs on this PC, off while
+  none is. Off: every Ask AI button is greyed out and nothing is sent anywhere. While the first
+  check after the start runs, the switch shows a spinner and *Checking available agents and local
+  LLMs…* instead (an Ask clicked meanwhile waits for it and can be cancelled).
+- **AI agent & LLM** picks which one answers (or follows Maprisma Settings › AI, shared by every
+  Maprisma app); **Available agents & LLMs** lists what was found, with **Refresh**.
+- **Token hint**: the card at the top of the Ask AI page that says what a question costs. With
+  an online agent: *Uses the tokens of …*, every question counts against its plan limits or API
+  tokens. With a local LLM: *Runs on this PC with …*, no tokens and no costs. Close it with ✕
+  for this run, or press **Don't show again**; this switch brings it back.
+
+Nothing is ever sent to an AI without your click on **Ask** / **Ask AI** (or Enter in the Ask AI
+page's question field).
+
+**Your data** says where everything is kept:
 
 - songs: `~/.local/share/maprisma-chords/library` (only you can read it);
 - settings: `~/.config/maprisma-chords`;
 - exports: `~/Documents/Maprisma Chords`.
 
-What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI, your request
-goes to the AI helper you chose in Maprisma Settings. Nothing else.
+What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI on, your
+request goes to the AI helper you chose, and only when you press Ask. Nothing else.
 
 ## When something goes wrong
 
@@ -137,7 +208,9 @@ goes to the AI helper you chose in Maprisma Settings. Nothing else.
 |---|---|
 | This audio format can't be read | convert it to WAV, FLAC, MP3, OGG or M4A, or use Listen |
 | YouTube doesn't give out this video's audio | start the video in the browser and use **Listen** |
-| The song is longer than your maximum import length | increase **Maximum import length** in Settings (up to 120 minutes) |
+| The song is longer than your maximum import length | press **Open Settings** in the message and increase **Maximum import length** (up to 120 minutes) |
+| The audio engine did not answer in time … the song stays in your library | press **Find the chords again** in the message (or in the song's ⋮ menu) |
+| Ask AI is off | turn it on in Settings › AI, or sign in to an AI agent / start a local LLM |
 | No sound device was found | check that PipeWire (with `pipewire-alsa`) is running |
 | Hardly anything was recorded | start the song first, then press Listen, and check the volume |
 | The audio engine is not installed | reinstall Maprisma Chords in Maprisma Settings |

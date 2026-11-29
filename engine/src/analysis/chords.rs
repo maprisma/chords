@@ -180,6 +180,43 @@ pub struct Segment {
     pub energy: f32,
 }
 
+/// First frame index `i` (0…n) with `offset_s + i * hop_s >= t`, computed
+/// with exactly that expression: a guess from the division, then corrected
+/// step by step (frame times grow with `i`, so the frames in `[a, b)` are
+/// the range `first_frame_at(a)..first_frame_at(b)`).
+fn first_frame_at(n: usize, hop_s: f64, offset_s: f64, t: f64) -> usize {
+    let time = |i: usize| offset_s + i as f64 * hop_s;
+    let guess = if hop_s > 0.0 { ((t - offset_s) / hop_s).ceil() } else { 0.0 };
+    // `as usize` saturates (NaN → 0); the loops below make it exact.
+    let mut i = (guess.max(0.0) as usize).min(n);
+    while i > 0 && time(i - 1) >= t {
+        i -= 1;
+    }
+    while i < n && time(i) < t {
+        i += 1;
+    }
+    i
+}
+
+/// Whether `key` never decreases along `items` (NaN counts as unsorted).
+pub fn sorted_by<T>(items: &[T], key: impl Fn(&T) -> f64) -> bool {
+    items.windows(2).all(|w| key(&w[0]) <= key(&w[1]))
+}
+
+/// Index of the first item whose `key` is within `tol` of `x`
+/// (`|key - x| < tol`). Binary search when the keys are `sorted` (see
+/// [`sorted_by`]; the beats, segments and chord spans of one analysis are),
+/// else a scan.
+pub fn first_near<T>(items: &[T], key: impl Fn(&T) -> f64, sorted: bool, x: f64, tol: f64) -> Option<usize> {
+    if !sorted {
+        return items.iter().position(|it| (key(it) - x).abs() < tol);
+    }
+    // `key - x <= -tol` holds for a prefix; the first item after it is the
+    // only candidate (every later one is at least as far above `x`).
+    let p = items.partition_point(|it| key(it) - x <= -tol);
+    items.get(p).filter(|it| (key(it) - x).abs() < tol).map(|_| p)
+}
+
 /// Median chroma per segment between consecutive boundaries.
 pub fn beat_sync(
     frames: &[ChromaFrame],
@@ -193,12 +230,15 @@ pub fn beat_sync(
         if b - a < 1e-3 {
             continue;
         }
-        let mut idx: Vec<usize> = (0..frames.len())
-            .filter(|&i| {
-                let t = offset_s + i as f64 * hop_s;
-                t >= a && t < b
-            })
-            .collect();
+        // The frames with a <= t < b: one index range, found in O(1) (a scan
+        // of all frames per beat was O(beats x frames) on long tracks).
+        // (`t >= NaN` never holds: a NaN bound selects no frame.)
+        let (lo, hi) = if a.is_nan() || b.is_nan() {
+            (0, 0)
+        } else {
+            (first_frame_at(frames.len(), hop_s, offset_s, a), first_frame_at(frames.len(), hop_s, offset_s, b))
+        };
+        let mut idx: Vec<usize> = (lo..hi.max(lo)).collect();
         if idx.is_empty() {
             let mid = (a + b) / 2.0;
             let i = ((mid - offset_s) / hop_s).round().clamp(0.0, (frames.len().max(1) - 1) as f64);
@@ -381,6 +421,22 @@ impl Key {
 
 /// Key of a summed chroma vector.
 pub fn find_key(chroma: &[f32; 12]) -> Option<Key> {
+    // Non-finite bins count as empty; a huge profile is scaled down first
+    // (Pearson is scale-free; normal profiles are used unchanged), so the
+    // correlation cannot overflow to NaN.
+    let mut c = *chroma;
+    for v in c.iter_mut() {
+        if !v.is_finite() {
+            *v = 0.0;
+        }
+    }
+    let peak = c.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if peak > 1e15 {
+        for v in c.iter_mut() {
+            *v /= peak;
+        }
+    }
+    let chroma = &c;
     if chroma.iter().all(|v| *v <= 0.0) {
         return None;
     }
@@ -407,12 +463,15 @@ pub fn downbeat_phase(beats: &[f64], spans: &[ChordSpan], segs: &[Segment]) -> u
     }
     let mut votes = [0.0f64; 4];
     let tol = 0.08;
+    let later_spans = spans.get(1..).unwrap_or(&[]);
+    let spans_sorted = sorted_by(later_spans, |s| s.start);
+    let segs_sorted = sorted_by(segs, |s| s.start);
     for (i, b) in beats.iter().enumerate() {
-        if spans.iter().skip(1).any(|s| (s.start - b).abs() < tol) {
+        if first_near(later_spans, |s| s.start, spans_sorted, *b, tol).is_some() {
             votes[i % 4] += 1.0;
         }
         // Novelty: chroma distance between the segments around this beat.
-        let after = segs.iter().position(|s| (s.start - b).abs() < tol);
+        let after = first_near(segs, |s| s.start, segs_sorted, *b, tol);
         if let Some(j) = after
             && j > 0
         {
@@ -428,6 +487,134 @@ pub fn downbeat_phase(beats: &[f64], spans: &[ChordSpan], segs: &[Segment]) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tiny deterministic generator for the equivalence tests.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// The frame selection of `beat_sync` before the O(1) range (agy M7).
+    fn old_frames_in(n: usize, hop_s: f64, offset_s: f64, a: f64, b: f64) -> Vec<usize> {
+        (0..n)
+            .filter(|&i| {
+                let t = offset_s + i as f64 * hop_s;
+                t >= a && t < b
+            })
+            .collect()
+    }
+
+    /// agy M7: the O(1) frame range of `beat_sync` picks exactly the frames
+    /// the old scan of all frames picked, also for bounds right on frame
+    /// times and outside the track; `first_near` equals the old linear
+    /// `position` on sorted and unsorted lists; `downbeat_phase` is unchanged.
+    #[test]
+    fn linear_time_lookups_equal_the_old_scans() {
+        let mut rng = Lcg(7);
+        let (hop_s, offset_s) = (2048.0 / 22050.0, 2048.0 / 22050.0);
+        let n = 3000;
+        let mut bounds: Vec<f64> = vec![-1.0, 0.0];
+        let mut t = 0.0;
+        while t < n as f64 * hop_s + 2.0 {
+            t += 0.05 + rng.next();
+            bounds.push(t);
+        }
+        // Bounds exactly on frame times, and the 0.5 s grid.
+        bounds.extend((0..200).map(|i| offset_s + (i * 7) as f64 * hop_s));
+        bounds.extend((1..400).map(|i| i as f64 * 0.5));
+        bounds.sort_by(f64::total_cmp);
+        for w in bounds.windows(2) {
+            let (lo, hi) = (first_frame_at(n, hop_s, offset_s, w[0]), first_frame_at(n, hop_s, offset_s, w[1]));
+            assert_eq!((lo..hi.max(lo)).collect::<Vec<_>>(), old_frames_in(n, hop_s, offset_s, w[0], w[1]), "{w:?}");
+        }
+        assert_eq!(first_frame_at(0, hop_s, offset_s, 5.0), 0);
+        // Whole segments via beat_sync, NaN and infinite bounds included.
+        let frames: Vec<ChromaFrame> = (0..n)
+            .map(|i| ChromaFrame { treble: [i as f32; 12], bass: [(n - i) as f32; 12], energy: i as f32 })
+            .collect();
+        let mut odd = bounds.clone();
+        odd.insert(5, f64::NAN);
+        odd.push(f64::INFINITY);
+        odd.insert(0, f64::NEG_INFINITY);
+        let segs = beat_sync(&frames, hop_s, offset_s, &odd);
+        let mut k = 0;
+        for w in odd.windows(2) {
+            if w[1] - w[0] < 1e-3 {
+                continue;
+            }
+            let idx = old_frames_in(n, hop_s, offset_s, w[0], w[1]);
+            let s = &segs[k];
+            k += 1;
+            if !idx.is_empty() {
+                let mut e: Vec<f32> = idx.iter().map(|&i| frames[i].energy).collect();
+                assert_eq!(s.energy, median(&mut e), "{w:?}");
+            }
+        }
+        assert_eq!(k, segs.len());
+
+        // first_near against the linear position.
+        let sorted: Vec<f64> = (0..2000).map(|i| i as f64 * 0.5 + 0.03 * rng.next()).collect();
+        let mut unsorted = sorted.clone();
+        unsorted.swap(10, 1500);
+        for list in [&sorted, &unsorted] {
+            let is_sorted = sorted_by(list, |v| *v);
+            assert_eq!(is_sorted, std::ptr::eq(list, &sorted));
+            for k in 0..3000 {
+                let x = k as f64 * 0.3337 + if k % 5 == 0 { 0.0 } else { 0.05 * rng.next() };
+                for tol in [1e-6, 0.08] {
+                    let old = list.iter().position(|b| (b - x).abs() < tol);
+                    assert_eq!(first_near(list, |b| *b, is_sorted, x, tol), old, "x={x} tol={tol}");
+                }
+                // Exactly on an item (the segment starts are beat times).
+                let v = list[k % list.len()];
+                assert_eq!(first_near(list, |b| *b, is_sorted, v, 1e-6), list.iter().position(|b| (b - v).abs() < 1e-6));
+            }
+        }
+
+        // downbeat_phase against its old definition.
+        let old_phase = |beats: &[f64], spans: &[ChordSpan], segs: &[Segment]| -> usize {
+            if beats.len() < 4 {
+                return 0;
+            }
+            let mut votes = [0.0f64; 4];
+            for (i, b) in beats.iter().enumerate() {
+                if spans.iter().skip(1).any(|s| (s.start - b).abs() < 0.08) {
+                    votes[i % 4] += 1.0;
+                }
+                if let Some(j) = segs.iter().position(|s| (s.start - b).abs() < 0.08)
+                    && j > 0
+                {
+                    let (x, y) = (&segs[j - 1].treble, &segs[j].treble);
+                    let (nx, ny) = (l2(x).max(1e-9), l2(y).max(1e-9));
+                    let cos: f32 = (0..12).map(|k| x[k] * y[k]).sum::<f32>() / (nx * ny);
+                    votes[i % 4] += 0.1 * (1.0 - cos as f64);
+                }
+            }
+            (0..4).max_by(|a, b| votes[*a].partial_cmp(&votes[*b]).unwrap()).unwrap_or(0)
+        };
+        for trial in 0..20 {
+            let beats: Vec<f64> = (0..400).map(|i| i as f64 * 0.5 + 0.01 * rng.next()).collect();
+            let segs: Vec<Segment> = beats
+                .iter()
+                .map(|&b| {
+                    let mut s = seg(&[(rng.next() * 12.0) as usize % 12, 4, 7], 0);
+                    s.start = b + if rng.next() < 0.2 { 0.1 } else { 0.0 };
+                    s.end = b + 0.5;
+                    s
+                })
+                .collect();
+            let mut spans = Vec::new();
+            let mut at = 0.0;
+            while at < 200.0 {
+                spans.push(ChordSpan { start: at, end: at + 2.0, state: 0, confidence: 1.0 });
+                at += 0.5 * (1 + (rng.next() * 8.0) as usize) as f64 + if trial % 2 == 0 { 0.0 } else { 0.07 };
+            }
+            assert_eq!(downbeat_phase(&beats, &spans, &segs), old_phase(&beats, &spans, &segs), "trial {trial}");
+        }
+    }
 
     fn seg(pcs: &[usize], bass: usize) -> Segment {
         let mut treble = [0.0f32; 12];
@@ -474,6 +661,25 @@ mod tests {
         let (spans, _) = decode(&segs, None, None);
         assert_eq!(spans.len(), 1, "{spans:?}");
         assert_eq!(label(spans[0].state, false), "C");
+    }
+
+    /// agy M8/L4: NaN/Inf bins count as empty and a huge profile does not
+    /// overflow the correlation (NaN confidence was `null` in the JSON).
+    #[test]
+    fn find_key_ignores_non_finite_and_scales_huge_profiles() {
+        let c_major = [1.0f32, 0.0, 0.5, 0.0, 0.8, 0.4, 0.0, 0.9, 0.0, 0.4, 0.0, 0.3];
+        let k = find_key(&c_major).unwrap();
+        let mut bad = c_major;
+        bad[1] = f32::NAN;
+        bad[6] = f32::INFINITY;
+        let kb = find_key(&bad).unwrap();
+        assert_eq!((kb.root, kb.minor), (k.root, k.minor));
+        assert!(kb.confidence.is_finite());
+        let huge: [f32; 12] = c_major.map(|v| v * 1e30);
+        let kh = find_key(&huge).unwrap();
+        assert_eq!((kh.root, kh.minor), (k.root, k.minor));
+        assert!((kh.confidence - k.confidence).abs() < 1e-4, "{} vs {}", kh.confidence, k.confidence);
+        assert!(find_key(&[f32::NAN; 12]).is_none());
     }
 
     #[test]

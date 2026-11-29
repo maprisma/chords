@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'theme.dart';
 
 /// Computes ordered MIDI-offset keys (`0..23`, where `0 = C`, `12 = C+1`) for [chord],
 /// placing the bass/root first in the lower octave and stacking chord tones cleanly above it.
@@ -87,7 +88,7 @@ class PianoChordDiagram extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: (width >= 100 ? text.titleSmall : text.labelMedium)?.copyWith(
                 fontWeight: FontWeight.w700,
-                color: highlight ? scheme.primary : scheme.onSurface,
+                color: highlight ? accentText(context) : scheme.onSurface,
               ),
             ),
             const SizedBox(height: 4),

@@ -428,8 +428,9 @@ void main() {
 
     testWidgets('Help page opens via sidebar, Library button, and F1; animates, pauses, and respects reduced motion', (tester) async {
       await openWindow(tester);
-      // Open from Library header button
-      await tester.tap(find.byKey(const ValueKey('library-help')));
+      // the Library header's own Help button is gone (the sidebar has Help): open from the sidebar
+      expect(find.byKey(const ValueKey('library-help')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('nav-help')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byKey(const ValueKey('help-page')), findsOneWidget);

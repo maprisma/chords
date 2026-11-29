@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/app.dart';
 import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
+import 'package:maprisma_chords/library_page.dart' show RemoveAudioDialog;
 
 import 'helpers.dart';
 
@@ -174,6 +175,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu-remove-audio')));
     await tester.pumpAndSettle();
+    // it can't be undone: it asks first, with the room it frees
+    expect(find.byType(RemoveAudioDialog), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('remove-audio-ok')));
+    await tester.pumpAndSettle();
     expect(w.library.get(id)!.hasAudio, isFalse);
     expect(w.library.readSong(id), isNotNull);
     expect(w.library.totalSizeBytes(), lessThan(before));
@@ -285,7 +290,7 @@ void main() {
       await tester.tap(find.byKey(ValueKey('menu-$id')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('menu-reanalyse')), findsOneWidget);
-      expect(find.text('Reanalyse'), findsOneWidget);
+      expect(find.text('Find the chords again'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('menu-reanalyse')));
       await tester.pumpAndSettle();
       expect(w.engine.calls.where((c) => c == 'analyse').length, greaterThanOrEqualTo(1));

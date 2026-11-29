@@ -56,11 +56,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('ask-category-card-chords')), findsOneWidget);
 
+    // the song's chords are all open: no "without a full barre" suggestion for a chord it lacks
+    expect(find.textContaining('without a full barre'), findsNothing);
     // Clicking an example fills the prompt field without sending yet
     await tester.tap(find.byKey(const ValueKey('ask-example-chords-0')));
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byKey(const ValueKey('ask-ai-field')));
-    expect(field.controller!.text, contains('F#m'));
+    expect(field.controller!.text, contains('piano voicings'));
     expect(find.byKey(const ValueKey('ask-ai-answer')), findsNothing);
 
     // Pressing Ask sends the prompt and displays the answer card with tips
@@ -151,6 +153,10 @@ void main() {
     // 1. Free-text coach question under Chords must NOT call youtube_search or show videos card.
     await tester.tap(find.byKey(const ValueKey('nav-askAi')));
     await tester.pumpAndSettle();
+    // the token hint is closed for this run (the page's room for the cards below)
+    await tester.tap(find.byKey(const ValueKey('ask-ai-token-hint-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('ask-category-chords')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('ask-ai-field')), 'How do I improve my vibrato?');

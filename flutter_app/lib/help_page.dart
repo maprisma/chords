@@ -1,6 +1,7 @@
 // Help page: animated, theme-aware feature previews and a keyboard shortcuts overview.
 // Respects desktop reduced motion (freezes at an expressive frame) and lets the user pause or
 // resume the animations at any time.
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -10,9 +11,12 @@ import 'core_bridge.dart';
 import 'theme.dart';
 
 class HelpPage extends StatefulWidget {
-  const HelpPage({super.key, required this.onBack, required this.onGoLibrary});
+  const HelpPage({super.key, required this.onBack, required this.onGoLibrary, this.showShortcuts = 0});
   final VoidCallback onBack;
   final VoidCallback onGoLibrary;
+
+  /// Ctrl+?: a new number scrolls to the keyboard shortcuts (0: the top).
+  final int showShortcuts;
 
   @override
   State<HelpPage> createState() => _HelpPageState();
@@ -25,6 +29,24 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
   );
   bool _pausedByUser = false;
   bool _reduced = false;
+  final _shortcutsKey = GlobalKey(debugLabel: 'help-shortcuts');
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.showShortcuts > 0) _scrollToShortcuts();
+  }
+
+  @override
+  void didUpdateWidget(HelpPage old) {
+    super.didUpdateWidget(old);
+    if (widget.showShortcuts != old.showShortcuts && widget.showShortcuts > 0) _scrollToShortcuts();
+  }
+
+  void _scrollToShortcuts() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final c = _shortcutsKey.currentContext;
+    if (mounted && c != null) unawaited(Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 200)));
+  });
 
   @override
   void didChangeDependencies() {
@@ -83,7 +105,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
         keyId: 'help-loop',
         icon: Icons.repeat,
         title: tr('Slow down and loop tricky bars'),
-        body: tr('Practise at 50 % or 75 % speed without changing the pitch, drag the lanes to scrub, and set an A–B loop over hard transitions.'),
+        body: tr('Practise slower (50–100 % in 5 % steps) without changing the pitch, drag the lanes to scrub, and set an A–B loop over hard transitions.'),
         painter: (t) => _LoopDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
       _FeatureCardData(
@@ -102,16 +124,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       ),
     ];
 
-    final shortcuts = <(String, String)>[
-      (tr('Space'), tr('Play or pause Practice')),
-      ('← / →', tr('Jump to the previous or next chord')),
-      (tr('Ctrl+V'), tr('Paste a YouTube link, audio path or chord sheet')),
-      (tr('Ctrl+L'), tr('Open Library')),
-      (tr('Ctrl+,'), tr('Open Settings')),
-      ('F1', tr('Open Help')),
-      ('F12', tr('Save a screenshot')),
-      (tr('Esc'), tr('Close dialog, go back or hide window')),
-    ];
+    final shortcuts = helpShortcuts();
 
     return Column(
       key: const ValueKey('help-page'),
@@ -170,6 +183,8 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                       ],
                     ),
                   const SizedBox(height: AppSpace.lg),
+                  // where Ctrl+? scrolls to
+                  SizedBox(key: _shortcutsKey, height: 0),
                   SectionCard(
                     key: const ValueKey('help-shortcuts'),
                     title: tr('Keyboard shortcuts'),
@@ -193,7 +208,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                                   alignment: Alignment.center,
                                   child: Text(
                                     k,
-                                    style: text.labelMedium?.copyWith(fontFamily: monoFont(context), fontWeight: FontWeight.w700, color: scheme.primary),
+                                    style: text.labelMedium?.copyWith(fontFamily: monoFont(context), fontWeight: FontWeight.w700, color: accentText(context)),
                                   ),
                                 ),
                                 const SizedBox(width: AppSpace.md),
@@ -213,6 +228,28 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
     );
   }
 }
+
+/// Every key of the window, for Help › Keyboard shortcuts (Ctrl+? shows it).
+List<(String, String)> helpShortcuts() => [
+  (tr('Space'), tr('Play or pause Practice')),
+  ('← / →', tr('Jump to the previous or next chord')),
+  ('P / N', tr('Jump to the previous or next phrase')),
+  ('[ / ]', tr('5 % slower or faster (also − / +)')),
+  ('L', tr('Set loop start A, then end B, then clear it')),
+  (tr('Shift+L'), tr('Clear the loop')),
+  ('${tr('Home')} / R', tr('Restart (from A when a loop is set)')),
+  (tr('Shift+drag'), tr('Loop the chords dragged over (on a Timeline lane)')),
+  (tr('Ctrl+O'), tr('Open an audio file or chord sheet')),
+  (tr('Ctrl+V'), tr('Paste a YouTube link, audio path or chord sheet')),
+  (trf('Ctrl+{0}', ['1 … 6']), tr('Library, Sheet, Practice, Ask AI, Help, Settings')),
+  (tr('Ctrl+L'), tr('Open Library')),
+  (tr('Ctrl+,'), tr('Open Settings')),
+  ('F1', tr('Open Help')),
+  (tr('Ctrl+?'), tr('Show the keyboard shortcuts')),
+  (tr('Ctrl+W'), tr('Hide the window')),
+  ('F12', tr('Save a screenshot')),
+  (tr('Esc'), tr('Close dialog, go back or hide window')),
+];
 
 class _FeatureCardData {
   const _FeatureCardData({required this.keyId, required this.icon, required this.title, required this.body, required this.painter});

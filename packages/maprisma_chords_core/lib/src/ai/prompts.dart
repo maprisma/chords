@@ -20,6 +20,7 @@ import 'package:maprisma_core_kit/files.dart' show userHome, xdgConfigHome;
 
 import '../song.dart';
 import '../theory.dart';
+import 'ai_settings.dart';
 import 'ask_ai.dart';
 import 'sanitize.dart';
 
@@ -339,7 +340,7 @@ String buildCheckDetectionPrompt({
   final tag = frameTag();
   final payload = <String, Object?>{
     if (key != null) 'key': key.toString(),
-    if (tempoBpm != null && tempoBpm > 0) 'tempo_bpm': tempoBpm.round(),
+    if (tempoBpm != null && tempoBpm.isFinite && tempoBpm > 0) 'tempo_bpm': tempoBpm.round(),
     'chords': [
       for (final tc in timeline.take(200))
         {
@@ -477,7 +478,7 @@ String buildBeginnerTipsPrompt({
   final payload = <String, Object?>{
     'chords': [for (final c in chords.take(32)) c.toString()],
     if (key != null) 'key': key.toString(),
-    if (tempoBpm != null && tempoBpm > 0) 'tempo_bpm': tempoBpm.round(),
+    if (tempoBpm != null && tempoBpm.isFinite && tempoBpm > 0) 'tempo_bpm': tempoBpm.round(),
     if (capo > 0) 'capo': capo,
   };
   return '''You are a friendly beginner music and chord teacher.
@@ -597,7 +598,7 @@ String buildGuitarCoachPrompt({
       'Artist: ${clipLine(artist, 120)}',
     if (key != null) 'Key: $key',
     if (capo > 0) 'Capo: fret $capo',
-    if (tempoBpm != null && tempoBpm > 0) 'Tempo: ${tempoBpm.round()} BPM',
+    if (tempoBpm != null && tempoBpm.isFinite && tempoBpm > 0) 'Tempo: ${tempoBpm.round()} BPM',
     if (uniqueChords.isNotEmpty) 'Chords: ${uniqueChords.join(', ')}',
     'Question: $cleanQ',
   ];
@@ -671,6 +672,7 @@ final class ChordsAi {
     String? Function()? helperOverride,
     Future<String> Function(String helperId, String prompt)? askOverride,
     Future<List<Map<String, dynamic>>> Function()? statesOverride,
+    Object? Function()? aiEnabled,
   }) : _env = environment ?? Platform.environment,
        _sharedSettingsFile =
            sharedSettingsFile ??
@@ -683,7 +685,8 @@ final class ChordsAi {
            ),
        _helperOverride = helperOverride,
        _askOverride = askOverride,
-       _statesOverride = statesOverride;
+       _statesOverride = statesOverride,
+       _aiEnabled = aiEnabled;
 
   final Map<String, String> _env;
   final String _sharedSettingsFile;
@@ -692,6 +695,11 @@ final class ChordsAi {
   final Future<String> Function(String helperId, String prompt)? _askOverride;
   final Future<List<Map<String, dynamic>>> Function()? _statesOverride;
 
+  /// The raw `ai_enabled` setting (see [aiEffective]); when given, an Ask is refused while it
+  /// says off (the user's `false`, or automatic with no helper ready).
+  final Object? Function()? _aiEnabled;
+
+  /// Cancels the running Ask (also while its helper is still being looked up).
   void cancel() => _runner.cancel();
 
   /// The helper ID configured in Maprisma Settings › AI (`~/.config/maprisma-ai/settings.json`), if any.
@@ -701,12 +709,14 @@ final class ChordsAi {
   Future<List<Map<String, dynamic>>> listHelpers() async =>
       await (_statesOverride?.call() ?? helperStates(userHome(_env), _env));
 
-  Future<String> _resolveHelper() async {
-    final states = await listHelpers();
-    final ready = [
-      for (final s in states)
-        if (s['signed_in'] == true && s['id'] is String) s['id'] as String,
-    ];
+  static const _aiOff = 'Ask AI is off; turn it on in Settings › AI';
+
+  String _resolveHelper(List<Map<String, dynamic>> states) {
+    final ready = readyHelperIds(states);
+    final enabled = _aiEnabled;
+    if (enabled != null && !aiEffective(enabled(), ready)) {
+      throw AskError(_aiOff);
+    }
     final preferred = _helperOverride?.call()?.trim();
     if (preferred != null && preferred.isNotEmpty && preferred != 'shared') {
       if (ready.contains(preferred)) return preferred;
@@ -722,9 +732,25 @@ final class ChordsAi {
   }
 
   Future<String> _ask(String prompt) async {
-    final helperId = await _resolveHelper();
-    if (_askOverride != null) return _askOverride(helperId, prompt);
-    return _runner.run(helperId, prompt);
+    // one runner session from the helper look-up on: a cancel() while the helpers are probed
+    // stops this Ask instead of being lost (the runner used to clear it when the helper started)
+    final session = _runner.begin();
+    try {
+      // switched off by the user: refuse before the helper look-up (it scans PATH, runs
+      // `mise which`, reads sock_diag and probes the local LLM ports)
+      if (_aiEnabled?.call() == false) throw AskError(_aiOff);
+      final states = await listHelpers();
+      if (session.cancelled) throw AskError('cancelled');
+      final helperId = _resolveHelper(states);
+      if (_askOverride != null) {
+        final answer = await _askOverride(helperId, prompt);
+        if (session.cancelled) throw AskError('cancelled');
+        return answer;
+      }
+      return await _runner.run(helperId, prompt, session: session);
+    } finally {
+      _runner.end(session);
+    }
   }
 
   /// Prompt 1: looks up chords & section structure (never lyrics) for a song.

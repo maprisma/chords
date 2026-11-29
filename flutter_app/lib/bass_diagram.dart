@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'theme.dart';
 
 /// Standard 4-string bass open string pitch classes (`E=4, A=9, D=2, G=7`).
 const bassOpenPcs = [4, 9, 2, 7];
@@ -151,7 +152,7 @@ class BassChordDiagram extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: (width >= 90 ? text.titleSmall : text.labelMedium)?.copyWith(
                 fontWeight: FontWeight.w700,
-                color: highlight ? scheme.primary : scheme.onSurface,
+                color: highlight ? accentText(context) : scheme.onSurface,
               ),
             ),
             const SizedBox(height: 2),

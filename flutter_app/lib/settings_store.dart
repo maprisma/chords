@@ -33,6 +33,13 @@ const settingDefaults = <String, Object?>{
   'sheet_diagrams': true,
   'sheet_chords': true,
   'sheet_solo': true,
+  // Ask AI: null = automatic (on while an AI agent or local LLM is ready), true/false = the
+  // user's choice (Settings › AI)
+  'ai_enabled': null,
+  // the Ask AI page's token-use card (Don't show again sets it false; Settings › AI brings it back)
+  'ai_token_hint': true,
+  // Practice: one bar counted in before playing
+  'practice_count_in': false,
 };
 
 final class SettingsStore {
@@ -48,7 +55,8 @@ final class SettingsStore {
       final v = raw[key];
       out[key] = valid(key, v) ? v : fallback;
     });
-    for (final key in const ['window_size', 'window_position']) {
+    // optional keys: a broken value on disk is dropped (the window uses its own default)
+    for (final key in const ['window_size', 'window_position', 'chord_mode', 'timeline_lane_order', 'ai_helper']) {
       if (out.containsKey(key) && !valid(key, out[key])) out.remove(key);
     }
     return out;
@@ -65,6 +73,7 @@ final class SettingsStore {
     'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
     'note_capture' => v is String && const {'standard', 'high', 'max'}.contains(v),
     'default_speed' => v is int && const {50, 75, 100}.contains(v),
+    'max_import_minutes' => v is int && v >= 1 && v <= 120,
     'timeline_seconds' => v is int && const {0, 2, 4, 8, 16}.contains(v),
     'screenshot_key' ||
         'sidebar_collapsed' ||
@@ -79,27 +88,42 @@ final class SettingsStore {
         'timeline_tooltips' ||
         'sheet_diagrams' ||
         'sheet_chords' ||
-        'sheet_solo' => v is bool,
+        'sheet_solo' ||
+        'ai_token_hint' ||
+        'practice_count_in' => v is bool,
+    'ai_enabled' => v == null || v is bool,
+    // the chosen AI helper's id (Settings › AI); a number or a NUL in it is dropped, not a crash
+    'ai_helper' => v == null || (v is String && v.length <= 160 && !v.contains('\x00')),
     'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
     'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
     'timeline_lane_order' => v is List && v.length <= 24 && v.every((x) => x is String && x.isNotEmpty),
     _ => true,
   };
 
+  /// The largest settings file read.
+  static const maxBytes = 256 * 1024;
+
   Map<String, dynamic> _raw() {
     try {
-      final f = File(file);
-      if (!f.existsSync() || f.lengthSync() > 256 * 1024) return {};
-      final v = jsonDecode(f.readAsStringSync());
+      // a regular file only, never through a symlink, bounded; a FIFO cannot block the window
+      final text = readRegularNoFollow(file, maxBytes: maxBytes);
+      if (text.isEmpty) return {};
+      final v = jsonDecode(text);
       return v is Map ? Map<String, dynamic>.from(v) : {};
     } on Object {
       return {};
     }
   }
 
-  /// Sets [key] (refusing a value that is not valid for it) and writes the file.
+  /// Sets [key] (refusing a value that is not valid for it) and writes the file, under a lock
+  /// (another window or process may write the same file between the read and the write).
   void set(String key, Object? value) {
     if (!valid(key, value)) throw ArgumentError.value(value, key);
-    atomicPrivateWrite(file, '${const JsonEncoder.withIndent('  ').convert({..._raw(), key: value})}\n');
+    final dir = p.dirname(file);
+    // a new folder is made private; an existing one (0755 from older versions) keeps working
+    if (!Directory(dir).existsSync()) makePrivateFolder(dir);
+    withFileLock(p.join(dir, '.settings.json.lock'), () {
+      atomicPrivateWrite(file, '${const JsonEncoder.withIndent('  ').convert({..._raw(), key: value})}\n');
+    });
   }
 }

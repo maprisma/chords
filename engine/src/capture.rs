@@ -9,7 +9,7 @@
 //! - [`run_session`]: the session thread that joins both and talks protocol.
 
 use crate::protocol::{EResult, EngineError, ErrorCode, err};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
@@ -419,39 +419,81 @@ impl Drop for PipeWireBackend {
 
 // ---------------------------------------------------------------- WAV file
 
-/// 16-bit PCM WAV bytes.
-pub fn wav_bytes(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
+/// Header of a 16-bit PCM WAV file with `samples` interleaved samples.
+fn wav_header(samples: usize, channels: usize, rate: u32) -> EResult<[u8; 44]> {
+    let data_len = u32::try_from(samples * 2)
+        .ok()
+        .filter(|n| *n <= u32::MAX - 36)
+        .ok_or_else(|| EngineError::new(ErrorCode::TooLong, "the recording is too large for a WAV file"))?;
     let ch = channels as u16;
-    let mut b: Vec<u8> = Vec::with_capacity(44 + data_len as usize);
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(36 + data_len).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&ch.to_le_bytes());
-    b.extend_from_slice(&rate.to_le_bytes());
-    b.extend_from_slice(&(rate * ch as u32 * 2).to_le_bytes());
-    b.extend_from_slice(&(ch * 2).to_le_bytes());
-    b.extend_from_slice(&16u16.to_le_bytes());
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&data_len.to_le_bytes());
-    for s in samples {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b
+    let mut b = [0u8; 44];
+    let mut at = 0;
+    let mut put = |x: &[u8]| {
+        b[at..at + x.len()].copy_from_slice(x);
+        at += x.len();
+    };
+    put(b"RIFF");
+    put(&(36 + data_len).to_le_bytes());
+    put(b"WAVEfmt ");
+    put(&16u32.to_le_bytes());
+    put(&1u16.to_le_bytes());
+    put(&ch.to_le_bytes());
+    put(&rate.to_le_bytes());
+    put(&(rate * ch as u32 * 2).to_le_bytes());
+    put(&(ch * 2).to_le_bytes());
+    put(&16u16.to_le_bytes());
+    put(b"data");
+    put(&data_len.to_le_bytes());
+    Ok(b)
 }
 
-/// Write `dir/audio.wav` atomically: a fresh temporary file
-/// (O_EXCL | O_NOFOLLOW, mode 0600) renamed over the target. `dir` itself
-/// must be a real directory, not a symlink.
-pub fn write_wav(dir: &Path, samples: &[f32], channels: usize, rate: u32) -> EResult<PathBuf> {
+/// Samples converted and written per step (and between two `cancel` checks).
+const WAV_STEP: usize = 1 << 18;
+
+/// Write `dir/audio.wav` as 16-bit PCM into a fresh temporary file
+/// (O_EXCL | O_NOFOLLOW, mode 0600) next to it, streamed in pieces (no
+/// second copy of the recording in memory) with `cancel` checked between
+/// them. The returned [`PendingFile`] becomes `audio.wav` only on
+/// [`PendingFile::commit`] (rename, which replaces a symlink at the target
+/// and never follows it); dropped, it is removed. `dir` itself must be a
+/// real directory, not a symlink.
+pub fn write_wav_pending(
+    dir: &Path,
+    samples: &[f32],
+    channels: usize,
+    rate: u32,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> EResult<crate::fsutil::PendingFile> {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
     let dir = &crate::fsutil::clean_dir(dir)?;
     crate::fsutil::check_real_dir(dir)?;
-    let target = dir.join(AUDIO_FILE);
-    crate::fsutil::write_atomic(&target, &wav_bytes(samples, channels, rate))?;
-    Ok(target)
+    let header = wav_header(samples.len(), channels, rate)?;
+    let (file, pending) = crate::fsutil::PendingFile::create(&dir.join(AUDIO_FILE))?;
+    let werr = |e: std::io::Error| EngineError::new(ErrorCode::Io, format!("write error: {e}"));
+    let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+    w.write_all(&header).map_err(werr)?;
+    let mut buf: Vec<u8> = Vec::with_capacity(WAV_STEP * 2);
+    for part in samples.chunks(WAV_STEP) {
+        if cancel.load(Ordering::Relaxed) {
+            return err(ErrorCode::Cancelled, "cancelled");
+        }
+        buf.clear();
+        for s in part {
+            let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        w.write_all(&buf).map_err(werr)?;
+    }
+    let file = w.into_inner().map_err(|e| werr(e.into_error()))?;
+    file.sync_all().map_err(werr)?;
+    Ok(pending)
+}
+
+/// Write `dir/audio.wav` atomically (see [`write_wav_pending`]).
+#[cfg(test)]
+pub fn write_wav(dir: &Path, samples: &[f32], channels: usize, rate: u32) -> EResult<std::path::PathBuf> {
+    write_wav_pending(dir, samples, channels, rate, &Default::default())?.commit()
 }
 
 // ---------------------------------------------------------------- session
@@ -617,6 +659,32 @@ pub mod tests {
         let mut r = Recorder::new(1000, 2, 60.0, true);
         r.push(&tone(3.0, 1000, 0.0));
         assert_eq!(r.finish().unwrap_err().code, ErrorCode::NothingCaptured);
+    }
+
+    /// agy M5: a cancel while the WAV is written stops it and leaves no file
+    /// (not even the temporary one); uncommitted, nothing becomes audio.wav.
+    #[test]
+    fn cancelled_or_uncommitted_wav_leaves_nothing() {
+        let dir = crate::decode::tests::temp_dir("wav-cancel");
+        let pcm = tone(2.0, 48000, 0.5);
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let e = write_wav_pending(&dir, &pcm, 2, 48000, &cancel).err().unwrap();
+        assert_eq!(e.code, ErrorCode::Cancelled);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let pending = write_wav_pending(&dir, &pcm, 2, 48000, &Default::default()).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(!dir.join(AUDIO_FILE).exists());
+        drop(pending);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // The streamed file equals the old one-buffer format, header included.
+        let p = write_wav(&dir, &pcm, 2, 48000).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(bytes.len(), 44 + pcm.len() * 2);
+        assert_eq!(&bytes[..44], &wav_header(pcm.len(), 2, 48000).unwrap());
+        assert_eq!(&bytes[40..44], &((pcm.len() * 2) as u32).to_le_bytes());
+        let v = (pcm[1234].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        assert_eq!(&bytes[44 + 2 * 1234..44 + 2 * 1235], &v.to_le_bytes());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -7,6 +7,7 @@ import 'package:maprisma_ui/settings.dart';
 import 'app_look.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
+import 'model.dart';
 import 'skin.dart';
 import 'theme.dart';
 
@@ -14,11 +15,15 @@ import 'theme.dart';
 /// chords (left-handed diagrams, note names), practice (default speed), export (paper), AI and
 /// About.
 class ChordsSettingsPage extends StatelessWidget {
-  const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack, this.ai});
+  const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack, this.ai, this.model});
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onBack;
   final ChordsAi? ai;
+
+  /// The window's model: the shared helper check and Ask AI's automatic state (null: the page
+  /// checks the helpers itself and shows Ask AI as automatic).
+  final ChordsModel? model;
 
   @override
   Widget build(BuildContext context) {
@@ -123,6 +128,13 @@ class ChordsSettingsPage extends StatelessWidget {
                     onChanged: (v) => onSetting('default_speed', v),
                   ),
                   SettingsToggle(
+                    key: const ValueKey('settings-count-in'),
+                    title: tr('Count-in'),
+                    description: tr('Count one bar in before playing'),
+                    value: settings['practice_count_in'] == true,
+                    onChanged: (v) => onSetting('practice_count_in', v),
+                  ),
+                  SettingsToggle(
                     key: const ValueKey('settings-timeline-tooltips'),
                     title: tr('Timeline tooltips'),
                     description: tr('Show “not playing here” hints with quick-jump times on quiet instrument lanes.'),
@@ -187,6 +199,7 @@ class ChordsSettingsPage extends StatelessWidget {
                 settings: settings,
                 onSetting: onSetting,
                 ai: ai,
+                model: model,
               ),
               SettingsSection(
                 title: tr('About'),
@@ -194,7 +207,7 @@ class ChordsSettingsPage extends StatelessWidget {
                   SettingsItem(title: tr('Maprisma Chords'), description: tr('Turns a song into an easy chord sheet with multi-instrument solos and notation, in the Maprisma family.')),
                   SettingsItem(
                     title: tr('Your data'),
-                    description: tr('Songs: ~/.local/share/maprisma-chords/library (only you can read it); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI, your request goes to the AI helper you chose in Settings › AI.'),
+                    description: tr('Songs: ~/.local/share/maprisma-chords/library (only you can read it); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI on, your request goes to the AI helper you chose in Settings › AI, and only when you press Ask (or Enter in the question field).'),
                   ),
                 ],
               ),
@@ -206,14 +219,16 @@ class ChordsSettingsPage extends StatelessWidget {
   }
 }
 
-/// Interactive AI settings section: lets the user pick any ready AI coding agent or local LLM
-/// (Claude Code, Codex, Gemini, Antigravity, pi local models, llama-server, Ollama) or follow
-/// Maprisma Settings › AI.
+/// Settings › AI: the Ask AI switch (automatic until the user switches it: on while an AI agent
+/// or local LLM is ready), which agent or local LLM answers (Claude Code, Codex, Gemini,
+/// Antigravity, pi local models, llama-server, Ollama, or Maprisma Settings › AI's choice), the
+/// helpers found, and the token hint of the Ask AI page.
 class _AiSettingsSection extends StatefulWidget {
-  const _AiSettingsSection({required this.settings, required this.onSetting, this.ai});
+  const _AiSettingsSection({required this.settings, required this.onSetting, this.ai, this.model});
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final ChordsAi? ai;
+  final ChordsModel? model;
 
   @override
   State<_AiSettingsSection> createState() => _AiSettingsSectionState();
@@ -226,18 +241,35 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
   @override
   void initState() {
     super.initState();
+    // what the window already knows: the switch shows it while the check runs again
+    _helpers = widget.model?.aiHelpers;
+    widget.model?.addListener(_modelChanged);
     unawaited(_refresh());
   }
 
+  @override
+  void dispose() {
+    widget.model?.removeListener(_modelChanged);
+    super.dispose();
+  }
+
+  void _modelChanged() {
+    final m = widget.model;
+    if (!mounted || m == null) return;
+    if (m.aiHelpers != null && !identical(m.aiHelpers, _helpers)) setState(() => _helpers = m.aiHelpers);
+  }
+
   Future<void> _refresh() async {
+    final m = widget.model;
     final ai = widget.ai;
-    if (ai == null) {
+    if (m == null && ai == null) {
       if (mounted) setState(() => _helpers = const []);
       return;
     }
     if (mounted) setState(() => _loading = true);
     try {
-      final list = await ai.listHelpers();
+      // the window's one shared check (Ask AI's automatic state follows it)
+      final list = m != null ? await m.refreshAiHelpers() : await ai!.listHelpers();
       if (mounted) setState(() => _helpers = list);
     } on Object {
       if (mounted) setState(() => _helpers = const []);
@@ -255,6 +287,15 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
       for (final h in list)
         if (h['signed_in'] == true && h['id'] is String) h,
     ];
+    final waiting = [
+      for (final h in list)
+        if (h['signed_in'] != true && h['installed'] == true && h['id'] is String) (h['name'] as String? ?? h['id'] as String),
+    ];
+    final setting = widget.settings['ai_enabled'];
+    final auto = setting is! bool;
+    final on = setting is bool ? setting : ready.isNotEmpty;
+    // automatic and never checked yet: "Checking…", never shown as off (nor tappable as off)
+    final checking = auto && _helpers == null;
     final sharedId = widget.ai?.sharedHelperId;
     String? sharedName;
     if (sharedId != null && sharedId.isNotEmpty) {
@@ -282,15 +323,33 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
       choices.add((value, value));
     }
     final readyNames = [for (final h in ready) (h['name'] as String? ?? h['id'] as String)];
-    final statusText = _loading
+    var statusText = _loading
         ? tr('Checking available agents and local LLMs…')
         : (readyNames.isEmpty
               ? tr('No signed-in AI agent or running local LLM found. Sign in to an agent or start a local LLM server.')
               : trf('Ready: {0}', [readyNames.join(', ')]));
+    if (waiting.isNotEmpty && !_loading) statusText += ' · ${trf('Installed but not ready: {0}', [waiting.join(', ')])}';
 
     return SettingsSection(
       title: tr('AI'),
       children: [
+        if (checking)
+          SettingsItem(
+            key: const ValueKey('settings-ai-enabled'),
+            title: tr('Ask AI'),
+            description: tr('Checking available agents and local LLMs…'),
+            trailing: const SizedBox.square(key: ValueKey('settings-ai-checking'), dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          )
+        else
+          SettingsToggle(
+            key: const ValueKey('settings-ai-enabled'),
+            title: tr('Ask AI'),
+            description: auto
+                ? tr('Song look-ups, chord checks, tips and the practice coach through an AI agent or a local LLM on this PC. On by itself as soon as one is installed, until you switch it off. Off: nothing is sent anywhere.')
+                : tr('Song look-ups, chord checks, tips and the practice coach through an AI agent or a local LLM on this PC. Off: nothing is sent anywhere.'),
+            value: on,
+            onChanged: (v) => widget.onSetting('ai_enabled', v),
+          ),
         SettingsItem(
           key: const ValueKey('settings-ai-helper'),
           title: tr('AI agent & LLM'),
@@ -309,9 +368,11 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
                       child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                 ],
-                onChanged: (v) {
-                  if (v != null) widget.onSetting('ai_helper', v);
-                },
+                onChanged: on || checking
+                    ? (v) {
+                        if (v != null) widget.onSetting('ai_helper', v);
+                      }
+                    : null,
               ),
             ),
           ),
@@ -328,6 +389,13 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
                 ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.refresh, size: 18),
           ),
+        ),
+        SettingsToggle(
+          key: const ValueKey('settings-ai-token-hint'),
+          title: tr('Token hint'),
+          description: tr('Shows on the Ask AI page what a question costs: an online agent uses its tokens or plan limits, a local LLM runs on this PC for free.'),
+          value: widget.settings['ai_token_hint'] != false,
+          onChanged: (v) => widget.onSetting('ai_token_hint', v),
         ),
       ],
     );

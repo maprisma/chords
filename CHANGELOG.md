@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.0 (2026-11-29)
+
+**Export notes PDF** for a selected instrument, an **Ask AI** switch with a token hint, Practice speed in 5 % steps with count-in and loop keys, and a review pass over engine, core and app (fixes ported from its Python sibling *Chords* for Omarchy).
+
+- **Export notes PDF (`notes_quantise.dart`, `notes_pdf.dart`, `notes_export.dart`):**
+  - New **Export notes PDF…** on the Sheet and in the Library ⋮ menu: pick a detected instrument or the lead line and get printable sheet music — the Practice clef for that instrument, key signature, 4/4, bar lines, chord names, notes quantised to a 16th grid on the song's beats, ties over bar lines, rests, beams and flags, and a tab staff for guitar and bass. Saved as `<title> – <instrument>.pdf` in `~/Documents/Maprisma Chords`, never over an existing file.
+- **Ask AI switch and token hint (`ai_settings.dart`, `settings_page.dart`, `ask_ai_page.dart`, `model.dart`):**
+  - **Settings › AI › Ask AI** is automatic until you switch it: on while an AI agent (pi, Claude Code, Codex, …) or a local LLM is ready, off when none is. Your own choice is kept. When off, nothing is sent and the Ask AI entries are disabled.
+  - The Ask AI page shows what a question costs — an online agent's tokens or plan limits, or "runs on this PC, no tokens" for a local LLM — with ✕ (this run) and **Don't show again** (Settings › AI › Token hint brings it back). Enter in the Library's quick-add field only searches; asking the AI always needs the button.
+- **Practice (`practice_page.dart`, `timeline_view.dart`):**
+  - Speed from 50 to 100 % in 5 % steps with the 50/75/100 presets and the effective BPM; optional visual **count-in** (Settings › Practice); keys `[` `]` / `−` `+` for speed, **L** to set A, B and clear the loop, Shift+L, Home/R to restart; drag across the Big chord lane or Shift+drag on a Timeline lane to set an A–B loop snapped to whole chords; focused buttons keep Space, Enter and the arrows; tooltips name their keys.
+- **App (`home.dart`, `library_page.dart`, `sheet_page.dart`, `pdf_export.dart`, `desktop_dbus.dart`, …):**
+  - **Open audio file…** (Ctrl+O, and on the empty Library) through the desktop portal's file chooser; Ctrl+? shows the shortcuts, Ctrl+W hides the window, Ctrl+1…6 switch pages; the sidebar becomes an icon rail below 900 px.
+  - Imports are never lost: a failed or timed-out analysis keeps the song with **Find the chords again**; a desktop notification tells you when a song is ready while the window is hidden. **Find the chords again** on an edited sheet asks **Keep my sheet** / **Replace the sheet**; **Remove audio** asks first and says how much space it frees.
+  - Light appearance: accent-coloured text now has at least 4.5:1 contrast. Sheet PDF: long lines are split by columns, headings stay with their first block.
+- **Engine (`engine/src`):** input samples with NaN, ±Inf or extreme values are cleaned before analysis (one Inf sample no longer wipes out tempo and beats); cancel always wins and also works while saving a Listen recording (nothing is left on disk); `load` refuses FIFOs and devices instead of blocking; YouTube audio is streamed to disk with progress; analysis progress comes at least every 250 ms; beat helpers are O(n log n) for 120-minute tracks; the instrument model must be a regular file of at most 64 MiB. Results for normal input are byte-identical to 1.2.9.
+- **Core (`maprisma_chords_core`):** library writes hold a lock and roll back on failure; `audio_file` names are validated; the audio copy streams with a cap that follows **Maximum import length**; engine timeouts count time without progress and send `cancel`; JSON with non-finite numbers is refused; the local-LLM path and Ask cancel are race-free.
+- **Tests:** engine 154, core 208, app 257.
+
 ## 1.2.9 (2026-11-29)
 
 Configurable **Note capture** level in **Settings › Practice and export** (`Max`, `High`, `Standard` — default `Max`).

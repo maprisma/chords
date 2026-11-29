@@ -65,6 +65,8 @@ String errorText(Object e) => switch (e) {
   AskError(:final message) when message.contains('no signed-in') => tr('No AI helper is ready. Choose one in Maprisma Settings › AI.'),
   AskError(:final message) => trf('The AI failed: {0}', [message]),
   FormatException() => tr('The AI’s answer could not be used.'),
+  LibraryError(code: 'audio_too_large') => tr('The file is larger than the maximum import length allows.'),
+  LibraryError(code: 'cancelled') => tr('Import cancelled.'),
   LibraryError(:final message) => message,
   _ => '$e',
 };

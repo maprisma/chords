@@ -44,6 +44,15 @@ impl Track {
     /// Compute (once per track) or return the cached neural instrument tagger track.
     /// Skipped for tiny synthetic clips (< 12 s) so unit tests stay fast and deterministic.
     pub fn get_or_compute_tag(&self, cancel: &AtomicBool) -> Option<Arc<analysis::tagger::TagTrack>> {
+        self.get_or_compute_tag_metered(cancel, &analysis::Meter::default())
+    }
+
+    /// [`Track::get_or_compute_tag`] that reports the tagging progress in `meter`.
+    pub fn get_or_compute_tag_metered(
+        &self,
+        cancel: &AtomicBool,
+        meter: &analysis::Meter,
+    ) -> Option<Arc<analysis::tagger::TagTrack>> {
         if self.duration < 12.0 || cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -51,7 +60,9 @@ impl Track {
             return Some(cached);
         }
         let mono_full = decode::to_mono(&self.pcm, self.channels);
-        let computed = analysis::tagger::tag_audio(&mono_full, self.sample_rate, cancel).map(Arc::new);
+        meter.set(0.1);
+        let computed =
+            analysis::tagger::tag_audio_metered(&mono_full, self.sample_rate, cancel, meter).map(Arc::new);
         if let Some(ref t) = computed {
             *self.tag.lock().unwrap_or_else(|p| p.into_inner()) = Some(t.clone());
         }
@@ -82,12 +93,64 @@ pub struct Engine {
     backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
 }
 
+/// Share of a stage's progress taken by the first tagging of a track.
+const TAG_SHARE: f64 = 0.15;
+
+/// The track's instrument tags for a job, with progress: a first tagging
+/// run (≥ 12 s, nothing cached; ~1 s per 3 minutes of audio) reports into
+/// the first [`TAG_SHARE`] of the stage, and the returned offset maps the
+/// analysis' own 0…1 onto the rest, so `progress` never stalls or goes back.
+///
+/// A cancel during (or right after) the tagging answers `cancelled` here,
+/// before the stage reports its first progress or starts its threads.
+fn tag_for_job(
+    track: &Track,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<(Option<Arc<analysis::tagger::TagTrack>>, f64)> {
+    let (tag, base) = tag_for_job_inner(track, cancel, progress);
+    if cancel.load(Ordering::SeqCst) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
+    Ok((tag, base))
+}
+
+fn tag_for_job_inner(
+    track: &Track,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> (Option<Arc<analysis::tagger::TagTrack>>, f64) {
+    let cached = track.tag.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+    if track.duration < 12.0 || cached {
+        return (track.get_or_compute_tag(cancel), 0.0);
+    }
+    let meter = analysis::Meter::default();
+    let tag = std::thread::scope(|sc| {
+        let h = sc.spawn(|| track.get_or_compute_tag_metered(cancel, &meter));
+        while !h.is_finished() {
+            progress(TAG_SHARE * meter.get());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    });
+    (tag, TAG_SHARE)
+}
+
+/// Most entries in a `beats`, `chords` or `sections` list (request or cached
+/// analysis). The tracker allows up to 240 BPM, so a 120-minute track has up
+/// to 28 800 beats (chord spans and sections are at most one per beat); the
+/// old 5 000 refused the backfill of a 60–120 minute track and dropped its
+/// cached chords. The 2 MiB request line bounds the bytes anyway.
+const MAX_LIST_ENTRIES: usize = 40_000;
+
 /// Throttled `progress` events for one stage.
 fn progress_sender(out: Out, stage: &'static str) -> impl FnMut(f64) {
     let mut last = -1.0f64;
     let mut last_t = Instant::now();
     move |f: f64| {
-        let f = f.clamp(0.0, 1.0);
+        // Never backwards (a YouTube client fallback restarts its download
+        // at 0); a NaN keeps the last value.
+        let f = f.clamp(0.0, 1.0).max(last).max(0.0);
         if f >= 1.0 && last >= 1.0 {
             return;
         }
@@ -260,18 +323,19 @@ impl Engine {
     }
 
     /// Finish a job atomically with `cancel`: under the slot lock, a job that
-    /// was cancelled answers `cancelled` (and `commit` is not run), otherwise
-    /// `commit` runs; the slot is freed either way.
+    /// was cancelled answers `cancelled` (also when it failed meanwhile, as
+    /// `cancel` already promised `cancelled`; `commit` is not run, its value
+    /// is dropped), otherwise `commit` runs; the slot is freed either way.
     fn finish_job<T>(
         slot: &Mutex<Option<Arc<Job>>>,
         job: &Arc<Job>,
         r: EResult<T>,
-        commit: impl FnOnce(T) -> Value,
+        commit: impl FnOnce(T) -> EResult<Value>,
     ) -> EResult<Value> {
         let mut s = slot.lock().unwrap_or_else(|p| p.into_inner());
         let out = match r {
-            Ok(_) if job.cancel.load(Ordering::SeqCst) => err(ErrorCode::Cancelled, "cancelled"),
-            Ok(t) => Ok(commit(t)),
+            _ if job.cancel.load(Ordering::SeqCst) => err(ErrorCode::Cancelled, "cancelled"),
+            Ok(t) => commit(t),
             Err(e) => Err(e),
         };
         if s.as_ref().is_some_and(|j| Arc::ptr_eq(j, job)) {
@@ -295,7 +359,7 @@ impl Engine {
         let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&job)))
                 .unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the engine"));
-            let reply = Engine::finish_job(&slot, &job, r, commit);
+            let reply = Engine::finish_job(&slot, &job, r, |t| Ok(commit(t)));
             out.reply(&id, reply);
         });
         if let Err(e) = spawned {
@@ -457,7 +521,7 @@ impl Engine {
 
     /// Parse an optional `beats` array from a `melody` request (finite, non-negative, bounded).
     fn melody_beats_param(req: &Request) -> EResult<Option<Vec<f64>>> {
-        const MAX_BEATS: usize = 5000;
+        const MAX_BEATS: usize = MAX_LIST_ENTRIES;
         match req.params.get("beats") {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Array(arr)) => {
@@ -544,8 +608,9 @@ impl Engine {
             job,
             req.id.clone(),
             move |job| {
-                let mut progress = progress_sender(out, "melody");
-                let tag = track.get_or_compute_tag(&job.cancel);
+                let mut send = progress_sender(out, "melody");
+                let (tag, base) = tag_for_job(&track, &job.cancel, &mut send)?;
+                let mut progress = |f: f64| send(base + (1.0 - base) * f);
                 let stereo = Some((track.pcm.as_slice(), track.channels, track.sample_rate));
                 analysis::analyse_melody_with_capture(
                     &track.mono,
@@ -574,7 +639,7 @@ impl Engine {
 
     /// Parse a list of chord spans (`{start, end, label, optional confidence}`) from a JSON value.
     fn parse_chords_value(v: &Value) -> EResult<Vec<analysis::ChordOut>> {
-        const MAX_CHORDS: usize = 5000;
+        const MAX_CHORDS: usize = MAX_LIST_ENTRIES;
         let Some(arr) = v.as_array() else {
             return err(ErrorCode::BadRequest, "`chords` must be an array");
         };
@@ -607,7 +672,7 @@ impl Engine {
 
     /// Parse a list of melody sections (`{start, end, kind}`) from a JSON value.
     fn parse_sections_value(v: &Value) -> EResult<Vec<analysis::melody::Section>> {
-        const MAX_SECTIONS: usize = 5000;
+        const MAX_SECTIONS: usize = MAX_LIST_ENTRIES;
         let Some(arr) = v.as_array() else {
             return err(ErrorCode::BadRequest, "`sections` must be an array");
         };
@@ -689,8 +754,9 @@ impl Engine {
             job,
             req.id.clone(),
             move |job| {
-                let mut progress = progress_sender(out, "band");
-                let tag = track.get_or_compute_tag(&job.cancel);
+                let mut send = progress_sender(out, "band");
+                let (tag, base) = tag_for_job(&track, &job.cancel, &mut send)?;
+                let mut progress = |f: f64| send(base + (1.0 - base) * f);
                 analysis::analyse_band_with_tag(
                     &track.mono,
                     ANALYSIS_RATE,
@@ -738,8 +804,9 @@ impl Engine {
             job,
             req.id.clone(),
             move |job| {
-                let mut progress = progress_sender(out, "analyse");
-                let tag = track.get_or_compute_tag(&job.cancel);
+                let mut send = progress_sender(out, "analyse");
+                let (tag, base) = tag_for_job(&track, &job.cancel, &mut send)?;
+                let mut progress = |f: f64| send(base + (1.0 - base) * f);
                 let stereo = Some((track.pcm.as_slice(), track.channels, track.sample_rate));
                 analysis::analyse_with_capture(
                     &track.mono,
@@ -970,9 +1037,17 @@ impl CaptureSink {
 
     /// The capture ended without a session (start failed or panicked):
     /// free the slots and answer every queued stop/cancel.
+    ///
+    /// The job is released while the capture slot is still held (lock order
+    /// capture slot → save job → job slot, as in `capture_ctl`): freeing the
+    /// slot first let a new capture start and reserve its own `capture_stop`
+    /// job, which this release then took away.
     fn fail_pending(&self, ctl: &mpsc::Receiver<Ctl>, why: &str) {
-        self.clear();
-        release_capture_job(&self.save_job, &self.job_slot);
+        {
+            let mut cap = self.capture_slot.lock().unwrap_or_else(|p| p.into_inner());
+            release_capture_job(&self.save_job, &self.job_slot);
+            *cap = None;
+        }
         while let Ok(m) = ctl.try_recv() {
             let id = match m {
                 Ctl::Stop(id) | Ctl::Cancel(id) => id,
@@ -981,7 +1056,11 @@ impl CaptureSink {
         }
     }
 
-    fn prepare(&self, pcm: Vec<f32>, f: Format) -> EResult<(Track, Arc<Vec<f32>>)> {
+    /// Write the recording to a pending `audio.wav` (committed only by the
+    /// caller, under the job slot) and build its track. `cancel` is the job
+    /// that `capture_stop` reserved: a `cancel` stops the save and nothing is
+    /// left on disk.
+    fn prepare(&self, pcm: Vec<f32>, f: Format, cancel: &AtomicBool) -> EResult<Prepared> {
         // At most two channels for playback.
         let (pcm, channels) = if f.channels <= 2 {
             (pcm, f.channels)
@@ -992,8 +1071,12 @@ impl CaptureSink {
                 .collect();
             (st, 2)
         };
-        let path = capture::write_wav(&self.dest_dir, &pcm, channels, f.rate)?;
+        let wav = capture::write_wav_pending(&self.dest_dir, &pcm, channels, f.rate, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            return err(ErrorCode::Cancelled, "cancelled");
+        }
         let mono = decode::resample(&decode::to_mono(&pcm, channels), 1, f.rate, ANALYSIS_RATE)?;
+        let path = wav.target().to_path_buf();
         let frames = pcm.len() / channels.max(1);
         let pcm = Arc::new(pcm);
         let track = Track {
@@ -1010,9 +1093,12 @@ impl CaptureSink {
             analysis: Mutex::new(None),
             tag: Mutex::new(None),
         };
-        Ok((track, pcm))
+        Ok((track, pcm, wav))
     }
 }
+
+/// A saved but not yet committed recording: its track and pending WAV file.
+type Prepared = (Track, Arc<Vec<f32>>, crate::fsutil::PendingFile);
 
 impl SessionSink for CaptureSink {
     fn level(&self, seconds: f64, rms: f32, silent: bool) {
@@ -1034,20 +1120,26 @@ impl SessionSink for CaptureSink {
     }
 
     fn finished(&self, id: Value, result: EResult<(Vec<f32>, Format)>) {
+        let job = self.save_job.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let no_cancel = AtomicBool::new(false);
+        let cancel = job.as_ref().map(|j| &*j.cancel).unwrap_or(&no_cancel);
         let prepared = result.and_then(|(pcm, f)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.prepare(pcm, f)))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.prepare(pcm, f, cancel)))
                 .unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) while saving"))
         });
-        let job = self.save_job.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let commit = |(track, pcm): (Track, Arc<Vec<f32>>)| {
+        self.save_job.lock().unwrap_or_else(|p| p.into_inner()).take();
+        // audio.wav appears only here: renamed into place, then installed.
+        let commit = |(track, pcm, wav): Prepared| -> EResult<Value> {
+            wav.commit()?;
             let mut v = load_reply(&track);
             install_track(track, pcm, &self.player_tx, &self.track_slot, &self.mix_cancel, &mut v);
-            v
+            Ok(v)
         };
-        // Commit under the job slot (a `cancel` during saving wins).
+        // Commit under the job slot (a `cancel` during saving wins and the
+        // pending file is dropped, i.e. removed).
         let r = match &job {
             Some(job) => Engine::finish_job(&self.job_slot, job, prepared, commit),
-            None => prepared.map(commit),
+            None => prepared.and_then(commit),
         };
         self.clear();
         self.out.reply(&id, r);
@@ -1218,6 +1310,56 @@ mod tests {
         std::fs::write(&p, vec![7u8; 5000]).unwrap();
         h.send(&json!({"id":5,"cmd":"load","path":p}).to_string());
         assert_eq!(h.reply(5)["error"]["code"], json!("unsupported_format"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// agy L7: `analyse` progress covers the first tagging of a ≥ 12 s track
+    /// (it took ~1 s per 3 minutes before the first event) and never goes
+    /// back; events come at least every 250 ms (plus scheduling slack).
+    #[test]
+    fn analyse_progress_covers_the_tagging_and_never_goes_back() {
+        use crate::analysis::synth::{strummed, voicing};
+        let lines: Arc<Mutex<Vec<(Instant, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let out = Out::new(move |s| l2.lock().unwrap().push((Instant::now(), serde_json::from_str(&s).unwrap())));
+        let engine = Engine::new(out);
+        let dir = temp_dir("eng-progress");
+        let seq: Vec<(Vec<i32>, usize)> = (0..8).map(|i| (voicing([7, 4, 0, 2][i % 4], &[0, 4, 7]), 4)).collect();
+        let p = dir.join("song.wav");
+        write_wav(&p, &strummed(&seq, 120.0, 44100), 1, 44100);
+        let wait = |id: i64| {
+            let t0 = Instant::now();
+            loop {
+                if let Some((_, v)) = lines.lock().unwrap().iter().find(|(_, v)| v["id"] == json!(id)) {
+                    return v.clone();
+                }
+                assert!(t0.elapsed() < Duration::from_secs(120), "no reply {id}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        engine.handle_line(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        assert_eq!(wait(1)["ok"], json!(true));
+        let start = Instant::now();
+        engine.handle_line(r#"{"id":2,"cmd":"analyse"}"#);
+        assert_eq!(wait(2)["ok"], json!(true));
+        let ev: Vec<(Instant, f64)> = lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, v)| *t >= start && v["event"] == json!("progress") && v["stage"] == json!("analyse"))
+            .map(|(t, v)| (*t, v["fraction"].as_f64().unwrap()))
+            .collect();
+        assert!(ev.len() >= 5, "{ev:?}");
+        assert_eq!(ev.last().unwrap().1, 1.0);
+        let mut last = (start, 0.0);
+        for (t, f) in &ev {
+            assert!(*f >= last.1, "progress went back: {} → {f}", last.1);
+            assert!(t.duration_since(last.0) < Duration::from_millis(600), "gap before {f}");
+            last = (*t, *f);
+        }
+        if crate::analysis::tagger::find_model_path().is_some() {
+            assert!(ev.iter().any(|(_, f)| *f > 0.0 && *f <= TAG_SHARE + 1e-9), "no tagging progress: {ev:?}");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1409,11 +1551,163 @@ mod tests {
         let mut committed = false;
         let r = Engine::finish_job(&slot, &job, Ok(1), |_| {
             committed = true;
-            json!({})
+            Ok(json!({}))
         });
         assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled);
         assert!(!committed);
         assert!(slot.lock().unwrap().is_none());
+    }
+
+    /// agy r1 #8: once `cancel` answered `cancelled: true`, a job that then
+    /// fails (a silent capture, an unreadable file, even a panic) answers
+    /// `cancelled` too, not its own error. Without a cancel the error stays.
+    #[test]
+    fn cancelled_job_that_fails_answers_cancelled() {
+        for code in [ErrorCode::NothingCaptured, ErrorCode::Io, ErrorCode::Internal] {
+            let slot = Mutex::new(None);
+            let job = Arc::new(Job { cancel: Arc::new(AtomicBool::new(false)) });
+            *slot.lock().unwrap() = Some(job.clone());
+            job.cancel.store(true, Ordering::SeqCst);
+            let r: EResult<Value> = Engine::finish_job(&slot, &job, err::<i32>(code, "failed"), |_| Ok(json!({})));
+            assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled, "{code:?}");
+            assert!(slot.lock().unwrap().is_none());
+            let job = Arc::new(Job { cancel: Arc::new(AtomicBool::new(false)) });
+            *slot.lock().unwrap() = Some(job.clone());
+            let r: EResult<Value> = Engine::finish_job(&slot, &job, err::<i32>(code, "failed"), |_| Ok(json!({})));
+            assert_eq!(r.unwrap_err().code, code);
+        }
+    }
+
+    /// agy r1 #7: a capture that failed to start frees the `capture_stop`
+    /// job it reserved while it still holds the capture slot. It used to free
+    /// the slot first, so a new capture could start and reserve its own save
+    /// job in between, and this release then took that job away (the new
+    /// save ran outside the job slot and could not be cancelled). Here the
+    /// release is held up (save-job lock): the slot must not be free meanwhile.
+    #[test]
+    fn failed_capture_releases_its_job_before_freeing_the_slot() {
+        use std::sync::TryLockError;
+        let (player_tx, _player_rx) = mpsc::channel();
+        let job = Arc::new(Job { cancel: Arc::new(AtomicBool::new(false)) });
+        let sink = Arc::new(CaptureSink {
+            out: Out::new(|_| {}),
+            dest_dir: PathBuf::from("/nonexistent"),
+            player_tx,
+            track_slot: Arc::new(Mutex::new(None)),
+            mix_cancel: Arc::new(Mutex::new(None)),
+            capture_slot: Arc::new(Mutex::new(Some(CapState::Finishing))),
+            save_job: Arc::new(Mutex::new(Some(job.clone()))),
+            job_slot: Arc::new(Mutex::new(Some(job))),
+        });
+        let (_ctl_tx, ctl_rx) = mpsc::channel::<Ctl>();
+        let hold = sink.save_job.lock().unwrap();
+        let s2 = sink.clone();
+        let h = std::thread::spawn(move || s2.fail_pending(&ctl_rx, "test"));
+        let start = Instant::now();
+        loop {
+            match sink.capture_slot.try_lock() {
+                Ok(cap) => assert!(cap.is_some(), "capture slot free while the old job was still reserved"),
+                Err(TryLockError::WouldBlock) => {
+                    // Held across the release, not just for a moment.
+                    std::thread::sleep(Duration::from_millis(100));
+                    match sink.capture_slot.try_lock() {
+                        Err(TryLockError::WouldBlock) => break,
+                        Ok(cap) => panic!("capture slot released before the job (free: {})", cap.is_none()),
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+                Err(e) => panic!("{e}"),
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "fail_pending never took the capture slot");
+            std::thread::yield_now();
+        }
+        drop(hold);
+        h.join().unwrap();
+        assert!(sink.capture_slot.lock().unwrap().is_none());
+        assert!(sink.save_job.lock().unwrap().is_none());
+        assert!(sink.job_slot.lock().unwrap().is_none());
+    }
+
+    fn silent_track(secs: f64) -> Track {
+        let rate = 44100u32;
+        let frames = (secs * rate as f64) as usize;
+        Track {
+            id: NEXT_TRACK_ID.fetch_add(1, Ordering::Relaxed),
+            mono: vec![0.0; (secs * ANALYSIS_RATE as f64) as usize],
+            pcm: Arc::new(vec![0.0; frames]),
+            duration: secs,
+            sample_rate: rate,
+            channels: 1,
+            audio_path: PathBuf::from("/nonexistent/song.wav"),
+            title: None,
+            reused: None,
+            source: None,
+            analysis: Mutex::new(None),
+            tag: Mutex::new(None),
+        }
+    }
+
+    /// agy r1 #16: a cancel during the first tagging of a track answers
+    /// `cancelled` right after it, so the stage no longer reports the jump to
+    /// 15 % (or 40.5 % for `melody` with beats) or starts its threads first.
+    #[test]
+    fn cancel_during_tagging_stops_before_the_stage() {
+        let track = silent_track(13.0);
+        // Already cancelled, and cancelled at the first tagging report.
+        let cancel = AtomicBool::new(true);
+        let mut reports = Vec::new();
+        let r = tag_for_job(&track, &cancel, &mut |f| reports.push(f));
+        assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(reports.iter().all(|f| *f < TAG_SHARE), "{reports:?}");
+        let cancel = AtomicBool::new(false);
+        let r = tag_for_job(&track, &cancel, &mut |_| cancel.store(true, Ordering::SeqCst));
+        assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled);
+        // Not cancelled: the tagging share as before.
+        let (_, base) = tag_for_job(&track, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(base, TAG_SHARE);
+        let short = silent_track(5.0);
+        assert_eq!(tag_for_job(&short, &AtomicBool::new(false), &mut |_| {}).unwrap().1, 0.0);
+        assert_eq!(tag_for_job(&short, &AtomicBool::new(true), &mut |_| {}).unwrap_err().code, ErrorCode::Cancelled);
+    }
+
+    /// agy r1 #18: `progress` never goes back within a stage (a YouTube
+    /// client fallback restarts its download at 0); a NaN counts as no step.
+    #[test]
+    fn progress_never_goes_back() {
+        let lines = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let l2 = lines.clone();
+        let mut send = progress_sender(Out::new(move |s| l2.lock().unwrap().push(serde_json::from_str(&s).unwrap())), "download");
+        send(f64::NAN);
+        send(0.5);
+        std::thread::sleep(Duration::from_millis(260));
+        send(0.1);
+        std::thread::sleep(Duration::from_millis(260));
+        send(0.6);
+        send(1.0);
+        let got: Vec<f64> = lines.lock().unwrap().iter().map(|v| v["fraction"].as_f64().unwrap()).collect();
+        assert!(got.windows(2).all(|w| w[0] <= w[1]), "{got:?}");
+        assert_eq!(got, vec![0.0, 0.5, 0.5, 0.6, 1.0]);
+    }
+
+    /// agy r1 #19: a 120-minute track has up to 28 800 beats (240 BPM); the
+    /// old cap of 5 000 refused the melody/band backfill of a long track and
+    /// dropped its cached chords and sections.
+    #[test]
+    fn long_track_lists_are_accepted() {
+        let n = 28_800;
+        let beats: Vec<f64> = (0..n).map(|i| i as f64 * 0.25).collect();
+        let chords: Vec<Value> =
+            (0..n).map(|i| json!({"start": i as f64 * 0.25, "end": (i + 1) as f64 * 0.25, "label": "C"})).collect();
+        let sections: Vec<Value> =
+            (0..n).map(|i| json!({"start": i as f64 * 0.25, "end": (i + 1) as f64 * 0.25, "kind": "solo"})).collect();
+        let req = |k: &str, v: Value| Request { id: json!(1), cmd: "band".into(), params: [(k.to_string(), v)].into_iter().collect() };
+        assert_eq!(Engine::melody_beats_param(&req("beats", json!(beats))).unwrap().unwrap().len(), n);
+        assert_eq!(Engine::parse_chords_value(&json!(chords)).unwrap().len(), n);
+        assert_eq!(Engine::parse_sections_value(&json!(sections)).unwrap().len(), n);
+        let too_many: Vec<f64> = (0..=MAX_LIST_ENTRIES).map(|i| i as f64).collect();
+        assert_eq!(Engine::melody_beats_param(&req("beats", json!(too_many))).unwrap_err().code, ErrorCode::BadRequest);
+        let too_many: Vec<Value> = (0..=MAX_LIST_ENTRIES).map(|_| json!({"start": 0.0, "end": 1.0, "label": "C"})).collect();
+        assert_eq!(Engine::parse_chords_value(&json!(too_many)).unwrap_err().code, ErrorCode::BadRequest);
     }
 
     #[test]
@@ -1542,6 +1836,41 @@ mod tests {
             assert!(code == json!("busy") || code == json!("not_capturing"), "{id}: {code}");
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// agy M5: a `cancel` while `capture_stop` saves wins atomically: when
+    /// it answered `cancelled: true`, the stop answers `cancelled` and no
+    /// `audio.wav` (nor a temporary file) is left; the recording used to be
+    /// written and renamed into place before the cancel was looked at.
+    #[test]
+    fn cancel_while_saving_leaves_no_audio_file() {
+        let mut seen_cancel = false;
+        for round in 0..3 {
+            // 1000 s of stereo 8 kHz tone in 10 s blocks: saving takes a while.
+            let script: Vec<Vec<f32>> = (0..100).map(|_| stereo_tone(10.0, 0.5)).collect();
+            let h = fake_harness(script);
+            let dir = temp_dir(&format!("cap-cancel-{round}"));
+            h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir,"stop_on_silence":false}).to_string());
+            assert_eq!(h.reply(1)["ok"], json!(true));
+            std::thread::sleep(Duration::from_millis(400));
+            h.send(r#"{"id":2,"cmd":"capture_stop"}"#);
+            h.send(r#"{"id":3,"cmd":"cancel"}"#);
+            let (stop, cancel) = (h.reply(2), h.reply(3));
+            let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+            if cancel["cancelled"] == json!(true) {
+                seen_cancel = true;
+                assert_eq!(stop["error"]["code"], json!("cancelled"), "{stop}");
+                assert!(files.is_empty(), "left behind: {files:?}");
+            } else {
+                assert_eq!(stop["ok"], json!(true), "{stop}");
+                assert_eq!(files, vec![std::ffi::OsString::from("audio.wav")]);
+            }
+            std::fs::remove_dir_all(dir).ok();
+            if seen_cancel {
+                break;
+            }
+        }
+        assert!(seen_cancel, "the cancel never reached the save");
     }
 
     #[test]

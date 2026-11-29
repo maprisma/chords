@@ -8,7 +8,8 @@ export 'package:maprisma_core_kit/desktop.dart';
 export 'package:maprisma_core_kit/files.dart';
 export 'package:maprisma_core_kit/screenshot.dart';
 
-export 'src/ai/ask_ai.dart' show AskError, AskRunner, canSearchWeb, helperStates;
+export 'src/ai/ai_settings.dart';
+export 'src/ai/ask_ai.dart' show AskError, AskRunner, AskSession, canSearchWeb, helperStates;
 export 'src/ai/prompts.dart';
 export 'src/ai/sanitize.dart' show clipLine, dropInvisible, frame, frameTag;
 export 'src/cli.dart' show CliArgs, UsageError, runCli;
@@ -19,6 +20,7 @@ export 'src/library.dart';
 export 'src/line_splitter.dart';
 export 'src/band.dart';
 export 'src/melody.dart';
+export 'src/notes_quantise.dart';
 export 'src/paths.dart';
 export 'src/shapes.dart';
 export 'src/simplifier.dart';

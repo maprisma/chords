@@ -7,7 +7,9 @@
 //   on every change;
 // - the next chord small inside a countdown ring (beats until the change);
 // - the bar's beat dots (downbeat bigger) and the strum arrows of the pattern;
-// - speed 50 / 75 / 100 %, A–B loop, restart; Space = play/pause, ← / → = chord back / on.
+// - speed 50–100 % in 5 % steps (presets 50 / 75 / 100 %) with the tempo heard, an optional
+//   count-in bar, A–B loop (L, or a drag across the chord lane), restart; Space = play/pause,
+//   ← / → = chord back / on, [ / ] = slower / faster, Home or R = restart.
 // Reduced motion (the desktop's setting): no pop or flash, only the highlight.
 import 'dart:async';
 import 'dart:math';
@@ -44,6 +46,15 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
   int _shown = -2;
   bool _tooltipsHiddenLocally = false;
 
+  /// The count-in: the beat being counted (1 … 4), 0 while none runs.
+  Timer? _countTimer;
+  int countBeat = 0;
+  bool get countingIn => _countTimer != null;
+  bool get _countInOn => widget.settings['practice_count_in'] == true;
+
+  /// A drag across the Big chord lane: where it started (a loop is made of the chords crossed).
+  double? _laneDragFrom, _laneDragTo;
+
   NoteNaming get noteNames => namingOf(widget.settings['note_names'] as String?);
   bool get leftHanded => widget.settings['left_handed'] == true;
   bool get showTimelineTooltips => widget.settings['timeline_tooltips'] != false && !_tooltipsHiddenLocally;
@@ -52,11 +63,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     if (widget.onSetting != null) {
       widget.onSetting!('timeline_tooltips', false);
     } else {
-      try {
-        widget.model.services.settings.set('timeline_tooltips', false);
-      } on Object {
-        // ignore if store unavailable in standalone tests
-      }
+      widget.model.saveSetting('timeline_tooltips', false);
       if (mounted) setState(() => _tooltipsHiddenLocally = true);
     }
     widget.model.notice(tr('Timeline tooltips hidden. Turn them back on in Settings.'));
@@ -75,6 +82,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
 
   @override
   void dispose() {
+    _countTimer?.cancel();
     c?.removeListener(_changed);
     // the controller may be gone already (another song opened)
     if (widget.model.practice == c) c?.position.removeListener(_moved);
@@ -106,13 +114,80 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     if (p.playing) flash.forward(from: 0);
   }
 
+  /// Space and Play: a count-in bar first when it is on (Settings › Practice, or the transport's
+  /// toggle); Space or Play during the count stops it.
+  void togglePlay() {
+    final p = c;
+    if (p == null) return;
+    if (countingIn) {
+      _cancelCountIn();
+      return;
+    }
+    if (!p.playing && !p.loading && _countInOn && p.duration > 0) {
+      _startCountIn(p);
+      return;
+    }
+    unawaited(p.toggle());
+  }
+
+  void _startCountIn(PracticeController p) {
+    // one bar of the song's beats at the speed played
+    final beat = (p.beatLength / max(.05, p.speed)).clamp(.2, 2.0);
+    setState(() => countBeat = 1);
+    _countTimer = Timer.periodic(Duration(milliseconds: (beat * 1000).round()), (t) {
+      // another song, a hidden window or a player that started otherwise: no play afterwards
+      if (!mounted || c != p || p.playing || widget.model.windowHidden) {
+        _cancelCountIn();
+        return;
+      }
+      if (countBeat >= PracticeController.beatsPerBar) {
+        _cancelCountIn();
+        unawaited(p.play());
+        return;
+      }
+      setState(() => countBeat++);
+    });
+  }
+
+  void _cancelCountIn() {
+    _countTimer?.cancel();
+    _countTimer = null;
+    countBeat = 0;
+    if (mounted) setState(() {});
+  }
+
   KeyEventResult _key(FocusNode node, KeyEvent e) {
     final p = c;
     if (p == null || e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
-    if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return KeyEventResult.ignored;
+    if (keys.isControlPressed || keys.isMetaPressed) return KeyEventResult.ignored;
+    // [ / ] and − / + by their character (AltGr types them on many layouts)
+    final ch = e.character;
+    if (e is KeyDownEvent && (ch == '[' || ch == '-' || ch == '−' || e.logicalKey == LogicalKeyboardKey.numpadSubtract)) {
+      unawaited(p.stepSpeed(-1));
+      return KeyEventResult.handled;
+    }
+    if (e is KeyDownEvent && (ch == ']' || ch == '+' || ch == '=' || e.logicalKey == LogicalKeyboardKey.numpadAdd)) {
+      unawaited(p.stepSpeed(1));
+      return KeyEventResult.handled;
+    }
+    if (keys.isAltPressed) return KeyEventResult.ignored;
+    // a focused button, slider or segment keeps Space, Enter and the arrows (it activates or
+    // moves); the page's keys are for when the page itself has the keyboard
+    final primary = FocusManager.instance.primaryFocus;
+    final onControl = primary != null && primary != node;
+    final own = {LogicalKeyboardKey.space, LogicalKeyboardKey.enter, LogicalKeyboardKey.numpadEnter, LogicalKeyboardKey.arrowLeft, LogicalKeyboardKey.arrowRight, LogicalKeyboardKey.arrowUp, LogicalKeyboardKey.arrowDown};
+    if (onControl && own.contains(e.logicalKey)) return KeyEventResult.ignored;
     if (e.logicalKey == LogicalKeyboardKey.space && e is KeyDownEvent) {
-      unawaited(p.toggle());
+      togglePlay();
+      return KeyEventResult.handled;
+    }
+    if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.keyL) {
+      unawaited(keys.isShiftPressed ? p.clearLoop() : p.cycleLoop());
+      return KeyEventResult.handled;
+    }
+    if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.home || e.logicalKey == LogicalKeyboardKey.keyR)) {
+      unawaited(p.restart());
       return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.arrowLeft) {
@@ -134,7 +209,8 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     return KeyEventResult.ignored;
   }
 
-  /// Another song was opened while Practice shows: its player instead of the old one.
+  /// Another song was opened while Practice shows: its player instead of the old one (the old
+  /// song's count-in and lane drag end with it).
   void _follow() {
     final now = widget.model.practice ?? (widget.model.hasSong ? widget.model.openPractice() : null);
     if (now == null || now == c) return;
@@ -143,6 +219,10 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
       ..addListener(_changed)
       ..position.addListener(_moved);
     _shown = -2;
+    _countTimer?.cancel();
+    _countTimer = null;
+    countBeat = 0;
+    _laneDragFrom = _laneDragTo = null;
   }
 
   @override
@@ -172,19 +252,49 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
             onBack: widget.onBack,
           ),
           Expanded(
-            child: p.timeline.isEmpty
-                ? Center(child: Text(tr('This song has no chords to practise yet.'), key: const ValueKey('practice-empty')))
-                : m.practiceView == PracticeView.timeline
-                ? TimelineView(
-                    key: const ValueKey('timeline-view'),
-                    controller: p,
-                    model: m,
-                    noteNames: noteNames,
-                    leftHanded: leftHanded,
-                    showTooltips: showTimelineTooltips,
-                    onHideTooltips: _hideTimelineTooltips,
-                  )
-                : ValueListenableBuilder<double>(valueListenable: p.position, builder: (context, t, _) => _stage(context, p, t)),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: p.timeline.isEmpty
+                      ? Center(child: Text(tr('This song has no chords to practise yet.'), key: const ValueKey('practice-empty')))
+                      : m.practiceView == PracticeView.timeline
+                      ? TimelineView(
+                          key: const ValueKey('timeline-view'),
+                          controller: p,
+                          model: m,
+                          noteNames: noteNames,
+                          leftHanded: leftHanded,
+                          showTooltips: showTimelineTooltips,
+                          onHideTooltips: _hideTimelineTooltips,
+                        )
+                      : ValueListenableBuilder<double>(valueListenable: p.position, builder: (context, t, _) => _stage(context, p, t)),
+                ),
+                // the count-in: the bar's beats, big, over the lanes
+                if (countingIn)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          key: const ValueKey('practice-count-in'),
+                          padding: const EdgeInsets.symmetric(horizontal: AppSpace.xl, vertical: AppSpace.lg),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.surfaceContainerHigh.withValues(alpha: .94),
+                            borderRadius: BorderRadius.circular(corners(context)),
+                            border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(tr('Count-in'), style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                              Text('$countBeat', style: Theme.of(context).textTheme.displayMedium?.copyWith(fontWeight: FontWeight.w700, color: accentText(context), fontFeatures: const [FontFeature.tabularFigures()])),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
           // a very low window: the controls take at most part of the height and scroll
           ConstrainedBox(
@@ -246,19 +356,54 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                 key: const ValueKey('chord-lane'),
                 // a low window: the lane gives up height first
                 height: min(96.0, box.maxHeight * .2),
-                child: CustomPaint(
+                child: LayoutBuilder(
+                  builder: (context, lane) {
+                    // the lane's x → time (as ChordLanePainter draws it)
+                    double at(double x) => t + (x - lane.maxWidth / 3) / ChordLanePainter.defaultPixelsPerSecond;
+                    return Tooltip(
+                      message: tr('Drag across the chords to loop them; click to jump there'),
+                      waitDuration: const Duration(milliseconds: 900),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: (d) => unawaited(p.seek(at(d.localPosition.dx))),
+                        onHorizontalDragStart: (d) => setState(() {
+                          _laneDragFrom = at(d.localPosition.dx);
+                          _laneDragTo = _laneDragFrom;
+                        }),
+                        onHorizontalDragUpdate: (d) {
+                          final from = _laneDragFrom;
+                          if (from == null) return;
+                          setState(() {
+                            _laneDragTo = at(d.localPosition.dx);
+                            p.loopPreview = p.snapLoop(from, _laneDragTo!);
+                          });
+                        },
+                        onHorizontalDragEnd: (_) {
+                          final from = _laneDragFrom, to = _laneDragTo;
+                          _laneDragFrom = _laneDragTo = null;
+                          if (from != null && to != null) unawaited(p.setLoopRange(from, to));
+                        },
+                        onHorizontalDragCancel: () => setState(() {
+                          _laneDragFrom = _laneDragTo = null;
+                          p.loopPreview = null;
+                        }),
+                        child: CustomPaint(
                   size: Size.infinite,
                   painter: ChordLanePainter(
                     timeline: p.timeline,
                     beats: p.beats,
                     t: t,
-                    loopA: p.loopA,
-                    loopB: p.loopB,
+                    loopA: p.loopPreview?.$1 ?? p.loopA,
+                    loopB: p.loopPreview?.$2 ?? p.loopB,
                     names: [for (final x in p.timeline) x.chord == null ? '' : chordName(x.chord!, noteNames)],
                     scheme: scheme,
                     radius: cornerSizes(context).control,
                     style: text.titleMedium!.copyWith(fontWeight: FontWeight.w700),
                   ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: AppSpace.lg),
@@ -425,13 +570,13 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
         builder: (context, box) {
           final textScale = MediaQuery.textScalerOf(context).scale(1);
           final times = box.maxWidth >= 520 * textScale;
-          final singleLine = box.maxWidth >= 1120 * textScale;
+          final singleLine = box.maxWidth >= 1380 * textScale;
           final playOnSeekLine = box.maxWidth >= 680 * textScale;
 
           final playButtonList = <Widget>[
             IconButton(
               key: const ValueKey('practice-restart'),
-              tooltip: tr('Restart'),
+              tooltip: tr('Restart (Home)'),
               visualDensity: VisualDensity.compact,
               onPressed: () => unawaited(p.restart()),
               icon: const Icon(Icons.replay, size: 20),
@@ -445,15 +590,15 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
             ),
             IconButton.filled(
               key: const ValueKey('practice-play'),
-              tooltip: p.loading ? tr('Starting…') : (p.playing ? tr('Pause') : tr('Play')),
+              tooltip: countingIn ? tr('Stop the count-in (Space)') : (p.loading ? tr('Starting…') : (p.playing ? tr('Pause (Space)') : tr('Play (Space)'))),
               visualDensity: VisualDensity.compact,
-              onPressed: () => unawaited(p.toggle()),
+              onPressed: togglePlay,
               icon: p.loading
                   ? SizedBox.square(
                       dimension: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onPrimary),
                     )
-                  : Icon(p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 22),
+                  : Icon(countingIn ? Icons.stop_rounded : (p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded), size: 22),
             ),
             IconButton(
               key: const ValueKey('practice-next'),
@@ -465,29 +610,82 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
           ];
           final playButtons = Row(mainAxisSize: MainAxisSize.min, children: playButtonList);
 
+          final pct = '${(p.speed * 100).round()} %';
+          final bpm = p.effectiveBpm;
           final speedAndLoop = <Widget>[
             if (widget.model.base?.tempo != null) TempoChoice(model: widget.model),
+            // 5 % steps within the engine's 50–100 %, the presets as buttons, the tempo heard
+            Tooltip(
+              message: tr('Speed (the pitch stays)'),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    key: const ValueKey('practice-slower'),
+                    tooltip: tr('Slower ([)'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: p.speed > PracticeController.speedMin ? () => unawaited(p.stepSpeed(-1)) : null,
+                    icon: const Icon(Icons.remove, size: 18),
+                  ),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 52),
+                      child: Text(
+                        bpm == null ? pct : trf('{0} · {1} BPM', [pct, bpm.round()]),
+                        key: const ValueKey('practice-speed-label'),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodyMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('practice-faster'),
+                    tooltip: tr('Faster (])'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: p.speed < PracticeController.speedMax ? () => unawaited(p.stepSpeed(1)) : null,
+                    icon: const Icon(Icons.add, size: 18),
+                  ),
+                ],
+              ),
+            ),
             SegmentedButton<double>(
               key: const ValueKey('practice-speed'),
               showSelectedIcon: false,
+              emptySelectionAllowed: true,
               style: const ButtonStyle(visualDensity: VisualDensity.compact),
               segments: [
                 for (final f in const [.5, .75, 1.0]) ButtonSegment(value: f, label: Text('${(f * 100).round()} %')),
               ],
-              selected: {_nearestSpeed(p.speed)},
-              onSelectionChanged: (s) => unawaited(p.setSpeed(s.first)),
+              selected: {if (const [.5, .75, 1.0].contains(p.speed)) p.speed},
+              onSelectionChanged: (s) {
+                if (s.isNotEmpty) unawaited(p.setSpeed(s.first));
+              },
             ),
-            OutlinedButton.icon(
-              key: const ValueKey('practice-loop'),
-              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-              onPressed: () => unawaited(p.markLoop()),
-              icon: const Icon(Icons.repeat, size: 17),
-              label: Text(loopLabel),
+            IconButton(
+              key: const ValueKey('practice-count-in'),
+              tooltip: tr('Count one bar in before playing'),
+              isSelected: _countInOn,
+              visualDensity: VisualDensity.compact,
+              onPressed: widget.onSetting == null ? null : () => widget.onSetting!('practice_count_in', !_countInOn),
+              icon: const Icon(Icons.timer_outlined, size: 19),
+              selectedIcon: Icon(Icons.timer, size: 19, color: accentText(context)),
+            ),
+            Tooltip(
+              message: tr('Loop A–B (L)'),
+              child: OutlinedButton.icon(
+                key: const ValueKey('practice-loop'),
+                style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                onPressed: () => unawaited(p.markLoop()),
+                icon: const Icon(Icons.repeat, size: 17),
+                label: Text(loopLabel),
+              ),
             ),
             if (p.loopA != null)
               IconButton(
                 key: const ValueKey('practice-loop-clear'),
-                tooltip: tr('Clear the loop'),
+                tooltip: tr('Clear the loop (Shift+L)'),
                 visualDensity: VisualDensity.compact,
                 onPressed: () => unawaited(p.clearLoop()),
                 icon: const Icon(Icons.close, size: 18),
@@ -517,6 +715,19 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                           onChanged: (v) => unawaited(p.seek(v)),
                         ),
                       ),
+                      // narrow: one compact "0:05 / 1:00" under the slider instead of no time at all
+                      if (!times)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: Text(
+                            '${durationLabel(t)} / ${durationLabel(p.duration)}',
+                            key: const ValueKey('practice-time-compact'),
+                            textAlign: TextAlign.end,
+                            maxLines: 1,
+                            overflow: TextOverflow.fade,
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()]),
+                          ),
+                        ),
                       if (p.duration > 0 && p.activitySpansFor(widget.model.soloInstrument).isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -619,7 +830,6 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     );
   }
 
-  static double _nearestSpeed(double s) => const [.5, .75, 1.0].reduce((a, b) => (a - s).abs() <= (b - s).abs() ? a : b);
 }
 
 /// The lane: chord blocks moving right → left past a play line at a third of the width.
@@ -634,8 +844,9 @@ class ChordLanePainter extends CustomPainter {
     required this.style,
     this.loopA,
     this.loopB,
-    this.pixelsPerSecond = 110,
+    this.pixelsPerSecond = defaultPixelsPerSecond,
   });
+  static const defaultPixelsPerSecond = 110.0;
   final List<TimedChord> timeline;
   final List<double> beats;
   final double t;

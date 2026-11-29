@@ -32,6 +32,10 @@ class TestEngine implements EngineBackend {
   List<String> mutedChannels = const [];
   List<YouTubeVideo> searchResults = const [];
   bool failSearch = false;
+
+  /// An error code analyse fails with (e.g. 'timeout'), and the last load's max_seconds.
+  String? failAnalyse;
+  int? lastLoadMaxSeconds;
   Completer<List<YouTubeVideo>>? searchGate;
   bool failSetMix = false;
   bool playing = false, disposed = false, _cancelled = false;
@@ -117,6 +121,7 @@ class TestEngine implements EngineBackend {
   @override
   Future<EngineLoadResult> loadFile(String path, {required String destDir, int? maxSeconds}) async {
     calls.add('load $path');
+    lastLoadMaxSeconds = maxSeconds;
     await _stages([EngineProgressStage.decode]);
     if (failLoad != null) throw EngineError(failLoad!, '');
     position = 0;
@@ -140,6 +145,7 @@ class TestEngine implements EngineBackend {
     lastCapture = capture;
     calls.add('analyse');
     await _stages([EngineProgressStage.analyse]);
+    if (failAnalyse != null) throw EngineError(failAnalyse!, '');
     return analysis;
   }
 
@@ -319,16 +325,22 @@ class FakeAnswers {
   final usedHelpers = <String>[];
   var _i = 0;
 
+  /// Set: the helper check waits for it (Ask AI stays "not known yet" until it completes).
+  Completer<void>? statesGate;
+
   ChordsAi ai(Map<String, String> env, {String? Function()? helperOverride}) => ChordsAi(
     environment: env,
     helperOverride: helperOverride,
-    statesOverride: () async =>
-        helpers ??
+    statesOverride: () async {
+      final gate = statesGate;
+      if (gate != null) await gate.future;
+      return helpers ??
         (ready
             ? [
                 {'id': 'fake', 'name': 'Fake Helper', 'signed_in': true, 'installed': true, 'local': false},
               ]
-            : []),
+            : []);
+    },
     askOverride: (helper, prompt) async {
       usedHelpers.add(helper);
       prompts.add(prompt);

@@ -124,7 +124,7 @@ void main() {
     expect(w.state(tester).model.practice!.playing, isTrue);
     expect(find.byKey(const ValueKey('practice-loading')), findsNothing);
     expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
-    expect(tester.widget<IconButton>(find.byKey(const ValueKey('practice-play'))).tooltip, 'Pause');
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('practice-play'))).tooltip, 'Pause (Space)');
     await tester.tap(find.byKey(const ValueKey('practice-play')));
     await tester.pumpAndSettle();
   });

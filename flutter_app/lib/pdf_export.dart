@@ -19,7 +19,7 @@ import 'sheet_page.dart' show sheetBlocks;
 List<String> pdfFacts(SheetResult sheet, Song base, {double? tempo, NoteNaming noteNames = NoteNaming.standard}) => [
   if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
   if (sheet.capo > 0) trf('Capo {0}', [sheet.capo]),
-  if ((tempo ?? base.tempo) != null) trf('{0} BPM', [(tempo ?? base.tempo)!.round()]),
+  if ((tempo ?? base.tempo) case final t? when t.isFinite && t > 0) trf('{0} BPM', [t.round()]),
 ];
 
 /// Tab lines as staves (the empty lines between them dropped).
@@ -109,6 +109,48 @@ String _latin1(String s) => String.fromCharCodes(s.runes.map((r) => r <= 0xff ? 
   return (top.toString().trimRight(), lyric);
 }
 
+/// A chord line and its words cut into pieces of at most [columns] characters at the same
+/// columns, so every chord stays over its word on the next line too (at a space when there is one).
+List<(String, String)> splitColumns(String chords, String words, int columns) {
+  final out = <(String, String)>[];
+  var top = chords, low = words;
+  final width = columns < 8 ? 8 : columns;
+  while (top.length > width || low.length > width) {
+    var cut = width;
+    // the last space of the words (and not inside a chord name) before the edge
+    for (var i = width; i > width ~/ 2; i--) {
+      final wordGap = i >= low.length || low[i] == ' ';
+      final chordGap = i >= top.length || top[i] == ' ' || (i > 0 && top[i - 1] == ' ');
+      if (wordGap && chordGap) {
+        cut = i;
+        break;
+      }
+    }
+    String head(String s) => s.length <= cut ? s : s.substring(0, cut);
+    String rest(String s) => s.length <= cut ? '' : s.substring(cut);
+    out.add((head(top).trimRight(), head(low).trimRight()));
+    top = rest(top);
+    low = rest(low);
+    // the next piece starts at its first chord or word
+    final lead = RegExp(r'^ *').firstMatch(low)!.group(0)!.length;
+    final chordLead = RegExp(r'^ *').firstMatch(top)!.group(0)!.length;
+    // only one of the two lines goes on: its own lead is dropped (an empty line would keep it)
+    final drop = top.trim().isEmpty ? lead : (low.trim().isEmpty ? chordLead : (lead < chordLead ? lead : chordLead));
+    top = top.substring(drop.clamp(0, top.length));
+    low = low.substring(drop.clamp(0, low.length));
+  }
+  if (top.trim().isNotEmpty || low.trim().isNotEmpty) out.add((top.trimRight(), low.trimRight()));
+  return out;
+}
+
+/// The monospace columns of a sheet line on [format] (48 pt margins). A character is a little
+/// over 0.6 em in the fonts used (DejaVu Sans Mono 0.602 em: 79 columns at 0.6 overflowed A4 by
+/// a hair, so the words wrapped while their chord line did not); 0.61 em leaves room.
+int pdfLineColumns(PdfPageFormat format, {double fontSize = 10.5}) => ((format.width - 96) / (fontSize * .61)).floor();
+
+/// The footer's title, cut so the page number always fits.
+String footerTitle(String title, {int max = 60}) => title.length <= max ? title : '${title.substring(0, max - 1).trimRight()}…';
+
 Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a4', bool leftHanded = false, NoteNaming noteNames = NoteNaming.standard, PdfFonts? fonts, double? tempo, List<SoloTab> solos = const [], bool compress = true}) async {
   final f = fonts ?? PdfFonts.system();
   final clean = f.unicode ? (String s) => s : _latin1;
@@ -124,12 +166,43 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
   final tabStyle = pw.TextStyle(font: mono, fontSize: 9, color: ink);
   final chordStyle = pw.TextStyle(font: monoBold, fontSize: 10.5, color: accent);
   final lyricStyle = pw.TextStyle(font: mono, fontSize: 10.5, color: ink);
+  final format = paper == 'letter' ? PdfPageFormat.letter : PdfPageFormat.a4;
+  // monospace columns of a line, so long lines are cut (both lines alike), not wrapped
+  final columns = pdfLineColumns(format);
+  pw.Widget lineBlock(SongLine block) {
+    final (chordLine, words) = chordLineFor(block, name);
+    final pieces = block.chords.isEmpty ? [('', words)] : splitColumns(chordLine, words, columns);
+    return pw.Padding(
+      padding: const pw.EdgeInsets.only(bottom: 4),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          for (final (top, low) in pieces) ...[
+            if (block.chords.isNotEmpty) pw.Text(clean(top), style: chordStyle, softWrap: false),
+            // under chords the words never wrap by themselves (splitColumns cut them already)
+            pw.Text(clean(low), style: lyricStyle, softWrap: block.chords.isEmpty),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<pw.Widget> blockWidgets(SongSection s) => [
+    for (final block in sheetBlocks(s))
+      if (block is List<List<Chord>>)
+        for (final row in leadSheetRows(block, name))
+          pw.Padding(padding: const pw.EdgeInsets.only(bottom: 3), child: pw.Text(clean(row), style: chordStyle))
+      else if (block is SongLine && block.comment != null)
+        pw.Text(clean(block.comment!), style: pw.TextStyle(font: sans, fontSize: 10, color: soft, fontStyle: pw.FontStyle.italic))
+      else if (block is SongLine)
+        lineBlock(block),
+  ];
   doc.addPage(pw.MultiPage(
-    pageFormat: paper == 'letter' ? PdfPageFormat.letter : PdfPageFormat.a4,
+    pageFormat: format,
     margin: const pw.EdgeInsets.fromLTRB(48, 44, 48, 44),
     footer: (context) => pw.Align(
       alignment: pw.Alignment.centerRight,
-      child: pw.Text(clean('${played.title} · ${context.pageNumber}/${context.pagesCount}'), style: pw.TextStyle(font: sans, fontSize: 8, color: soft)),
+      child: pw.Text(clean('${footerTitle(played.title)} · ${context.pageNumber}/${context.pagesCount}'), style: pw.TextStyle(font: sans, fontSize: 8, color: soft), maxLines: 1),
     ),
     build: (context) => [
       pw.Text(clean(played.title.isEmpty ? tr('Untitled') : played.title), style: pw.TextStyle(font: bold, fontSize: 22, color: ink)),
@@ -152,26 +225,17 @@ Future<Uint8List> buildSheetPdf(SheetResult sheet, Song base, {String paper = 'a
         ],
       ),
       pw.SizedBox(height: 16),
-      for (final s in played.sections) ...[
-        if (s.name.isNotEmpty) pw.Padding(padding: const pw.EdgeInsets.only(top: 8, bottom: 4), child: pw.Text(clean(s.name), style: pw.TextStyle(font: bold, fontSize: 11, color: accent))),
-        for (final block in sheetBlocks(s))
-          if (block is List<List<Chord>>)
-            for (final row in leadSheetRows(block, name))
-              pw.Padding(padding: const pw.EdgeInsets.only(bottom: 3), child: pw.Text(clean(row), style: chordStyle))
-          else if (block is SongLine && block.comment != null)
-            pw.Text(clean(block.comment!), style: pw.TextStyle(font: sans, fontSize: 10, color: soft, fontStyle: pw.FontStyle.italic))
-          else if (block is SongLine)
-            pw.Padding(
-              padding: const pw.EdgeInsets.only(bottom: 4),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  if (block.chords.isNotEmpty) pw.Text(clean(chordLineFor(block, name).$1), style: chordStyle),
-                  pw.Text(clean(chordLineFor(block, name).$2), style: lyricStyle),
-                ],
-              ),
-            ),
-      ],
+      for (final s in played.sections)
+        ...() {
+          final blocks = blockWidgets(s);
+          if (s.name.isEmpty) return blocks;
+          final heading = pw.Padding(padding: const pw.EdgeInsets.only(top: 8, bottom: 4), child: pw.Text(clean(s.name), style: pw.TextStyle(font: bold, fontSize: 11, color: accent)));
+          // a heading never stays alone at the bottom of a page: it keeps with its first block
+          return [
+            pw.Container(child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [heading, if (blocks.isNotEmpty) blocks.first])),
+            ...blocks.skip(1),
+          ];
+        }(),
       // the solos as tab under the chords
       for (var i = 0; i < solos.length; i++) ...[
         pw.Padding(

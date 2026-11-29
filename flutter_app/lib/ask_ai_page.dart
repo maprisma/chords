@@ -133,7 +133,7 @@ class _AskAiPageState extends State<AskAiPage> {
       (Icons.library_music_outlined, 'Autumn Leaves – Joseph Kosma'),
     ],
     'chords' => [
-      (Icons.grid_on_outlined, tr('How do I play F#m without a full barre?')),
+      if (_barreChord() case final hard?) (Icons.grid_on_outlined, trf('How do I play {0} without a full barre?', [hard])),
       (Icons.piano_outlined, tr('Easy piano voicings and left-hand bass for this song’s chords')),
       (Icons.swap_horiz, tr('How do I switch smoothly between G, Em, C and D?')),
       (Icons.tune, tr('Best key or capo position to play this song easily')),
@@ -152,6 +152,19 @@ class _AskAiPageState extends State<AskAiPage> {
     ],
   };
 
+  /// The open song's first barre chord as it is played (none when every chord is open); with
+  /// no song, the classic F#m.
+  String? _barreChord() {
+    final m = widget.model;
+    final names = namingOf(widget.settings['note_names'] as String?);
+    final s = m.sheet;
+    if (!m.hasSong || s == null) return chordName(Chord.parse('F#m'), names);
+    for (final c in s.played.distinctChords) {
+      if (GuitarShapes.shapeFor(c)?.barre != null) return chordName(c, names);
+    }
+    return null;
+  }
+
   void _fillExample(String text) {
     _prompt.text = text;
     _prompt.selection = TextSelection.collapsed(offset: text.length);
@@ -162,6 +175,8 @@ class _AskAiPageState extends State<AskAiPage> {
     final text = _prompt.text.trim();
     if (text.isEmpty) return;
     final m = widget.model;
+    // Ask AI off: nothing is sent (the field and Ask are off too)
+    if (!m.aiPossible) return;
     if (_category == 'songs') {
       if (m.busy) return;
       await m.askAiForSong(text);
@@ -178,6 +193,7 @@ class _AskAiPageState extends State<AskAiPage> {
     final text = Theme.of(context).textTheme;
     final r = cornerSizes(context).control;
     final running = _category == 'songs' ? (m.job?.stage == 'ai') : m.askingCoach;
+    final off = !m.aiPossible;
     final noteNames = namingOf(widget.settings['note_names'] as String?);
     final catEntry = askAiCategories.firstWhere((e) => e.$1 == _category, orElse: () => askAiCategories.first);
     final examples = _examples(_category);
@@ -199,6 +215,15 @@ class _AskAiPageState extends State<AskAiPage> {
             key: const ValueKey('ask-ai-scroll'),
             padding: const EdgeInsets.all(AppSpace.lg),
             children: [
+              // 0. What a question costs (closable; Settings › AI › Token hint brings it back),
+              // or why nothing can be asked
+              if (!m.aiPossible) ...[
+                _offCard(context, m, r),
+                const SizedBox(height: AppSpace.md),
+              ] else if (m.showTokenHint) ...[
+                _tokenHint(context, m, r),
+                const SizedBox(height: AppSpace.md),
+              ],
               // 1. Category selector (exact Maprisma Ask AI pattern)
               Wrap(
                 key: const ValueKey('ask-categories'),
@@ -266,7 +291,7 @@ class _AskAiPageState extends State<AskAiPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${_about(_category)} ${tr('Only Ask sends the question.')}',
+                      '${_about(_category)} ${tr('Only Ask or Enter sends the question.')}',
                       style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: AppSpace.sm),
@@ -281,7 +306,7 @@ class _AskAiPageState extends State<AskAiPage> {
                             avatar: Icon(examples[i].$1, size: 15, color: scheme.primary),
                             label: Text(examples[i].$2, style: text.bodySmall),
                             visualDensity: VisualDensity.compact,
-                            onPressed: running ? null : () => _fillExample(examples[i].$2),
+                            onPressed: running || off ? null : () => _fillExample(examples[i].$2),
                           ),
                       ],
                     ),
@@ -311,7 +336,7 @@ class _AskAiPageState extends State<AskAiPage> {
                       key: const ValueKey('ask-ai-field'),
                       controller: _prompt,
                       focusNode: _focus,
-                      enabled: !running,
+                      enabled: !running && !off,
                       minLines: 1,
                       maxLines: 3,
                       textInputAction: TextInputAction.send,
@@ -324,7 +349,7 @@ class _AskAiPageState extends State<AskAiPage> {
                           tr: tr,
                           controller: _prompt,
                           focusNode: _focus,
-                          enabled: !running,
+                          enabled: !running && !off,
                         ),
                       ),
                     ),
@@ -339,10 +364,8 @@ class _AskAiPageState extends State<AskAiPage> {
                             children: [
                               Text(
                                 () {
-                                  final sel = (widget.settings['ai_helper'] as String?)?.trim();
-                                  if (sel != null && sel.isNotEmpty && sel != 'shared') {
-                                    return trf('AI: {0} · Never returns lyrics.', [sel]);
-                                  }
+                                  final use = m.aiHelperInUse;
+                                  if (use != null) return trf('AI: {0} · Never returns lyrics.', [ChordsModel.helperName(use)]);
                                   return tr('Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.');
                                 }(),
                                 style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
@@ -357,7 +380,7 @@ class _AskAiPageState extends State<AskAiPage> {
                                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                   ),
                                   onPressed: widget.onOpenSettings,
-                                  child: Text(tr('Change'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w600)),
+                                  child: Text(tr('Change'), style: text.labelSmall?.copyWith(color: accentText(context), fontWeight: FontWeight.w600)),
                                 ),
                             ],
                           ),
@@ -378,7 +401,7 @@ class _AskAiPageState extends State<AskAiPage> {
                         const SizedBox(width: AppSpace.xs),
                         FilledButton.icon(
                           key: const ValueKey('ask-ai-send'),
-                          onPressed: running ? null : () => unawaited(_send()),
+                          onPressed: running || off ? null : () => unawaited(_send()),
                           icon: running
                               ? SizedBox.square(
                                   dimension: 16,
@@ -428,6 +451,98 @@ class _AskAiPageState extends State<AskAiPage> {
     );
   }
 
+  /// What a question costs: an online agent's tokens or plan limits, or nothing for a local LLM.
+  /// Close hides it for this run; "Don't show again" switches it off (Settings › AI › Token hint).
+  Widget _tokenHint(BuildContext context, ChordsModel m, double r) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final helper = m.aiHelperInUse!;
+    final local = ChordsModel.helperIsLocal(helper);
+    final name = ChordsModel.helperName(helper);
+    return Container(
+      key: const ValueKey('ask-ai-token-hint'),
+      padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.xs, AppSpace.xs),
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(r),
+        border: Border.all(color: scheme.primary.withValues(alpha: .32)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(local ? Icons.computer_outlined : Icons.info_outline, size: 18, color: accentText(context)),
+          ),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  local ? trf('Runs on this PC with {0}', [name]) : trf('Uses the tokens of {0}', [name]),
+                  key: const ValueKey('ask-ai-token-hint-title'),
+                  style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  local
+                      ? tr('No tokens and no costs: the question never leaves this computer.')
+                      : tr('Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (Ollama, llama.cpp, LM Studio) answers for free: choose it in Settings › AI.'),
+                  style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+                TextButton(
+                  key: const ValueKey('ask-ai-token-hint-never'),
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 4)),
+                  onPressed: () => m.closeTokenHint(forever: true),
+                  child: Text(tr("Don't show again")),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('ask-ai-token-hint-close'),
+            tooltip: tr('Close'),
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close, size: 17),
+            onPressed: m.closeTokenHint,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Ask AI is off (switched off, or automatic with no helper ready): why, and where to turn it on.
+  Widget _offCard(BuildContext context, ChordsModel m, double r) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      key: const ValueKey('ask-ai-off'),
+      padding: const EdgeInsets.all(AppSpace.md),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(r),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.block, size: 18, color: scheme.onSurfaceVariant),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: Text(
+              m.aiAuto
+                  ? tr('No AI agent or local LLM is ready. Sign in to an agent or start a local LLM, then try again.')
+                  : tr('Ask AI is off. Turn it on in Settings › AI.'),
+              style: text.bodyMedium,
+            ),
+          ),
+          if (widget.onOpenSettings != null)
+            TextButton(key: const ValueKey('ask-ai-off-settings'), onPressed: widget.onOpenSettings, child: Text(tr('Open Settings'))),
+        ],
+      ),
+    );
+  }
+
   Widget _songContextCard(BuildContext context, ChordsModel m, NoteNaming noteNames, double r) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
@@ -462,7 +577,7 @@ class _AskAiPageState extends State<AskAiPage> {
           TextButton.icon(
             key: const ValueKey('ask-quick-tips'),
             style: const ButtonStyle(visualDensity: VisualDensity.compact),
-            onPressed: m.askingAi
+            onPressed: m.askingAi || !m.aiPossible
                 ? null
                 : () {
                     widget.onOpenSheet();
@@ -475,7 +590,7 @@ class _AskAiPageState extends State<AskAiPage> {
             TextButton.icon(
               key: const ValueKey('ask-quick-check'),
               style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              onPressed: m.askingAi
+              onPressed: m.askingAi || !m.aiPossible
                   ? null
                   : () {
                       widget.onOpenSheet();
@@ -516,7 +631,7 @@ class _AskAiPageState extends State<AskAiPage> {
               Expanded(
                 child: Text(
                   m.coachQuestion ?? tr('Ask AI'),
-                  style: text.titleSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700),
+                  style: text.titleSmall?.copyWith(color: accentText(context), fontWeight: FontWeight.w700),
                 ),
               ),
               IconButton(
@@ -548,7 +663,7 @@ class _AskAiPageState extends State<AskAiPage> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('• ', style: text.bodyMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+                    Text('• ', style: text.bodyMedium?.copyWith(color: accentText(context), fontWeight: FontWeight.w700)),
                     Expanded(child: SelectableText(tip, style: text.bodySmall?.copyWith(height: 1.4))),
                   ],
                 ),

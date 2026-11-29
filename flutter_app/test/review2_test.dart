@@ -93,7 +93,9 @@ void main() {
       final p = m.practice!;
       expect(p.timeline.first.duration, 4.0, reason: '4 beats at 60 BPM (2 s at 120)');
       expect(p.beatLength, 1.0);
-      expect(find.textContaining('60 BPM'), findsOneWidget);
+      expect(find.textContaining('clock plays the chords at 60 BPM'), findsOneWidget);
+      // the speed shows the tempo heard
+      expect(find.text('100 % · 60 BPM'), findsOneWidget);
     });
 
     test('the PDF says the tempo shown', () {

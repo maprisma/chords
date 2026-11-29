@@ -10,6 +10,8 @@ import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'notes_export.dart';
+import 'notes_pdf.dart' show notesInstruments;
 import 'pdf_export.dart';
 import 'piano_diagram.dart';
 import 'suggested_videos_card.dart';
@@ -91,6 +93,13 @@ class _SheetPageState extends State<SheetPage> {
     _dirty = false;
   }
 
+  /// Cancel: the editor closes without the changes made since it opened.
+  void _cancelEditing() {
+    _dirty = false;
+    _debounce?.cancel();
+    model.setEditing(false);
+  }
+
   void _saveIfDirty() {
     if (!_dirty) return;
     _dirty = false;
@@ -112,6 +121,7 @@ class _SheetPageState extends State<SheetPage> {
     if (b == null || sheet == null) return const SizedBox.shrink();
     final e = model.current;
     final o = model.options;
+    final hasNotes = notesInstruments(model).isNotEmpty;
     final facts = [
       if (b.artist.isNotEmpty) b.artist,
       if (sheet.soundingKey != null) trf('Key {0}', [keyName(sheet.soundingKey, noteNames)]),
@@ -126,18 +136,37 @@ class _SheetPageState extends State<SheetPage> {
           subtitle: facts.isEmpty ? null : facts.join(' · '),
           tr: tr,
           backKey: const ValueKey('sheet-back'),
-          // four actions and Back: under the title before they get tight
-          wrapBelow: 900,
+          // the actions and Back: under the title before they get tight (Export notes PDF… and
+          // the editor's Cancel take room too)
+          wrapBelow: 900 + (hasNotes ? 200 : 0) + (model.editing ? 90 : 0),
           onBack: widget.onBack,
           actions: [
-            OutlinedButton.icon(
-              key: const ValueKey('sheet-edit'),
-              onPressed: () => model.editing ? widget.onBack() : model.setEditing(true),
-              icon: Icon(model.editing ? Icons.check : Icons.edit_outlined),
-              label: Text(model.editing ? tr('Done') : tr('Edit')),
+            if (model.editing)
+              Tooltip(
+                message: tr('Close the editor without the changes'),
+                child: TextButton(key: const ValueKey('sheet-edit-cancel'), onPressed: _cancelEditing, child: Text(tr('Cancel'))),
+              ),
+            Tooltip(
+              message: model.editing ? tr('Save and close the editor (Esc)') : '',
+              child: OutlinedButton.icon(
+                key: const ValueKey('sheet-edit'),
+                onPressed: () => model.editing ? widget.onBack() : model.setEditing(true),
+                icon: Icon(model.editing ? Icons.check : Icons.edit_outlined),
+                label: Text(model.editing ? tr('Done') : tr('Edit')),
+              ),
             ),
             _aiMenu(context, b),
             OutlinedButton.icon(key: const ValueKey('sheet-export'), onPressed: () => exportSheet(context, model, widget.settings), icon: const Icon(Icons.picture_as_pdf_outlined), label: Text(tr('Export PDF'))),
+            if (hasNotes)
+              Tooltip(
+                message: tr('The notes of one instrument as sheet music (and tab), quantised to the beat'),
+                child: OutlinedButton.icon(
+                  key: const ValueKey('sheet-export-notes'),
+                  onPressed: () => unawaited(chooseNotesInstrument(context, model, widget.settings)),
+                  icon: const Icon(Icons.queue_music_outlined),
+                  label: Text(tr('Export notes PDF…')),
+                ),
+              ),
             FilledButton.icon(key: const ValueKey('sheet-practice'), onPressed: widget.onPractice, icon: const Icon(Icons.play_arrow), label: Text(tr('Practice'))),
           ],
         ),
@@ -154,7 +183,7 @@ class _SheetPageState extends State<SheetPage> {
             chordMode: model.chordDiagramMode,
             onChordMode: model.setChordDiagramMode,
             onClose: () => model.setPreviewChord(null),
-            onAskAi: widget.onAskAi == null
+            onAskAi: widget.onAskAi == null || !model.aiPossible
                 ? null
                 : (name) => widget.onAskAi!(
                     category: 'chords',
@@ -167,11 +196,15 @@ class _SheetPageState extends State<SheetPage> {
 
   Widget _aiMenu(BuildContext context, Song b) => MenuAnchor(
     controller: aiMenu,
-    builder: (context, controller, _) => OutlinedButton.icon(
-      key: const ValueKey('sheet-ai'),
-      onPressed: model.askingAi ? null : () => controller.isOpen ? controller.close() : controller.open(),
-      icon: model.askingAi ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.auto_awesome_outlined),
-      label: Text(tr('Ask AI')),
+    builder: (context, controller, _) => Tooltip(
+      // Ask AI off: nothing can be sent; the tooltip says where to turn it on
+      message: model.aiPossible ? '' : tr('Ask AI is off. Turn it on in Settings › AI.'),
+      child: OutlinedButton.icon(
+        key: const ValueKey('sheet-ai'),
+        onPressed: model.askingAi || !model.aiPossible ? null : () => controller.isOpen ? controller.close() : controller.open(),
+        icon: model.askingAi ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.auto_awesome_outlined),
+        label: Text(tr('Ask AI')),
+      ),
     ),
     menuChildren: [
       MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.askTips, child: Text(tr('Beginner tips and strumming'))),
@@ -377,7 +410,7 @@ class _SheetPageState extends State<SheetPage> {
           badge: tr('Click a chord for fingering'),
           open: model.showSheetChords,
           onToggle: () => model.toggleSheetSection('chords'),
-          child: SheetText(song: played, noteNames: noteNames, selected: model.previewChord, onSelectChord: _togglePreview),
+          child: SheetText(song: played, noteNames: noteNames, selected: model.previewChord, onSelectChord: _togglePreview, cardTitle: tr('Chords')),
         ),
         if (model.current != null &&
             ((model.current!.source.kind == SourceKind.ai && !model.current!.hasAudio) ||
@@ -459,7 +492,10 @@ class _SheetPageState extends State<SheetPage> {
             maxLines: null,
             textAlignVertical: TextAlignVertical.top,
             style: TextStyle(fontFamily: monoFont(context), fontSize: 13, height: 1.4),
-            decoration: InputDecoration(helperText: tr('ChordPro: {title: …}, [G]chords in the words, {start_of_chorus} … {end_of_chorus}')),
+            decoration: InputDecoration(
+              helperText: '${tr('ChordPro: {title: …}, [G]chords in the words, {start_of_chorus} … {end_of_chorus}')}\n${tr('Done or Esc saves and closes; Cancel drops the changes. Ctrl+Z undoes typing.')}',
+              helperMaxLines: 3,
+            ),
           ),
         );
         final view = ListView(
@@ -481,9 +517,13 @@ class _SheetPageState extends State<SheetPage> {
 
 /// Chords over the lyrics, section by section; lines without words as bars.
 class SheetText extends StatelessWidget {
-  const SheetText({super.key, required this.song, required this.noteNames, this.current, this.selected, this.onSelectChord});
+  const SheetText({super.key, required this.song, required this.noteNames, this.current, this.selected, this.onSelectChord, this.cardTitle});
   final Song song;
   final NoteNaming noteNames;
+
+  /// The card's own heading: a section of the same name ({start_of_grid: Chords}) shows no
+  /// second heading.
+  final String? cardTitle;
 
   /// A chord to highlight (Practice).
   final Chord? current;
@@ -530,7 +570,7 @@ class SheetText extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final s in song.sections) ...[
-          if (s.name.isNotEmpty) Padding(padding: const EdgeInsets.only(top: AppSpace.md, bottom: AppSpace.xs), child: Text(s.name, style: text.titleSmall?.copyWith(color: scheme.primary))),
+          if (s.name.isNotEmpty && !_sameAsCard(s.name)) Padding(padding: const EdgeInsets.only(top: AppSpace.md, bottom: AppSpace.xs), child: Text(s.name, style: text.titleSmall?.copyWith(color: accentText(context)))),
           for (final block in sheetBlocks(s))
             Padding(
               padding: const EdgeInsets.only(bottom: AppSpace.sm),
@@ -546,11 +586,17 @@ class SheetText extends StatelessWidget {
     );
   }
 
+  bool _sameAsCard(String name) {
+    final t = cardTitle?.trim().toLowerCase();
+    final n = name.trim().toLowerCase();
+    return t != null && (n == t || n == 'chords');
+  }
+
   /// Bars as a lead sheet: four to a row (two when narrow), bar lines between.
   Widget _bars(BuildContext context, List<List<Chord>> bars) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final chordStyle = text.titleMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700);
+    final chordStyle = text.titleMedium?.copyWith(color: accentText(context), fontWeight: FontWeight.w700);
     final line = BorderSide(color: scheme.outlineVariant, width: 2);
     return LayoutBuilder(
       builder: (context, box) {
@@ -596,7 +642,7 @@ class SheetText extends StatelessWidget {
   Widget _line(BuildContext context, SongLine l) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final chordStyle = text.bodyMedium?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700);
+    final chordStyle = text.bodyMedium?.copyWith(color: accentText(context), fontWeight: FontWeight.w700);
     if (l.comment != null) return Text(l.comment!, style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic, color: scheme.onSurfaceVariant));
     if (!lineHasLyrics(l)) {
       // bars: one box per chord
@@ -666,7 +712,8 @@ class TempoChoice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final alts = model.analysis?.tempoAlternatives ?? const <double>[];
-    final base = model.base?.tempo;
+    final raw = model.base?.tempo;
+    final base = raw != null && raw.isFinite && raw > 0 ? raw : null;
     String tip(double f, String what) {
       final bpm = base == null ? null : (base * f).round();
       final heard = base != null && alts.any((a) => (a - base * f).abs() < 1.5);
@@ -758,7 +805,7 @@ class SoloTabsView extends StatelessWidget {
                     padding: EdgeInsets.only(top: i == 0 ? 0 : AppSpace.md, bottom: AppSpace.xs),
                     child: Text(
                       '${tabs.length == 1 ? tr('Solo') : trf('Solo {0}', [i + 1])} · ${durationLabel(tabs[i].start)}–${durationLabel(tabs[i].end)}',
-                      style: text.titleSmall?.copyWith(color: scheme.primary),
+                      style: text.titleSmall?.copyWith(color: accentText(context)),
                     ),
                   ),
                   SingleChildScrollView(
@@ -974,7 +1021,7 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                                 runSpacing: AppSpace.xs,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Text(name, style: text.titleLarge?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+                                  Text(name, style: text.titleLarge?.copyWith(color: accentText(context), fontWeight: FontWeight.w700)),
                                   SegmentedButton<String>(
                                     key: const ValueKey('preview-mode-toggle'),
                                     showSelectedIcon: false,
@@ -1111,7 +1158,7 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: accent ? scheme.primary.withValues(alpha: .45) : scheme.outlineVariant),
       ),
-      child: Text(label, style: text.labelSmall?.copyWith(color: accent ? scheme.primary : scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
+      child: Text(label, style: text.labelSmall?.copyWith(color: accent ? accentText(context) : scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
     );
   }
 

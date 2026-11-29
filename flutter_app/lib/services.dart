@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'core_bridge.dart';
+import 'desktop_dbus.dart';
 import 'open_uri.dart';
 import 'settings_store.dart';
 
@@ -17,8 +18,16 @@ class ChordsServices {
     required this.readLook,
     required this.exportDir,
     this.openUri = openUriWithPortal,
+    this.chooseFile = chooseFileWithPortal,
+    this.notify = notifyWithDbus,
     this.environment = const {},
   });
+
+  /// "Open audio file…": the desktop portal's file chooser (tests: a fake).
+  final FileChooser chooseFile;
+
+  /// A desktop notification when an import ends while the window is hidden (tests: a fake).
+  final DesktopNotifier notify;
 
   /// Opens a link in the browser (the desktop portal; tests: a fake).
   final UriOpener openUri;
@@ -44,7 +53,8 @@ class ChordsServices {
       settings: settings,
       library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
       engineFactory: () => EngineClient(executable: findEngine(env) ?? 'maprisma-chords-engine'),
-      ai: ChordsAi(environment: env, helperOverride: () => settings.read()['ai_helper'] as String?),
+      // the last guard of the Ask AI rule: off (or automatic with no helper ready) sends nothing
+      ai: ChordsAi(environment: env, helperOverride: () => settings.read()['ai_helper'] as String?, aiEnabled: () => settings.read()['ai_enabled']),
       readLook: () => readDesktopLook(desktop: detectDesktop(env, 'MAPRISMA_CHORDS_DESKTOP')),
       exportDir: defaultExportDir(env),
       environment: env,

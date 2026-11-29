@@ -68,6 +68,29 @@ fn map_sym_error(e: SymError) -> EngineError {
     }
 }
 
+/// Open `path` for reading only when it is a regular file. `O_NONBLOCK` keeps
+/// a FIFO from blocking the job thread in open(2), where `cancel` cannot reach
+/// it; fstat then refuses a FIFO, device, socket or directory, so the decoder
+/// never waits on, or reads endlessly from, something that is not a file.
+/// Symlinks to regular files are fine (a library may link its audio).
+pub fn open_regular(path: &Path) -> EResult<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let cant = |what: String| EngineError::new(ErrorCode::Io, format!("cannot open {}: {what}", path.display()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| cant(e.to_string()))?;
+    let meta = file.metadata().map_err(|e| cant(e.to_string()))?;
+    if meta.is_dir() {
+        return Err(cant("is a directory".into()));
+    }
+    if !meta.is_file() {
+        return Err(cant("not a regular file".into()));
+    }
+    Ok(file)
+}
+
 /// Decode a whole file using [`DEFAULT_MAX_SECONDS`] (30 minutes).
 #[cfg(test)]
 pub fn decode_file(
@@ -88,8 +111,7 @@ pub fn decode_file_with_limit(
 ) -> EResult<Decoded> {
     let limit = max_seconds.clamp(60.0, MAX_SECONDS);
     let limit_min = (limit / 60.0).round() as u32;
-    let file = File::open(path)
-        .map_err(|e| EngineError::new(ErrorCode::Io, format!("cannot open {}: {e}", path.display())))?;
+    let file = open_regular(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -430,6 +452,33 @@ pub mod tests {
         let cancel = AtomicBool::new(false);
         let e = decode_file(&path, &cancel, &mut |_| {}).unwrap_err();
         assert_eq!(e.code, ErrorCode::UnsupportedFormat);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A FIFO (or a device, or a directory) given as `path` is refused at
+    /// once: open(2) of a FIFO used to block the job thread until a writer
+    /// came, out of reach of `cancel`, and the engine stayed `busy`.
+    #[test]
+    fn fifo_device_and_directory_are_refused_without_blocking() {
+        let dir = temp_dir("fifo");
+        let fifo = dir.join("pipe.wav");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo with a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        for p in [fifo.as_path(), Path::new("/dev/zero"), dir.as_path()] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let p2 = p.to_path_buf();
+            std::thread::spawn(move || {
+                let _ = tx.send(decode_file(&p2, &AtomicBool::new(false), &mut |_| {}).map(|_| ()));
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("decode blocked");
+            assert_eq!(r.unwrap_err().code, ErrorCode::Io, "{}", p.display());
+        }
+        // A symlink to a regular file still decodes.
+        let wav = dir.join("tone.wav");
+        write_wav(&wav, &vec![0.1; 8000], 1, 8000);
+        std::os::unix::fs::symlink(&wav, dir.join("link.wav")).unwrap();
+        assert!(decode_file(&dir.join("link.wav"), &AtomicBool::new(false), &mut |_| {}).is_ok());
         std::fs::remove_dir_all(dir).ok();
     }
 

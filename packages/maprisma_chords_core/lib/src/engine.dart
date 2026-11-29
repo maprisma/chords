@@ -105,10 +105,12 @@ final class EngineLoadResult {
       throw EngineError('protocol', 'Invalid load reply: $json');
     }
     final duration = rawDuration.toDouble();
-    final sampleRate = rawSampleRate.toInt();
-    if (duration.isNaN || duration.isInfinite || duration < 0 || sampleRate <= 0) {
+    // `1e400` decodes to Infinity: toInt() would throw UnsupportedError, not a protocol error
+    if (!rawSampleRate.isFinite || !duration.isFinite || duration < 0) {
       throw EngineError('protocol', 'Invalid load reply values: $json');
     }
+    final sampleRate = rawSampleRate.toInt();
+    if (sampleRate <= 0) throw EngineError('protocol', 'Invalid load reply values: $json');
     return EngineLoadResult(
       title: rawTitle as String?,
       duration: duration,
@@ -217,6 +219,9 @@ final class CaptureStoppedEvent extends EngineEvent {
 }
 
 /// Why the engine ends a recording by itself (engine/README.md).
+/// Longest beats/chords/sections list the engine accepts (engine MAX_LIST_ENTRIES: a 120-min track at 240 BPM has 28 800 beats).
+const maxEngineListEntries = 40000;
+
 const captureStopReasons = {'max_seconds', 'silence', 'source_ended'};
 
 /// The engine process ended without being asked to (a crash, PipeWire gone, killed). The next
@@ -275,7 +280,9 @@ final class YouTubeVideo {
     }
     final channel = j['channel'] is String ? j['channel']! as String : '';
     final durationText = j['duration_text'] is String ? j['duration_text']! as String : '';
-    final durationSeconds = j['duration_seconds'] is num ? (j['duration_seconds']! as num).round() : 0;
+    final rawDuration = j['duration_seconds'];
+    // a non-finite length (`1e400` decodes to Infinity) is unknown, like a missing one
+    final durationSeconds = rawDuration is num && rawDuration.isFinite && rawDuration >= 0 ? rawDuration.round() : 0;
     return YouTubeVideo(
       id: id,
       title: title,
@@ -288,6 +295,105 @@ final class YouTubeVideo {
 }
 
 /// Common interface implemented by [EngineClient] (subprocess) and [FakeEngine] (tests).
+// ---------------------------------------------------------------------------
+// Request timeouts
+// ---------------------------------------------------------------------------
+
+/// Long jobs report `progress` (every 1 % step and at least every 250 ms while a stage reports,
+/// engine README). A fixed deadline failed every song whose analysis took longer than it (about
+/// 19 minutes of audio at 180 s), so these jobs time out only after this long *without progress*
+/// (no new stage, no higher fraction of one of the command's stages), counted from the request
+/// and from each step. The engine runs one such job at a time, so a progress event belongs to the
+/// job that is running.
+const idleTimeouts = <String, Duration>{
+  'load': Duration(seconds: 120),
+  'analyse': Duration(seconds: 240),
+  'melody': Duration(seconds: 240),
+  'band': Duration(seconds: 240),
+};
+
+const _analysisStages = {EngineProgressStage.analyse, EngineProgressStage.melody, EngineProgressStage.band};
+
+/// The progress stages that count for each long job.
+const progressStages = <String, Set<EngineProgressStage>>{
+  'load': {EngineProgressStage.download, EngineProgressStage.decode},
+  'analyse': _analysisStages,
+  'melody': _analysisStages,
+  'band': _analysisStages,
+};
+
+/// Commands that hold the engine's single job slot: on a client timeout `cancel` is sent first.
+const jobCommands = {'load', 'analyse', 'melody', 'band', 'capture_stop'};
+
+/// The idle timeout of [cmd] (time without progress), or `null` when [cmd] reports no progress
+/// (it has a fixed [requestTimeout]).
+Duration? idleTimeoutFor(String cmd) => idleTimeouts[cmd];
+
+const _fixedTimeouts = <String, Duration>{
+  'capture_stop': Duration(seconds: 180),
+  'set_mix': Duration(seconds: 90),
+  'youtube_search': Duration(seconds: 25),
+  'quit': Duration(seconds: 2),
+};
+
+/// Commands that do long work without progress events: their timeout grows with the audio.
+const _perMinute = <String, double>{'capture_stop': 6, 'set_mix': 6};
+
+/// The fixed timeout of a command without progress (default 30 s), plus 6 s per minute of audio
+/// for `capture_stop` (the recording so far) and `set_mix` (the loaded track), up to 120 minutes.
+Duration requestTimeout(String cmd, [double? durationSeconds]) {
+  final base = _fixedTimeouts[cmd] ?? const Duration(seconds: 30);
+  final perMinute = _perMinute[cmd];
+  final d = durationSeconds;
+  if (perMinute == null || d == null || !d.isFinite || d <= 0) return base;
+  final minutes = d / 60 > 120 ? 120.0 : d / 60;
+  return base + Duration(microseconds: (perMinute * minutes * 1e6).round());
+}
+
+final _monotonic = Stopwatch()..start();
+
+/// The idle timeout of one long engine request (`load`, `analyse`, `melody`, `band`).
+///
+/// [note] every event while the request is pending: it counts when it is a [ProgressEvent] of
+/// one of the command's stages that is new or whose fraction went up. [remaining] is how long the
+/// caller may still wait; when [expired], send `cancel` and fail the request. [clock] is a
+/// monotonic clock (tests pass a fake).
+final class ProgressWatchdog {
+  ProgressWatchdog(this.cmd, {Duration? idle, Duration Function()? clock})
+    : idle = idle ?? idleTimeoutFor(cmd) ?? (throw ArgumentError.value(cmd, 'cmd', 'reports no progress; use requestTimeout()')),
+      stages = progressStages[cmd] ?? const {},
+      _clock = clock ?? (() => _monotonic.elapsed) {
+    if (this.idle <= Duration.zero) throw ArgumentError.value(idle, 'idle', 'must be > 0');
+    _last = _clock();
+  }
+
+  final String cmd;
+  final Duration idle;
+  final Set<EngineProgressStage> stages;
+  final Duration Function() _clock;
+  late Duration _last;
+  final _fractions = <EngineProgressStage, double>{};
+
+  /// Whether [event] is progress of this request (the idle time starts again).
+  bool note(EngineEvent event) {
+    if (event is! ProgressEvent || !stages.contains(event.stage)) return false;
+    // NaN would never compare as "not higher" again and keep the request alive for ever
+    if (!event.fraction.isFinite) return false;
+    final before = _fractions[event.stage];
+    if (before != null && event.fraction <= before) return false;
+    _fractions[event.stage] = event.fraction;
+    _last = _clock();
+    return true;
+  }
+
+  Duration get remaining {
+    final left = idle - (_clock() - _last);
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  bool get expired => remaining == Duration.zero;
+}
+
 abstract interface class EngineBackend {
   /// All engine events (`progress`, `position`, `capture`, `capture_stopped`, and the process's end).
   Stream<EngineEvent> get events;
@@ -373,8 +479,9 @@ final class EngineClient implements EngineBackend {
     this.workingDirectory,
     this.environment,
     this.defaultTimeout = const Duration(seconds: 30),
-    this.loadTimeout = const Duration(minutes: 3),
-    this.analyseTimeout = const Duration(minutes: 3),
+    this.loadTimeout = const Duration(seconds: 120),
+    this.analyseTimeout = const Duration(seconds: 240),
+    this.searchTimeout = const Duration(seconds: 25),
     this.maxLineChars = 4 * 1024 * 1024,
   });
 
@@ -382,10 +489,32 @@ final class EngineClient implements EngineBackend {
   final List<String> arguments;
   final String? workingDirectory;
   final Map<String, String>? environment;
+
+  /// Timeout of the short commands (play, seek, hello, …).
   final Duration defaultTimeout;
+
+  /// `load`: how long it may go *without progress* ([ProgressWatchdog]); a download or decode
+  /// that keeps reporting progress never times out.
   final Duration loadTimeout;
+
+  /// `analyse`, `melody`, `band`: how long they may go without progress.
   final Duration analyseTimeout;
+
+  /// `youtube_search` (no job slot: a timeout sends no `cancel`).
+  final Duration searchTimeout;
   final int maxLineChars;
+
+  /// The pending long requests' watchdogs (they see every progress event).
+  final _dogs = <ProgressWatchdog>{};
+
+  /// The recording's length so far (capture events) and the loaded track's: `capture_stop` and
+  /// `set_mix` get more time for long audio ([requestTimeout]).
+  double _captureSeconds = 0;
+  double _trackSeconds = 0;
+
+  /// The running (or last) recording's length as the engine reported it (capture /
+  /// capture_stopped events); `capture_stop`'s timeout grows with it.
+  double get recordedSeconds => _captureSeconds;
 
   Process? _process;
   StreamSubscription<String>? _stdoutSub;
@@ -546,12 +675,14 @@ final class EngineClient implements EngineBackend {
       final fraction = rawFraction is num ? rawFraction.toDouble() : null;
       if (stageRaw is String && fraction != null && !fraction.isNaN && !fraction.isInfinite) {
         try {
-          _events.add(
-            ProgressEvent(
-              stage: EngineProgressStage.parse(stageRaw),
-              fraction: fraction.clamp(0.0, 1.0),
-            ),
+          final event = ProgressEvent(
+            stage: EngineProgressStage.parse(stageRaw),
+            fraction: fraction.clamp(0.0, 1.0),
           );
+          for (final dog in _dogs) {
+            dog.note(event);
+          }
+          _events.add(event);
         } on FormatException {
           // ignore unknown stage
         }
@@ -564,6 +695,7 @@ final class EngineClient implements EngineBackend {
       if (rawSeconds is num && rawLevel is num && rawSilent is bool) {
         final seconds = rawSeconds.toDouble(), level = rawLevel.toDouble();
         if (seconds.isFinite && seconds >= 0 && level.isFinite) {
+          _captureSeconds = seconds;
           _events.add(CaptureEvent(seconds: seconds, level: level.clamp(0.0, 1.0), silent: rawSilent));
         }
       }
@@ -571,6 +703,7 @@ final class EngineClient implements EngineBackend {
       final reason = map['reason'];
       final rawSeconds = map['seconds'];
       if (reason is String && captureStopReasons.contains(reason) && rawSeconds is num && rawSeconds.isFinite && rawSeconds >= 0) {
+        _captureSeconds = rawSeconds.toDouble();
         _events.add(CaptureStoppedEvent(reason: reason, seconds: rawSeconds.toDouble()));
       }
     } else if (kind == 'position') {
@@ -600,6 +733,24 @@ final class EngineClient implements EngineBackend {
     }
   }
 
+  /// Fire-and-forget `cancel` (its reply has no waiter and is dropped).
+  void _sendCancel() {
+    final proc = _process;
+    if (proc == null || _disposed) return;
+    final id = _nextId++;
+    final write = _writes.then((_) async {
+      proc.stdin.writeln(jsonEncode({'id': id, 'cmd': 'cancel'}));
+      await proc.stdin.flush();
+    });
+    _writes = write.then((_) {}, onError: (_) {});
+    write.ignore();
+  }
+
+  /// Sends [cmd] and waits for its reply. `load`, `analyse`, `melody` and `band` wait as long as
+  /// they report progress ([ProgressWatchdog] with [loadTimeout] / [analyseTimeout] as idle
+  /// time), the others [timeout] (default [defaultTimeout]). A job command ([jobCommands]) that
+  /// times out gets a `cancel` first, so it does not hold the engine's job slot; then
+  /// `EngineError('timeout')`.
   Future<Map<String, Object?>> _request(
     String cmd, [
     Map<String, Object?> params = const {},
@@ -614,35 +765,52 @@ final class EngineClient implements EngineBackend {
       throw EngineError('process_exited', 'Engine process is not running');
     }
 
+    // the watchdog first: a bad idle time (<= 0) throws before anything is pending
+    final idle = idleTimeoutFor(cmd) == null ? null : (cmd == 'load' ? loadTimeout : analyseTimeout);
+    final dog = idle == null ? null : ProgressWatchdog(cmd, idle: idle);
     final id = _nextId++;
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
-    // listened to before anything is written: the process may end (and fail this request)
-    // while the line is still being flushed, and that error must not go unhandled
-    final limit = timeout ?? defaultTimeout;
-    // `ignore()` gives the reply a handler at once (errors still reach `await reply` below), so
-    // a reply failing while the write is pending is not an unhandled error
-    final reply = completer.future.timeout(limit)..ignore();
-
-    final payload = <String, Object?>{'id': id, 'cmd': cmd, ...params};
-    try {
-      // one write at a time: two flushes at once are refused by the sink
-      final write = _writes.then((_) async {
-        proc.stdin.writeln(jsonEncode(payload));
-        await proc.stdin.flush();
-      });
-      _writes = write.then((_) {}, onError: (_) {});
-      await write;
-    } on Object catch (e) {
-      _pending.remove(id);
-      throw EngineError('process_exited', 'Failed writing to engine stdin: $e');
-    }
+    // a handler at once: the process may end (and fail this request) while the line is still
+    // being flushed, and that error must not go unhandled (it still reaches the awaits below)
+    completer.future.ignore();
+    final limit = idle ?? timeout ?? defaultTimeout;
+    if (dog != null) _dogs.add(dog);
 
     try {
-      return await reply;
-    } on TimeoutException {
-      _pending.remove(id);
-      throw EngineError('timeout', 'Engine command "$cmd" timed out after ${limit.inMilliseconds}ms');
+      final payload = <String, Object?>{'id': id, 'cmd': cmd, ...params};
+      try {
+        // one write at a time: two flushes at once are refused by the sink
+        final write = _writes.then((_) async {
+          proc.stdin.writeln(jsonEncode(payload));
+          await proc.stdin.flush();
+        });
+        _writes = write.then((_) {}, onError: (_) {});
+        await write;
+      } on Object catch (e) {
+        _pending.remove(id);
+        throw EngineError('process_exited', 'Failed writing to engine stdin: $e');
+      }
+
+      try {
+        if (dog == null) return await completer.future.timeout(limit);
+        // inactivity watchdog: every new progress gives the job its full idle time again
+        while (true) {
+          final left = dog.remaining;
+          if (left == Duration.zero) throw TimeoutException(null);
+          try {
+            return await completer.future.timeout(left);
+          } on TimeoutException {
+            continue;
+          }
+        }
+      } on TimeoutException {
+        _pending.remove(id);
+        if (jobCommands.contains(cmd)) _sendCancel();
+        throw EngineError('timeout', 'Engine command "$cmd" timed out after ${limit.inMilliseconds}ms');
+      }
+    } finally {
+      if (dog != null) _dogs.remove(dog);
     }
   }
 
@@ -666,7 +834,7 @@ final class EngineClient implements EngineBackend {
       loadTimeout,
     );
     try {
-      return EngineLoadResult.fromJson(reply);
+      return _loaded(EngineLoadResult.fromJson(reply));
     } on EngineError {
       rethrow;
     } on Object catch (e) {
@@ -682,7 +850,7 @@ final class EngineClient implements EngineBackend {
       loadTimeout,
     );
     try {
-      return EngineLoadResult.fromJson(reply);
+      return _loaded(EngineLoadResult.fromJson(reply));
     } on EngineError {
       rethrow;
     } on Object catch (e) {
@@ -690,9 +858,14 @@ final class EngineClient implements EngineBackend {
     }
   }
 
+  EngineLoadResult _loaded(EngineLoadResult r) {
+    _trackSeconds = r.duration;
+    return r;
+  }
+
   @override
   Future<AnalysisResult> analyse({String? capture}) async {
-    final params = <String, Object?>{if (capture != null) 'capture': capture};
+    final params = <String, Object?>{'capture': ?capture};
     final reply = await _request('analyse', params, analyseTimeout);
     try {
       return AnalysisResult.fromJson(reply);
@@ -706,7 +879,7 @@ final class EngineClient implements EngineBackend {
   @override
   Future<Melody> melody({List<double>? beats, MusicalKey? key, String? capture}) async {
     final params = <String, Object?>{};
-    if (beats != null && beats.isNotEmpty && beats.length <= 5000 && beats.every((b) => b.isFinite && b >= 0)) {
+    if (beats != null && beats.isNotEmpty && beats.length <= maxEngineListEntries && beats.every((b) => b.isFinite && b >= 0)) {
       params['beats'] = [for (final b in beats) (b * 1000).round() / 1000];
     }
     if (key != null) {
@@ -732,7 +905,7 @@ final class EngineClient implements EngineBackend {
     List<MelodySection>? sections,
   }) async {
     final params = <String, Object?>{};
-    if (beats != null && beats.isNotEmpty && beats.length <= 5000 && beats.every((b) => b.isFinite && b >= 0)) {
+    if (beats != null && beats.isNotEmpty && beats.length <= maxEngineListEntries && beats.every((b) => b.isFinite && b >= 0)) {
       params['beats'] = [for (final b in beats) (b * 1000).round() / 1000];
     }
     if (sections != null && sections.isNotEmpty && sections.length <= 2000) {
@@ -805,7 +978,7 @@ final class EngineClient implements EngineBackend {
       await _request('loop', const {'a': null, 'b': null});
       return;
     }
-    if (a == null || b == null || a < 0 || b <= a || a.isNaN || b.isNaN) {
+    if (a == null || b == null || !a.isFinite || !b.isFinite || a < 0 || b <= a) {
       throw ArgumentError('loop requires both a and b with 0 <= a < b');
     }
     await _request('loop', {'a': a, 'b': b});
@@ -813,7 +986,7 @@ final class EngineClient implements EngineBackend {
 
   @override
   Future<void> setMix(List<String> muted) async {
-    await _request('set_mix', {'muted': muted}, const Duration(seconds: 90));
+    await _request('set_mix', {'muted': muted}, requestTimeout('set_mix', _trackSeconds));
   }
 
   @override
@@ -821,7 +994,7 @@ final class EngineClient implements EngineBackend {
     final reply = await _request(
       'youtube_search',
       {'query': query, 'limit': limit, 'max_seconds': ?maxSeconds},
-      const Duration(seconds: 25),
+      searchTimeout,
     );
     final raw = reply['videos'];
     if (raw is! List) return const [];
@@ -846,13 +1019,16 @@ final class EngineClient implements EngineBackend {
       throw RangeError.range(maxSeconds, 1, maxCaptureSeconds, 'maxSeconds');
     }
     await _request('capture_start', {'dest_dir': destDir, 'max_seconds': maxSeconds, 'stop_on_silence': stopOnSilence});
+    // only once it started: a refused start (`busy`) must not shorten the running capture's
+    // capture_stop timeout
+    _captureSeconds = 0;
   }
 
   @override
   Future<EngineLoadResult> captureStop() async {
-    final reply = await _request('capture_stop', const {}, loadTimeout);
+    final reply = await _request('capture_stop', const {}, requestTimeout('capture_stop', _captureSeconds));
     try {
-      return EngineLoadResult.fromJson(reply);
+      return _loaded(EngineLoadResult.fromJson(reply));
     } on EngineError {
       rethrow;
     } on Object catch (e) {
@@ -872,8 +1048,10 @@ final class EngineClient implements EngineBackend {
     _quitting = true;
     try {
       await _request('quit', const {}, const Duration(seconds: 2));
-    } on EngineError {
-      // process may already exit before replying
+    } on EngineError catch (e) {
+      // process may already exit before replying; an engine that is still running after an
+      // unanswered quit did not quit: a later exit must be reported again
+      if (e.code != 'process_exited' && _process != null) _quitting = false;
     }
   }
 
@@ -1039,7 +1217,7 @@ final class FakeEngine implements EngineBackend {
 
   @override
   Future<AnalysisResult> analyse({String? capture}) async {
-    _check('analyse', {if (capture != null) 'capture': capture});
+    _check('analyse', {'capture': ?capture});
     emitProgress(EngineProgressStage.analyse, 0.5);
     emitProgress(EngineProgressStage.analyse, 1.0);
     return analysisResult;
@@ -1050,7 +1228,7 @@ final class FakeEngine implements EngineBackend {
     _check('melody', {
       'beats': ?beats,
       if (key != null) 'key': {'root': key.root.name, 'mode': key.mode.name},
-      if (capture != null) 'capture': capture,
+      'capture': ?capture,
     });
     emitProgress(EngineProgressStage.melody, 0.5);
     emitProgress(EngineProgressStage.melody, 1.0);
@@ -1106,7 +1284,7 @@ final class FakeEngine implements EngineBackend {
       loopRange = null;
       return;
     }
-    if (a == null || b == null || a < 0 || b <= a || a.isNaN || b.isNaN) {
+    if (a == null || b == null || !a.isFinite || !b.isFinite || a < 0 || b <= a) {
       throw ArgumentError('loop requires both a and b with 0 <= a < b');
     }
     _check('loop', {'a': a, 'b': b});

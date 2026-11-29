@@ -101,7 +101,8 @@ pub struct BandRaw {
 }
 
 fn r3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
+    // NaN/Inf would be `null` in the JSON reply.
+    if x.is_finite() { (x * 1000.0).round() / 1000.0 } else { 0.0 }
 }
 
 fn percentile(vals: &[f32], q: f32) -> f32 {
@@ -223,8 +224,9 @@ fn band_flatness(v: &[f32], lo: usize, hi_incl: usize) -> f32 {
     ((log_sum / n).exp() / mean).clamp(0.0, 1.0)
 }
 
-/// Extract Stream A (percussion & band features) and Stream B (bass HPSS).
-pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
+/// Extract Stream A (percussion & band features) and Stream B (bass HPSS),
+/// reporting the progress (0…1) in `meter`.
+pub fn extract_metered(x: &[f32], rate: u32, cancel: &AtomicBool, meter: &super::Meter) -> EResult<BandRaw> {
     if cancel.load(Ordering::Relaxed) {
         return err(ErrorCode::Cancelled, "cancelled");
     }
@@ -237,19 +239,27 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
     let mut s_a = vec![[0.0f32; BANDS_A]; frames_a];
 
     let chunk_a = frames_a.div_ceil(n_threads).max(1);
+    let done_a = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|sc| -> EResult<()> {
         let mut handles = Vec::new();
         for (ci, slice) in s_a.chunks_mut(chunk_a).enumerate() {
             let start_frame = ci * chunk_a;
             let fft = fft_a.clone();
             let win = &win_a;
+            let done_a = &done_a;
             handles.push(sc.spawn(move || -> EResult<()> {
                 let mut buf = vec![Complex::new(0.0f32, 0.0); N_A];
                 let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
                 let mut mag = vec![0.0f32; N_A / 2 + 1];
                 for (local_t, row) in slice.iter_mut().enumerate() {
-                    if local_t % 128 == 0 && cancel.load(Ordering::Relaxed) {
-                        return err(ErrorCode::Cancelled, "cancelled");
+                    if local_t % 128 == 0 {
+                        if cancel.load(Ordering::Relaxed) {
+                            return err(ErrorCode::Cancelled, "cancelled");
+                        }
+                        if local_t > 0 {
+                            let d = done_a.fetch_add(128, Ordering::Relaxed) + 128;
+                            meter.set(0.2 * (d as f64 / frames_a as f64).min(1.0));
+                        }
                     }
                     let base = (start_frame + local_t) * HOP_A;
                     for i in 0..N_A {
@@ -283,12 +293,16 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
         return err(ErrorCode::Cancelled, "cancelled");
     }
 
+    meter.set(0.2);
     // Stream A time median (harmonic ridge, LT_A = 15) across bands.
     let mut h_med_a = vec![[0.0f32; BANDS_A]; frames_a];
     {
         let mut col_in = vec![0.0f32; frames_a];
         let mut col_out = vec![0.0f32; frames_a];
         for b in 0..BANDS_A {
+            if b % 16 == 0 {
+                meter.set(0.2 + 0.1 * b as f64 / BANDS_A as f64);
+            }
             if b % 16 == 0 && cancel.load(Ordering::Relaxed) {
                 return err(ErrorCode::Cancelled, "cancelled");
             }
@@ -332,6 +346,9 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
     let mut prev_log_p = [0.0f32; BANDS_A];
 
     for t in 0..frames_a {
+        if t % 256 == 0 {
+            meter.set(0.3 + 0.25 * t as f64 / frames_a as f64);
+        }
         if t % 256 == 0 && cancel.load(Ordering::Relaxed) {
             return err(ErrorCode::Cancelled, "cancelled");
         }
@@ -425,8 +442,10 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
     drop(s_a);
     drop(h_med_a);
 
+    meter.set(0.55);
     // ---- Stream B: 8x decimated high-res low-frequency bass HPSS ----
     let dec = decimate_8x(x);
+    meter.set(0.6);
     let dec_rate = rate as f32 / 8.0;
     let frames_b = if dec.len() <= N_B { 1 } else { 1 + (dec.len() - N_B).div_ceil(HOP_B) };
     let win_b = hann(N_B);
@@ -455,6 +474,9 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
         let mut scratch = vec![Complex::new(0.0f32, 0.0); fft_b.get_inplace_scratch_len()];
         let mut mag = vec![0.0f32; N_B / 2 + 1];
         for t in 0..frames_b {
+            if t % 128 == 0 {
+                meter.set(0.6 + 0.15 * t as f64 / frames_b as f64);
+            }
             if t % 128 == 0 && cancel.load(Ordering::Relaxed) {
                 return err(ErrorCode::Cancelled, "cancelled");
             }
@@ -477,12 +499,16 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
         }
     }
 
+    meter.set(0.75);
     // Kick-suppressing HPSS on s_b (LT_B = 5, LF_B = 15, kick-biased mask 1.5*p).
     let mut h_med_b = vec![[0.0f32; N_BINS_B]; frames_b];
     {
         let mut col_in = vec![0.0f32; frames_b];
         let mut col_out = vec![0.0f32; frames_b];
         for b in 0..N_BINS_B {
+            if b % 32 == 0 {
+                meter.set(0.75 + 0.1 * b as f64 / N_BINS_B as f64);
+            }
             if b % 32 == 0 && cancel.load(Ordering::Relaxed) {
                 return err(ErrorCode::Cancelled, "cancelled");
             }
@@ -503,6 +529,9 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
     let rel_205 = b_hz(205.0).saturating_sub(BIN_B_LO).min(N_BINS_B - 1);
 
     for t in 0..frames_b {
+        if t % 256 == 0 {
+            meter.set(0.85 + 0.15 * t as f64 / frames_b as f64);
+        }
         if t % 256 == 0 && cancel.load(Ordering::Relaxed) {
             return err(ErrorCode::Cancelled, "cancelled");
         }
@@ -517,6 +546,7 @@ pub fn extract(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BandRaw> {
     }
     drop(h_med_b);
 
+    meter.set(1.0);
     Ok(BandRaw {
         rate,
         hop_a_s: HOP_A as f64 / rate as f64,

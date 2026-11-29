@@ -709,7 +709,8 @@ final class Song {
     'artist': artist,
     if (key != null) 'key': key!.toJson(),
     'capo': capo,
-    if (tempo != null) 'tempo': tempo,
+    // a non-finite tempo (set by code, never parsed) cannot be JSON: left out, as fromJson refuses it
+    if (tempo != null && tempo!.isFinite) 'tempo': tempo,
     'sections': [for (final s in sections) s.toJson()],
     if (timeline != null) 'timeline': [for (final t in timeline!) t.toJson()],
   };
@@ -730,9 +731,13 @@ final class Song {
     if (rawCapo != null && rawCapo is! num) {
       throw FormatException('Invalid capo in Song JSON: $json');
     }
+    // jsonDecode reads 1e400 as Infinity: refused like a wrong type
+    if (rawCapo is num && !rawCapo.isFinite) {
+      throw FormatException('Invalid capo in Song JSON: $json');
+    }
     final capo = rawCapo is num ? rawCapo.toInt() : 0;
     final rawTempo = json['tempo'];
-    if (rawTempo != null && rawTempo is! num) {
+    if (rawTempo != null && (rawTempo is! num || !rawTempo.isFinite)) {
       throw FormatException('Invalid tempo in Song JSON: $json');
     }
     final tempo = rawTempo is num ? rawTempo.toDouble() : null;

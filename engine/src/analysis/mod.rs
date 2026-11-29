@@ -12,7 +12,91 @@ pub mod synth;
 
 use crate::protocol::{EResult, ErrorCode, err};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
+
+/// Progress (0…1) of a stage that runs on another thread. It only grows;
+/// the waiting thread turns it into `progress` calls.
+#[derive(Default)]
+pub struct Meter {
+    value: AtomicU32,
+    /// Tests: raise this flag (the stage's `cancel`) once the meter reaches
+    /// the given value, i.e. exactly at that point of the stage.
+    #[cfg(test)]
+    trip: Option<(f64, std::sync::Arc<AtomicBool>)>,
+}
+
+impl Meter {
+    pub fn set(&self, f: f64) {
+        let v = (f.clamp(0.0, 1.0) * 1e6) as u32;
+        self.value.fetch_max(v, Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some((at, flag)) = &self.trip
+            && f >= *at
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn get(&self) -> f64 {
+        self.value.load(Ordering::Relaxed) as f64 / 1e6
+    }
+}
+
+/// Melody meter after pass 1 (peaks), pass 2 (salience) and the note
+/// building; the four recovery passes share the rest.
+pub const P_MEL_PEAKS: f64 = 0.2;
+pub const P_MEL_SALIENCE: f64 = 0.4;
+pub const P_MEL_NOTES: f64 = 0.45;
+
+/// Shares of the parallel stages in the whole-analysis progress (rough
+/// stage times on band songs; the melody grows with the number of notes).
+const W_CHORDS: f64 = 0.2;
+const W_MELODY: f64 = 0.4;
+const W_BAND: f64 = 0.4;
+
+/// How often a thread that waits for a stage reports progress. The engine
+/// sends at most one event per 1 % step, and one at least every 250 ms
+/// (README), so long stages never look stalled.
+const TICK: Duration = Duration::from_millis(20);
+
+/// Run `work` on its own thread; meanwhile call `progress(lo + (hi - lo) ·
+/// meter)` every [`TICK`]. A panic becomes an `internal` error.
+fn metered<T: Send>(
+    lo: f64,
+    hi: f64,
+    progress: &mut dyn FnMut(f64),
+    work: impl FnOnce(&Meter) -> EResult<T> + Send,
+) -> EResult<T> {
+    let meter = Meter::default();
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| work(&meter));
+        while !h.is_finished() {
+            progress(lo + (hi - lo) * meter.get());
+            std::thread::sleep(TICK);
+        }
+        h.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the analysis"))
+    })
+}
+
+/// The analysis input: the engine's signal (finite, about −1…1 after
+/// decode/capture sanitising and resampling) is used as it is; anything
+/// else (NaN/±Inf, huge values from a direct caller) is sanitised into a
+/// copy first (NaN/Inf → 0, clamped to −1…1). One ±Inf used to silence the
+/// onset envelope (no tempo, no beats) and 1e30 lost beats and chords.
+fn clean_input(x: &[f32], rate: u32) -> EResult<Cow<'_, [f32]>> {
+    if rate == 0 {
+        return err(ErrorCode::Internal, "analysis needs a sample rate above 0");
+    }
+    // 4.0 leaves room for resampler overshoot of a clamped signal.
+    if x.iter().all(|v| v.is_finite() && v.abs() <= 4.0) {
+        return Ok(Cow::Borrowed(x));
+    }
+    let mut v = x.to_vec();
+    crate::decode::sanitize(&mut v);
+    Ok(Cow::Owned(v))
+}
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct KeyOut {
@@ -48,7 +132,8 @@ pub struct Analysis {
 }
 
 fn r3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
+    // NaN/Inf would be `null` in the JSON reply.
+    if x.is_finite() { (x * 1000.0).round() / 1000.0 } else { 0.0 }
 }
 
 /// Only the melody step (beats for the bar length are given or found).
@@ -91,13 +176,21 @@ pub fn analyse_melody_with_capture(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<melody::Melody> {
+    let x = clean_input(x, rate)?;
+    let x: &[f32] = &x;
     progress(0.0);
     let beats = match beats {
         Some(b) => b,
-        None => beats::beats(x, rate, cancel)?.beats,
+        None => metered(0.0, 0.3, progress, |_| beats::beats(x, rate, cancel))?.beats,
     };
     progress(0.3);
-    let m = melody::melody_in_key_with_capture(x, rate, &beats, key, tag, stereo_pcm, capture, cancel)?;
+    let t = metered(0.3, 0.99, progress, |m| {
+        melody::transcribe_metered(x, rate, tag, stereo_pcm, capture, cancel, m)
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
+    let m = t.with_sections(&beats, key);
     progress(1.0);
     Ok(m)
 }
@@ -130,21 +223,29 @@ pub fn analyse_band_with_tag(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<band::BandAnalysis> {
+    let x = clean_input(x, rate)?;
+    let x: &[f32] = &x;
     let duration = x.len() as f64 / rate as f64;
     progress(0.0);
-    let raw = band::extract(x, rate, cancel)?;
+    let raw = metered(0.0, 0.7, progress, |m| band::extract_metered(x, rate, cancel, m))?;
     progress(0.7);
     let beats = match beats {
         Some(b) => b,
-        None => beats::beats(x, rate, cancel)?.beats,
+        None => metered(0.7, 0.85, progress, |_| beats::beats(x, rate, cancel))?.beats,
     };
     let chords = chords.unwrap_or_default();
     let mel = melody.unwrap_or_default();
     let tuning = match tuning_cents {
         Some(tc) => (tc / 100.0) as f32,
-        None => spectrum::chroma(x, rate, cancel)?.tuning,
+        None => metered(0.85, 0.95, progress, |_| spectrum::chroma(x, rate, cancel))?.tuning,
     };
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
     let out = raw.finalize_with_tag(&beats, &chords, &mel, tuning, duration, tag);
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
     progress(1.0);
     Ok(out)
 }
@@ -180,19 +281,29 @@ pub fn analyse_with_capture(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Analysis> {
+    let x = clean_input(x, rate)?;
+    let x: &[f32] = &x;
     let duration = x.len() as f64 / rate as f64;
     progress(0.0);
-    // Melody and band extraction run on their own threads, next to chroma and beats.
+    // Chroma + beats, melody and band extraction run on their own threads;
+    // this one reports their combined progress until all three are done.
+    let (cm, mm, bm) = (Meter::default(), Meter::default(), Meter::default());
     let (chroma, br, trans, band_raw) = std::thread::scope(|sc| {
-        let mel = sc.spawn(|| melody::transcribe_with_capture(x, rate, tag, stereo_pcm, capture, cancel));
-        let bnd = sc.spawn(|| band::extract(x, rate, cancel));
-        let chords = (|| -> EResult<_> {
+        let mel = sc.spawn(|| melody::transcribe_metered(x, rate, tag, stereo_pcm, capture, cancel, &mm));
+        let bnd = sc.spawn(|| band::extract_metered(x, rate, cancel, &bm));
+        let chd = sc.spawn(|| -> EResult<_> {
             let c = spectrum::chroma(x, rate, cancel)?;
-            progress(0.3);
+            cm.set(0.3);
             let b = beats::beats(x, rate, cancel)?;
-            progress(0.5);
+            cm.set(1.0);
             Ok((c, b))
-        })();
+        });
+        while !(mel.is_finished() && bnd.is_finished() && chd.is_finished()) {
+            progress(0.9 * (W_CHORDS * cm.get() + W_MELODY * mm.get() + W_BAND * bm.get()));
+            std::thread::sleep(TICK);
+        }
+        let chords =
+            chd.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the chord analysis"));
         let t = mel.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the melody"));
         let br_band = bnd.join().unwrap_or_else(|_| err(ErrorCode::Internal, "internal error (panic) in the band analysis"));
         chords.and_then(|(c, b)| t.and_then(|t| br_band.map(|bn| (c, b, t, bn))))
@@ -239,13 +350,13 @@ pub fn analyse_with_capture(
     // Pass 1 finds the bar lines, pass 2 prefers chord changes on them.
     let (spans1, _) = chords::decode(&segs, key.as_ref(), None);
     let phase1 = chords::downbeat_phase(&br.beats, &spans1, &segs);
+    // The beat a segment starts on (binary search; a scan per segment was
+    // O(beats²) on long tracks).
+    let beats_sorted = chords::sorted_by(&br.beats, |b| *b);
     let on_bar: Vec<bool> = segs
         .iter()
         .map(|s| {
-            br.beats
-                .iter()
-                .position(|b| (b - s.start).abs() < 1e-6)
-                .is_some_and(|j| j % 4 == phase1)
+            chords::first_near(&br.beats, |b| *b, beats_sorted, s.start, 1e-6).is_some_and(|j| j % 4 == phase1)
         })
         .collect();
     let (mut spans, _) = if br.beats.len() >= 8 {
@@ -302,6 +413,9 @@ pub fn analyse_with_capture(
         })
         .collect();
     let band_out = band_raw.finalize_with_tag(&br.beats, &chords_out, &mel, chroma.tuning, duration, tag);
+    if cancel.load(Ordering::Relaxed) {
+        return err(ErrorCode::Cancelled, "cancelled");
+    }
     progress(1.0);
     Ok(Analysis {
         key: key.map(|k| KeyOut {
@@ -476,6 +590,114 @@ mod tests {
             assert_eq!(a.chords[0].start, 0.0);
             assert_eq!(a.chords.last().unwrap().end, r3(n as f64 / RATE as f64));
         }
+    }
+
+    /// Four bars of C–G–Am–F per repeat at 120 BPM.
+    fn song(repeats: usize) -> Vec<f32> {
+        let seq: Vec<(Vec<i32>, usize)> = (0..4 * repeats)
+            .map(|i| {
+                let r = [0, 7, 9, 5][i % 4];
+                (voicing(r, if r == 9 { &[0, 3, 7] } else { &[0, 4, 7] }), 4)
+            })
+            .collect();
+        strummed(&seq, 120.0, RATE)
+    }
+
+    /// agy H6/H7/M8/L4: NaN, ±Inf and huge samples from a direct caller are
+    /// sanitised at the entry: the result equals that of the cleaned signal.
+    /// One Inf used to give tempo 0 and no beats, 1e30 also lost the chords.
+    #[test]
+    fn non_finite_and_huge_samples_are_sanitised_at_the_entry() {
+        let clean = song(2);
+        let reference = analyse(&clean, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!((reference.tempo_bpm - 120.0).abs() <= 2.0);
+        for (idx, v, cleaned) in [
+            (0, f32::NAN, 0.0),
+            (50_000, f32::NAN, 0.0),
+            (50_000, f32::INFINITY, 0.0),
+            (50_000, f32::NEG_INFINITY, 0.0),
+            (50_000, 1e30, 1.0),
+            (50_000, -1e30, -1.0),
+        ] {
+            let mut x = clean.clone();
+            x[idx] = v;
+            let mut expect_x = clean.clone();
+            expect_x[idx] = cleaned;
+            let got = analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            let expect = analyse(&expect_x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            assert_eq!(got, expect, "sample {v} at {idx}");
+            assert!((got.tempo_bpm - 120.0).abs() <= 2.0, "{v}: tempo {}", got.tempo_bpm);
+            assert_eq!(got.beats.len(), reference.beats.len(), "{v}");
+            assert!(serde_json::to_string(&got).unwrap().matches("null").count() == 0, "{v}");
+            let mel = analyse_melody(&x, RATE, None, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            let mel_ref = analyse_melody(&expect_x, RATE, None, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            assert_eq!(mel.notes.len(), mel_ref.notes.len(), "{v}");
+            let band = analyse_band(&x, RATE, None, None, None, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            let band_ref =
+                analyse_band(&expect_x, RATE, None, None, None, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            assert_eq!(serde_json::to_value(&band).unwrap(), serde_json::to_value(&band_ref).unwrap(), "{v}");
+        }
+        // The engine's own signal is never copied or changed.
+        assert!(matches!(clean_input(&clean, RATE).unwrap(), Cow::Borrowed(_)));
+        assert_eq!(clean_input(&clean, 0).unwrap_err().code, ErrorCode::Internal);
+        // The beat stage alone (unsanitised) keeps its beats around one Inf.
+        let mut x = clean.clone();
+        x[50_000] = f32::INFINITY;
+        let b = beats::beats(&x, RATE, &AtomicBool::new(false)).unwrap();
+        assert!((b.tempo_bpm - 120.0).abs() <= 2.0, "tempo {}", b.tempo_bpm);
+        // agy r1 #6: and the beats after it (the envelope was NaN-zeroed).
+        let b_ref = beats::beats(&clean, RATE, &AtomicBool::new(false)).unwrap();
+        assert!(b.beats.len() + 2 >= b_ref.beats.len(), "{} of {} beats", b.beats.len(), b_ref.beats.len());
+    }
+
+    /// agy M6: a cancel that comes after the last cancellable step (here
+    /// with the last progress report of the band step, beats and tuning
+    /// given) still ends in `Cancelled`, never in a result.
+    #[test]
+    fn late_cancel_is_cancelled_not_a_result() {
+        let x = song(1);
+        let beats: Vec<f64> = (0..16).map(|i| 0.25 + i as f64 * 0.5).collect();
+        let cancel = AtomicBool::new(false);
+        let r = analyse_band(&x, RATE, Some(beats), None, None, Some(0.0), &cancel, &mut |f| {
+            if f >= 0.7 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled);
+        // A cancel during the melody's recovery passes (they return early
+        // and used to leave a partial result) is a cancel too: raised right
+        // before each pass, through the meter.
+        let x = song(2);
+        for k in 0..4 {
+            let at = P_MEL_NOTES + (1.0 - P_MEL_NOTES) * k as f64 / 4.0;
+            let cancel = std::sync::Arc::new(AtomicBool::new(false));
+            let meter = Meter { trip: Some((at, cancel.clone())), ..Default::default() };
+            let r = melody::transcribe_metered(&x, RATE, None, None, melody::CaptureLevel::Max, &cancel, &meter);
+            assert!(cancel.load(Ordering::SeqCst), "the trip at {at} was not reached");
+            assert_eq!(r.err().map(|e| e.code), Some(ErrorCode::Cancelled), "cancel before recovery pass {k}");
+        }
+    }
+
+    /// agy L7: progress comes often (every tick while the parallel stages
+    /// run, at most 250 ms apart) and grows monotonically; it came at 0,
+    /// 0.3, 0.5, 0.9 and 1.0 only, so a long track looked stalled.
+    #[test]
+    fn progress_is_fine_grained_and_monotonic() {
+        let x = song(6);
+        let t0 = std::time::Instant::now();
+        let mut ev: Vec<(f64, f64)> = Vec::new();
+        analyse(&x, RATE, &AtomicBool::new(false), &mut |f| ev.push((t0.elapsed().as_secs_f64(), f))).unwrap();
+        assert!(ev.len() > 10, "{} reports", ev.len());
+        assert_eq!(ev.first().unwrap().1, 0.0);
+        assert_eq!(ev.last().unwrap().1, 1.0);
+        for w in ev.windows(2) {
+            assert!(w[1].1 >= w[0].1, "{ev:?}");
+            assert!(w[1].0 - w[0].0 <= 0.25, "gap of {:.3} s", w[1].0 - w[0].0);
+        }
+        // The single-stage entries tick too.
+        let mut n = 0;
+        analyse_melody(&x, RATE, None, None, &AtomicBool::new(false), &mut |_| n += 1).unwrap();
+        assert!(n > 5, "{n} melody reports");
     }
 
     #[test]

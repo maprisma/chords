@@ -451,6 +451,10 @@ async fn visitor_data(http: &reqwest::Client) -> EResult<String> {
             return Ok(v.to_string());
         }
     }
+    // A refused redirect (another host) or an error page is no home page.
+    if !resp.status().is_success() {
+        return Err(unavailable(format!("YouTube Music home page: HTTP {}", resp.status().as_u16())));
+    }
     let html = read_capped(resp, MAX_API_BYTES).await?;
     find_visitor_data(&String::from_utf8_lossy(&html)).ok_or_else(|| unavailable("no visitor data on the YouTube page"))
 }
@@ -478,7 +482,7 @@ pub fn player_status_error(status: u16) -> EngineError {
 }
 
 /// Largest body we read for one answer: a whole file (HTTP 200 on the first
-/// request) may be up to the 60 MB limit, a range at most two chunks.
+/// request) may be up to the 250 MB limit, a range at most two chunks.
 pub fn body_cap(status: u16, start: u64) -> usize {
     if status == 200 && start == 0 { MAX_BYTES as usize + 1 } else { (CHUNK * 2) as usize }
 }
@@ -567,7 +571,7 @@ async fn fetch(
         let mut write = |b: &[u8]| {
             file.write_all(b).map_err(|e| EngineError::new(ErrorCode::Io, format!("write error: {e}")))
         };
-        let get = async |start: u64, end: u64| -> EResult<(u16, Vec<u8>)> {
+        let get = async |start: u64, end: u64| -> EResult<(u16, Body)> {
             let resp = http
                 .get(url.clone())
                 .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
@@ -576,9 +580,9 @@ async fn fetch(
                 .map_err(net_err)?;
             let st = resp.status().as_u16();
             if st == 200 || st == 206 {
-                Ok((st, read_capped(resp, body_cap(st, start)).await?))
+                Ok((st, Body::Http(resp)))
             } else {
-                Ok((st, Vec::new()))
+                Ok((st, Body::Pieces(Default::default())))
             }
         };
         let r = fetch_ranges(stream.size, get, &mut write, cancel, progress).await;
@@ -604,17 +608,43 @@ async fn fetch(
     err(ErrorCode::YoutubeUnavailable, format!("no YouTube client could get the audio ({})", problems.join("; ")))
 }
 
+/// The body of one download answer, read piece by piece.
+pub enum Body {
+    Http(reqwest::Response),
+    /// Scripted pieces (tests), or none (error statuses).
+    Pieces(std::collections::VecDeque<Vec<u8>>),
+    /// `left` pieces of `piece` zero bytes, made one at a time (tests).
+    #[cfg(test)]
+    Zeros { piece: usize, left: usize },
+}
+
+impl Body {
+    async fn chunk(&mut self) -> EResult<Option<Vec<u8>>> {
+        match self {
+            Body::Http(r) => Ok(r.chunk().await.map_err(net_err)?.map(|b| b.to_vec())),
+            Body::Pieces(p) => Ok(p.pop_front()),
+            #[cfg(test)]
+            Body::Zeros { piece, left } => Ok((*left > 0).then(|| {
+                *left -= 1;
+                vec![0; *piece]
+            })),
+        }
+    }
+}
+
 /// Ranged download loop. `get(start, end)` returns (HTTP status, body);
-/// `total` 0 = unknown size.
+/// `total` 0 = unknown size. Every body is streamed into `write` as it
+/// arrives (never held whole in memory, also a whole-file HTTP 200 of up to
+/// 250 MB), with progress and the size caps checked per piece.
 pub async fn fetch_ranges(
     total: u64,
-    mut get: impl AsyncFnMut(u64, u64) -> EResult<(u16, Vec<u8>)>,
+    mut get: impl AsyncFnMut(u64, u64) -> EResult<(u16, Body)>,
     write: &mut dyn FnMut(&[u8]) -> EResult<()>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<u64> {
     if total > MAX_BYTES {
-        return err(ErrorCode::TooLong, "audio is larger than 60 MB");
+        return err(ErrorCode::TooLong, "audio is larger than 250 MB");
     }
     let mut done: u64 = 0;
     loop {
@@ -623,7 +653,7 @@ pub async fn fetch_ranges(
         }
         let start = done;
         let end = if total > 0 { (start + CHUNK).min(total) - 1 } else { start + CHUNK - 1 };
-        let (status, body) = get(start, end).await?;
+        let (status, mut body) = get(start, end).await?;
         let whole = match status {
             206 => false,
             200 if done == 0 => true,
@@ -639,15 +669,27 @@ pub async fn fetch_ranges(
             }
             s => return err(ErrorCode::Network, format!("download failed: HTTP {s}")),
         };
-        if done + body.len() as u64 > MAX_BYTES {
-            return err(ErrorCode::TooLong, "audio is larger than 60 MB");
+        let cap = body_cap(status, start) as u64;
+        let mut got: u64 = 0;
+        while let Some(piece) = body.chunk().await? {
+            if cancel.load(Ordering::Relaxed) {
+                return err(ErrorCode::Cancelled, "cancelled");
+            }
+            let n = piece.len() as u64;
+            if done + n > MAX_BYTES {
+                return err(ErrorCode::TooLong, "audio is larger than 250 MB");
+            }
+            if got + n > cap {
+                return err(ErrorCode::Network, "answer too large");
+            }
+            write(&piece)?;
+            got += n;
+            done += n;
+            if total > 0 {
+                progress((done as f64 / total as f64).min(1.0));
+            }
         }
-        write(&body)?;
-        done += body.len() as u64;
-        if total > 0 {
-            progress((done as f64 / total as f64).min(1.0));
-        }
-        if whole || body.is_empty() || (total > 0 && done >= total) || (body.len() as u64) < end - start + 1 {
+        if whole || got == 0 || (total > 0 && done >= total) || got < end - start + 1 {
             break;
         }
     }
@@ -656,6 +698,11 @@ pub async fn fetch_ranges(
     }
     if total > 0 && done < total {
         return err(ErrorCode::Network, format!("download incomplete ({done} of {total} bytes)"));
+    }
+    // A cancel during the last read (the end of the body) must not commit
+    // `audio.m4a`: the per-piece check only runs when a piece arrives.
+    if cancel.load(Ordering::SeqCst) {
+        return err(ErrorCode::Cancelled, "cancelled");
     }
     Ok(done)
 }
@@ -759,22 +806,96 @@ mod tests {
 
     /// Run `fetch_ranges` against scripted (status, body) answers.
     fn run_ranges(total: u64, answers: Vec<(u16, Vec<u8>)>) -> (EResult<u64>, Vec<u8>, Vec<(u64, u64)>) {
+        let answers = answers.into_iter().map(|(s, b)| (s, if b.is_empty() { vec![] } else { vec![b] })).collect();
+        let (r, got, asked, _) = run_ranges_pieces(total, answers);
+        (r, got, asked)
+    }
+
+    /// Result, bytes written, ranges asked and progress reports.
+    type RangesRun = (EResult<u64>, Vec<u8>, Vec<(u64, u64)>, Vec<f64>);
+
+    /// Like `run_ranges`, every body split into pieces (one network read
+    /// each); also returns the progress reports.
+    fn run_ranges_pieces(total: u64, answers: Vec<(u16, Vec<Vec<u8>>)>) -> RangesRun {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let mut answers = answers.into_iter();
         let mut asked = Vec::new();
         let mut got = Vec::new();
+        let mut reports = Vec::new();
         let r = rt.block_on(async {
             let get = async |s: u64, e: u64| {
                 asked.push((s, e));
-                Ok(answers.next().unwrap_or((500, Vec::new())))
+                let (st, pieces) = answers.next().unwrap_or((500, Vec::new()));
+                Ok((st, Body::Pieces(pieces.into())))
             };
             let mut write = |b: &[u8]| {
                 got.extend_from_slice(b);
                 Ok(())
             };
-            fetch_ranges(total, get, &mut write, &AtomicBool::new(false), &mut |_| {}).await
+            fetch_ranges(total, get, &mut write, &AtomicBool::new(false), &mut |f| reports.push(f)).await
         });
-        (r, got, asked)
+        (r, got, asked, reports)
+    }
+
+    /// agy M3: a whole-file HTTP 200 is written piece by piece with progress
+    /// (it was read into one buffer of up to 250 MB first, without progress),
+    /// and the 250 MB cap still holds while streaming.
+    #[test]
+    fn whole_file_answer_is_streamed_with_progress() {
+        let piece = vec![7u8; 64 * 1024];
+        let total = 64 * 1024 * 10;
+        let (r, got, asked, reports) = run_ranges_pieces(total, vec![(200, vec![piece.clone(); 10])]);
+        assert_eq!(r.unwrap(), total);
+        assert_eq!(got.len() as u64, total);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(reports.len(), 10, "{reports:?}");
+        assert!(reports.windows(2).all(|w| w[0] < w[1]) && reports[9] == 1.0);
+        // Unknown size, a body past 250 MB is too_long (checked per piece).
+        let piece = 8 * 1024 * 1024;
+        let left = (MAX_BYTES / piece as u64 + 1) as usize;
+        let mut written = 0u64;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let r = rt.block_on(async {
+            let get = async |_: u64, _: u64| Ok((200, Body::Zeros { piece, left }));
+            let mut write = |b: &[u8]| {
+                written += b.len() as u64;
+                Ok(())
+            };
+            fetch_ranges(0, get, &mut write, &AtomicBool::new(false), &mut |_| {}).await
+        });
+        assert_eq!(r.unwrap_err().code, ErrorCode::TooLong);
+        assert!(written <= MAX_BYTES);
+        // A range answer longer than two chunks is refused.
+        let (r, _, _, _) = run_ranges_pieces(CHUNK * 4, vec![(206, vec![vec![0; CHUNK as usize]; 3])]);
+        assert_eq!(r.unwrap_err().code, ErrorCode::Network);
+    }
+
+    /// agy r1 #18: a cancel that comes during the last read (here from the
+    /// progress report of the last piece, after which the body ends) is
+    /// `cancelled`, so `fetch` never commits `audio.m4a`.
+    #[test]
+    fn cancel_during_the_last_read_is_cancelled() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for (status, total) in [(206u16, 3 * 1024u64), (200, 3 * 1024), (200, 0)] {
+            let cancel = AtomicBool::new(false);
+            let r = rt.block_on(async {
+                let mut first = true;
+                let get = async |_: u64, _: u64| {
+                    let pieces = if std::mem::take(&mut first) { vec![vec![1u8; 1024]; 3] } else { Vec::new() };
+                    Ok((if pieces.is_empty() { 416 } else { status }, Body::Pieces(pieces.into())))
+                };
+                let mut n = 0;
+                let mut write = |_: &[u8]| {
+                    n += 1;
+                    if n == 3 {
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                    Ok(())
+                };
+                fetch_ranges(total, get, &mut write, &cancel, &mut |_| {}).await
+            });
+            assert_eq!(r.unwrap_err().code, ErrorCode::Cancelled, "{status} total {total}");
+        }
     }
 
     #[test]
@@ -800,7 +921,7 @@ mod tests {
         // An empty answer never becomes an empty audio file.
         let (r, _, _) = run_ranges(0, vec![(206, vec![])]);
         assert_eq!(r.unwrap_err().code, ErrorCode::Network);
-        // Over 60 MB.
+        // Over 250 MB.
         let (r, _, _) = run_ranges(MAX_BYTES + 1, vec![]);
         assert_eq!(r.unwrap_err().code, ErrorCode::TooLong);
         // Whole file at once (no range support) is fine.

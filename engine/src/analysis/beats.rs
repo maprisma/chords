@@ -25,7 +25,9 @@ impl Onsets {
 /// Log-magnitude spectral flux, high-passed (local mean removed), half-wave
 /// rectified and normalised to unit standard deviation.
 pub fn onset_envelope(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Onsets> {
-    let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-9);
+    // Finite samples only: one ±Inf made the gain 0 and the whole envelope
+    // silent (no tempo, no beats).
+    let peak = x.iter().filter(|v| v.is_finite()).fold(0.0f32, |m, v| m.max(v.abs())).max(1e-9);
     let gain = 1000.0 / peak;
     let mut prev: Vec<f32> = Vec::new();
     let mut flux: Vec<f32> = Vec::new();
@@ -33,7 +35,16 @@ pub fn onset_envelope(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Onse
     let kmax = (8000.0 * ONSET_N as f32 / rate as f32) as usize;
     stft_for_each(x, ONSET_N, ONSET_HOP, cancel, |_, mag| {
         let kmax = kmax.min(mag.len());
-        let cur: Vec<f32> = mag[..kmax].iter().map(|m| (1.0 + gain * m).ln()).collect();
+        // A frame with ±Inf input has non-finite bins: count them as 0, or
+        // one +Inf flux poisoned the running sum (Inf − Inf = NaN) and
+        // silenced the rest of the envelope. Identical for finite bins.
+        let cur: Vec<f32> = mag[..kmax]
+            .iter()
+            .map(|m| {
+                let v = (1.0 + gain * m).ln();
+                if v.is_finite() { v } else { 0.0 }
+            })
+            .collect();
         let f = if prev.is_empty() {
             0.0
         } else {
@@ -260,6 +271,27 @@ mod tests {
             assert!((b - k * period).abs() < 0.04, "beat {b} off the grid");
         }
         assert!(r.beats.len() >= 25, "only {} beats", r.beats.len());
+    }
+
+    /// agy r1 #6: one ±Inf sample (direct caller, no `clean_input`) made the
+    /// flux prefix sum +Inf, so Inf − Inf = NaN zeroed the envelope from
+    /// there on: tempo 0 and no beats at sample 1024, ~87 % of the beats lost
+    /// in the middle. Now the beats equal those of the signal with a 0 there.
+    #[test]
+    fn one_inf_sample_keeps_every_beat() {
+        let clean = synth::click_track(120.0, 20.0, 22050);
+        let reference = beats(&clean, 22050, &AtomicBool::new(false)).unwrap();
+        assert!(reference.beats.len() >= 35, "only {} beats", reference.beats.len());
+        for (idx, v) in [(1024, f32::INFINITY), (100_000, f32::INFINITY), (200_000, f32::NEG_INFINITY)] {
+            let mut x = clean.clone();
+            x[idx] = v;
+            let r = beats(&x, 22050, &AtomicBool::new(false)).unwrap();
+            assert!((r.tempo_bpm - 120.0).abs() <= 2.0, "{v} at {idx}: tempo {}", r.tempo_bpm);
+            let n = reference.beats.len();
+            assert!(r.beats.len() + 2 >= n, "{v} at {idx}: {} of {n} beats", r.beats.len());
+            let o = onset_envelope(&x, 22050, &AtomicBool::new(false)).unwrap();
+            assert!(o.env.iter().all(|e| e.is_finite()));
+        }
     }
 
     #[test]
