@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_look.dart';
+import 'bass_diagram.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
@@ -299,7 +300,9 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                                   )
                                 : (widget.model.chordDiagramMode == 'piano'
                                       ? PianoChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), noteNames: noteNames, width: big * 1.15, highlight: true)
-                                      : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value)),
+                                      : (widget.model.chordDiagramMode == 'bass'
+                                            ? BassChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big * .95, leftHanded: leftHanded, highlight: true)
+                                            : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value))),
                           );
                         },
                       ),
@@ -328,7 +331,9 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                                         fit: BoxFit.scaleDown,
                                         child: widget.model.chordDiagramMode == 'piano'
                                             ? PianoChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), noteNames: noteNames, width: big * .48, showNotes: false)
-                                            : ChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded),
+                                            : (widget.model.chordDiagramMode == 'bass'
+                                                  ? BassChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded, showFingers: false)
+                                                  : ChordDiagram(chord: next!.chord!, label: chordName(next.chord!, noteNames), width: big * .34, leftHanded: leftHanded)),
                                       ),
                               ),
                             ),

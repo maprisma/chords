@@ -19,6 +19,7 @@ import 'package:flutter/scheduler.dart';
 
 import 'app_look.dart';
 import 'band_lanes.dart';
+import 'bass_diagram.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
@@ -759,7 +760,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final multiInst = allChannels.length > 1;
     final activeInsts = multiInst ? m.visibleInstruments(allChannels) : const <String>[];
     final notInstLabel = notInst != 'all' ? instrumentDisplayName(notInst) : (multiInst ? tr('All') : null);
-    final notationBadge = [?notInstLabel, ?keyBadge].join(' · ');
+    final showNotationHeaderFilter = p.soloInstruments.length > 1;
+    final notationBadge = showNotationHeaderFilter ? (keyBadge ?? '') : [?notInstLabel, ?keyBadge].join(' · ');
 
     IconData iconFor(String inst) => switch (inst) {
       'violin' => Icons.music_note,
@@ -928,7 +930,11 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     })>[
       (
         id: 'chords',
-        icon: m.chordDiagramMode == 'piano' ? Icons.piano_outlined : Icons.music_note_outlined,
+        icon: switch (m.chordDiagramMode) {
+          'piano' => Icons.piano_outlined,
+          'bass' => Icons.waves,
+          _ => Icons.music_note_outlined,
+        },
         title: tr('Chords'),
         badge: null,
         open: showChords,
@@ -1144,7 +1150,16 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                     mode: m.chordDiagramMode,
                     onChanged: m.setChordDiagramMode,
                   )
-                : null,
+                : (specs[indices[j]].id == 'notation' && showNotationHeaderFilter
+                      ? _NotationInstrumentToggle(
+                          key: const ValueKey('notation-lane-filter'),
+                          instruments: p.soloInstruments,
+                          selected: m.notationInstrument,
+                          effective: notInst,
+                          availableWidth: colWidth,
+                          onChanged: m.setNotationInstrument,
+                        )
+                      : null),
           ),
         ],
       ],
@@ -1300,6 +1315,7 @@ class ChordsLanePainter extends CustomPainter {
   final _Texts _texts;
   final _diagrams = <(Chord, bool, bool), ChordDiagramPainter?>{};
   final _pianoDiagrams = <(Chord, bool), PianoChordPainter>{};
+  final _bassDiagrams = <(Chord, bool, bool), BassChordPainter>{};
 
   PracticeController get p => clock.p;
 
@@ -1332,6 +1348,19 @@ class ChordsLanePainter extends CustomPainter {
       highlight: lit,
     );
   });
+
+  BassChordPainter _bassDiagram(Chord c, bool lit, bool showFingers) => _bassDiagrams.putIfAbsent(
+    (c, lit, showFingers),
+    () => BassChordPainter(
+      shape: bassShapeForChord(c),
+      rootPitchClass: c.root.pitchClass,
+      scheme: scheme,
+      leftHanded: leftHanded,
+      showFingers: showFingers,
+      highlight: lit,
+      inverse: lit,
+    ),
+  );
 
   ChordDiagramPainter? _diagram(Chord c, bool lit, bool showFingers) => _diagrams.putIfAbsent((c, lit, showFingers), () {
     final shape = GuitarShapes.shapeFor(c);
@@ -1404,8 +1433,9 @@ class ChordsLanePainter extends CustomPainter {
       final lx = max(block.left + 6, min(6.0, block.right - tp.width - 6));
       final availBelow = block.height - tp.height - 10;
       final isPiano = chordMode == 'piano';
+      final isBass = chordMode == 'bass';
       if (availBelow >= 34) {
-        // Vertical layout: chord name above a clear guitar fretboard or 2-octave piano keyboard diagram.
+        // Vertical layout: chord name above a clear guitar, piano, or 4-string bass diagram.
         tp.paint(canvas, Offset(lx, block.top + 4));
         if (isPiano) {
           final dw = min(block.width - 10, min(availBelow * 2.25, 118.0));
@@ -1416,6 +1446,17 @@ class ChordsLanePainter extends CustomPainter {
             canvas.save();
             canvas.translate(dx, block.top + tp.height + 6 + (availBelow - dh) / 2);
             pd.paint(canvas, Size(dw, dh));
+            canvas.restore();
+          }
+        } else if (isBass) {
+          final dw = min(availBelow / 1.08, block.width - 10);
+          final dh = min(availBelow, dw * 1.08);
+          if (dw >= 22 && dh >= 26) {
+            final bd = _bassDiagram(c.chord!, now, dw >= 38);
+            final dx = max(block.left + 5, min(6.0, block.right - dw - 5));
+            canvas.save();
+            canvas.translate(dx, block.top + tp.height + 6 + (availBelow - dh) / 2);
+            bd.paint(canvas, Size(dw, dh));
             canvas.restore();
           }
         } else {
@@ -1433,7 +1474,7 @@ class ChordsLanePainter extends CustomPainter {
           }
         }
       } else {
-        // Compact block: chord name on the left and mini guitar or piano diagram beside it.
+        // Compact block: chord name on the left and mini guitar, piano, or bass diagram beside it.
         tp.paint(canvas, Offset(lx, block.center.dy - tp.height / 2));
         final dh = block.height - 6;
         final rightRoom = block.right - (lx + tp.width + 6) - 4;
@@ -1444,6 +1485,15 @@ class ChordsLanePainter extends CustomPainter {
             canvas.save();
             canvas.translate(lx + tp.width + 6, block.top + 3);
             pd.paint(canvas, Size(dw, dh));
+            canvas.restore();
+          }
+        } else if (isBass) {
+          final dw = dh / 1.08;
+          if (dh >= 22 && rightRoom >= dw && dw >= 18) {
+            final bd = _bassDiagram(c.chord!, now, dw >= 38);
+            canvas.save();
+            canvas.translate(lx + tp.width + 6, block.top + 3);
+            bd.paint(canvas, Size(dw, dh));
             canvas.restore();
           }
         } else {
@@ -1729,6 +1779,7 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
     final reduced = widget.clock.reduced;
 
     final isPiano = widget.model.chordDiagramMode == 'piano';
+    final isBass = widget.model.chordDiagramMode == 'bass';
 
     Widget currentDiagram(double width) => AnimatedBuilder(
       animation: _flash,
@@ -1748,7 +1799,7 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
       child: cur?.chord == null
           ? SizedBox(
               width: width,
-              height: isPiano ? width * 0.72 : width * 1.15,
+              height: isPiano ? width * 0.72 : (isBass ? width * 1.08 : width * 1.15),
               child: Center(
                 child: Text(
                   _curIdx < 0 ? tr('Get ready…') : tr('No chord'),
@@ -1765,27 +1816,49 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                     width: max(112.0, width * 1.3),
                     highlight: true,
                   )
-                : Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ChordDiagram(
-                        chord: cur!.chord!,
-                        label: chordName(cur.chord!, widget.noteNames),
-                        width: width,
-                        leftHanded: widget.leftHanded,
-                        highlight: true,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _fretReadout(cur.chord!),
-                        style: text.labelSmall?.copyWith(
-                          fontFamily: monoFont(context),
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  )),
+                : (isBass
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            BassChordDiagram(
+                              chord: cur!.chord!,
+                              label: chordName(cur.chord!, widget.noteNames),
+                              width: width,
+                              leftHanded: widget.leftHanded,
+                              highlight: true,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              bassShapeForChord(cur.chord!).readout(leftHanded: widget.leftHanded),
+                              style: text.labelSmall?.copyWith(
+                                fontFamily: monoFont(context),
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChordDiagram(
+                              chord: cur!.chord!,
+                              label: chordName(cur.chord!, widget.noteNames),
+                              width: width,
+                              leftHanded: widget.leftHanded,
+                              highlight: true,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _fretReadout(cur.chord!),
+                              style: text.labelSmall?.copyWith(
+                                fontFamily: monoFont(context),
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ))),
     );
 
     Widget nextWidget(double ringSize) => Column(
@@ -1819,12 +1892,20 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                                 width: ringSize * .85,
                                 showNotes: false,
                               )
-                            : ChordDiagram(
-                                chord: next!.chord!,
-                                label: chordName(next.chord!, widget.noteNames),
-                                width: ringSize * .52,
-                                leftHanded: widget.leftHanded,
-                              ),
+                            : (isBass
+                                  ? BassChordDiagram(
+                                      chord: next!.chord!,
+                                      label: chordName(next.chord!, widget.noteNames),
+                                      width: ringSize * .52,
+                                      leftHanded: widget.leftHanded,
+                                      showFingers: false,
+                                    )
+                                  : ChordDiagram(
+                                      chord: next!.chord!,
+                                      label: chordName(next.chord!, widget.noteNames),
+                                      width: ringSize * .52,
+                                      leftHanded: widget.leftHanded,
+                                    )),
                       ),
                     ),
             ),
@@ -2174,7 +2255,11 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                       children: [
                         Row(
                           children: [
-                            Icon(isPiano ? Icons.piano_outlined : Icons.grid_on_outlined, size: 13, color: scheme.primary),
+                            Icon(
+                              isPiano ? Icons.piano_outlined : (isBass ? Icons.waves : Icons.grid_on_outlined),
+                              size: 13,
+                              color: scheme.primary,
+                            ),
                             const SizedBox(width: 4),
                             Expanded(
                               child: Text(
@@ -2418,7 +2503,156 @@ class _ChordModeMiniToggle extends StatelessWidget {
         children: [
           btn('guitar', Icons.grid_on_outlined, tr('Guitar')),
           btn('piano', Icons.piano_outlined, tr('Piano')),
+          btn('bass', Icons.waves, tr('Bass')),
         ],
+      ),
+    );
+  }
+}
+
+/// Compact inline per-instrument filter shown directly in the Notation lane header
+/// (`Auto | All | Guitar 1 | …` pills when room allows, or a compact dropdown chip when tight).
+class _NotationInstrumentToggle extends StatelessWidget {
+  const _NotationInstrumentToggle({
+    super.key,
+    required this.instruments,
+    required this.selected,
+    required this.effective,
+    required this.availableWidth,
+    required this.onChanged,
+  });
+
+  final List<String> instruments;
+  final String? selected;
+  final String effective;
+  final double availableWidth;
+  final ValueChanged<String?> onChanged;
+
+  static const _autoSentinel = '__auto__';
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final inline = availableWidth >= 560 * scale && instruments.length <= 4;
+
+    if (inline) {
+      Widget seg(Key key, String label, bool on, VoidCallback onTap, {String? tip}) {
+        final w = InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(5),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: on ? scheme.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              style: text.labelSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: on ? scheme.onPrimary : scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        );
+        return tip == null ? w : Tooltip(message: tip, child: w);
+      }
+
+      return Container(
+        padding: const EdgeInsets.all(1),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            seg(const ValueKey('notation-lane-filter-auto'), tr('Auto'), selected == null, () => onChanged(null), tip: tr('Follow solo')),
+            seg(const ValueKey('notation-lane-filter-all'), tr('All'), selected == 'all', () => onChanged('all')),
+            for (final inst in instruments)
+              seg(
+                ValueKey('notation-lane-filter-$inst'),
+                instrumentDisplayName(inst),
+                selected == inst,
+                () => onChanged(inst),
+              ),
+          ],
+        ),
+      );
+    }
+
+    final currentLabel = selected == null
+        ? (effective == 'all' ? tr('Auto') : '${tr('Auto')} · ${instrumentDisplayName(effective)}')
+        : (selected == 'all' ? tr('All') : instrumentDisplayName(selected!));
+
+    return PopupMenuButton<String>(
+      key: const ValueKey('notation-lane-filter-menu'),
+      tooltip: tr('Notation'),
+      padding: EdgeInsets.zero,
+      initialValue: selected ?? _autoSentinel,
+      onSelected: (v) => onChanged(v == _autoSentinel ? null : v),
+      itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          value: _autoSentinel,
+          child: Row(
+            children: [
+              Icon(selected == null ? Icons.check : Icons.auto_awesome_outlined, size: 15, color: selected == null ? scheme.primary : scheme.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Text('${tr('Auto')} (${tr('Follow solo')})'),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'all',
+          child: Row(
+            children: [
+              Icon(selected == 'all' ? Icons.check : Icons.queue_music, size: 15, color: selected == 'all' ? scheme.primary : scheme.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Text(tr('All')),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        for (final inst in instruments)
+          PopupMenuItem<String>(
+            value: inst,
+            child: Row(
+              children: [
+                Icon(selected == inst ? Icons.check : Icons.music_note_outlined, size: 15, color: selected == inst ? scheme.primary : scheme.onSurfaceVariant),
+                const SizedBox(width: 8),
+                Text(instrumentDisplayName(inst)),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: selected != null ? scheme.primary.withValues(alpha: .16) : scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: selected != null ? scheme.primary.withValues(alpha: .55) : scheme.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              currentLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: text.labelSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: selected != null ? scheme.primary : scheme.onSurface,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.arrow_drop_down, size: 15, color: selected != null ? scheme.primary : scheme.onSurfaceVariant),
+          ],
+        ),
       ),
     );
   }

@@ -60,6 +60,7 @@ final class SettingsStore {
     'note_names' => v is String && const {'letters', 'solfege', 'german'}.contains(v),
     'paper' => v is String && const {'a4', 'letter'}.contains(v),
     'library_sort' => v is String && const {'added', 'title', 'lastPlayed'}.contains(v),
+    'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
     'default_speed' => v is int && const {50, 75, 100}.contains(v),
     'screenshot_key' ||
         'sidebar_collapsed' ||

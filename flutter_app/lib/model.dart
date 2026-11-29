@@ -191,7 +191,11 @@ class ChordsModel extends ChangeNotifier {
     showSheetDiagrams = s['sheet_diagrams'] != false;
     showSheetChords = s['sheet_chords'] != false;
     showSheetSolo = s['sheet_solo'] != false;
-    chordDiagramMode = s['chord_mode'] == 'piano' ? 'piano' : 'guitar';
+    chordDiagramMode = switch (s['chord_mode']) {
+      'piano' => 'piano',
+      'bass' => 'bass',
+      _ => 'guitar',
+    };
     try {
       library.emptyTrash();
     } on Object {
@@ -896,7 +900,7 @@ class ChordsModel extends ChangeNotifier {
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 8)));
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 9)));
     final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
@@ -1022,11 +1026,15 @@ class ChordsModel extends ChangeNotifier {
   /// Which collapsible Sheet sections are expanded (persisted).
   late bool showSheetDiagrams, showSheetChords, showSheetSolo;
 
-  /// Chord diagram display mode across Practice & Sheet: `'guitar'` or `'piano'` (persisted).
+  /// Chord diagram display mode across Practice & Sheet: `'guitar'`, `'piano'`, or `'bass'` (persisted).
   late String chordDiagramMode;
 
   void setChordDiagramMode(String mode) {
-    final next = mode == 'piano' ? 'piano' : 'guitar';
+    final next = switch (mode) {
+      'piano' => 'piano',
+      'bass' => 'bass',
+      _ => 'guitar',
+    };
     if (chordDiagramMode == next) return;
     chordDiagramMode = next;
     try {
@@ -1149,11 +1157,16 @@ class ChordsModel extends ChangeNotifier {
   String? notationInstrument;
 
   /// Effective instrument rendered by the Notation transcript lane.
-  /// Drums has no pitched staff, so focusing Drums alone keeps Notation on `'all'`.
+  /// Drums has no pitched staff, so focusing Drums alone keeps Notation on `'all'`,
+  /// while focusing one pitched instrument plus Drums (e.g. Bass + Drums) follows that pitched instrument.
   String get effectiveNotationInstrument {
     final n = notationInstrument;
     if (n != null) return n;
-    return soloInstrument == 'drums' ? 'all' : soloInstrument;
+    if (soloInstrument != 'all') {
+      return soloInstrument == 'drums' ? 'all' : soloInstrument;
+    }
+    final pitched = [for (final i in selectedInstruments) if (i != 'drums') i];
+    return pitched.length == 1 ? pitched.first : 'all';
   }
 
   bool isInstrumentSelected(String instrument) => selectedInstruments.contains(instrument);

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/band_lanes.dart';
+import 'package:maprisma_chords/bass_diagram.dart';
 import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
 import 'package:maprisma_chords/notation_lane.dart';
@@ -589,6 +590,75 @@ void main() {
       w.state(tester).home.currentState!.open(Section.practice);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('solo-window-jump')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Bass chord preview works across Sheet & Practice, and Notation lane filters per instrument inline', (tester) async {
+      // Unit checks on bassShapeForChord.
+      final emShape = bassShapeForChord(Chord.parse('Em'));
+      expect(emShape.frets[0], 0); // open low E
+      expect(emShape.frets.where((f) => f >= 0).length, greaterThanOrEqualTo(3));
+      final cShape = bassShapeForChord(Chord.parse('C'));
+      expect(cShape.frets[1], 3); // C on A string fret 3
+      expect(cShape.readout(), contains('3'));
+
+      late String id;
+      final a = TestEngine.demoAnalysis().copyWith(
+        melody: Melody(
+          version: 9,
+          instruments: const ['guitar1', 'guitar2'],
+          notes: [
+            MelodyNote(start: 0.2, end: 0.9, midi: 64, velocity: 0.85, confidence: 0.9, instrument: 'guitar1'),
+            MelodyNote(start: 1.0, end: 1.8, midi: 67, velocity: 0.85, confidence: 0.9, instrument: 'guitar2'),
+          ],
+          sections: [
+            MelodySection(start: 0.0, end: 2.0, kind: MelodySectionKind.solo, instrument: 'guitar1'),
+          ],
+        ),
+        band: BandAnalysis(
+          isBand: true,
+          instruments: const ['chords', 'solo', 'bass', 'drums'],
+          bass: [BassNote(start: 0.2, end: 1.5, midi: 40, velocity: 0.8, confidence: 0.9)],
+          drums: [DrumHit(time: 0.2, kind: DrumKind.kick, velocity: 0.9)],
+        ),
+      );
+      final w = await openWindow(tester, size: const Size(1280, 860), before: (w) => id = addAudioSong(w, title: 'Entre dos aguas', analysis: a));
+      await w.state(tester).model.open(id);
+
+      // Sheet: switch chord diagrams to Bass and verify BassChordDiagram + preview bar.
+      w.state(tester).home.currentState!.open(Section.sheet);
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('sheet-chord-mode')), matching: find.text('Bass')));
+      await tester.pumpAndSettle();
+      expect(w.state(tester).model.chordDiagramMode, 'bass');
+      expect(find.byType(BassChordDiagram), findsWidgets);
+
+      // Practice: Bass chord preview renders in right dock & Chords lane switch works; Notation inline filter switches instrument!
+      w.state(tester).home.currentState!.open(Section.practice);
+      await tester.pumpAndSettle();
+      expect(find.byType(BassChordDiagram), findsWidgets);
+      expect(find.byKey(const ValueKey('chords-lane-mode-bass')), findsOneWidget);
+      expect(find.byKey(const ValueKey('chord-mode-bass')), findsOneWidget);
+
+      // Ensure Notation lane is open and filter it to Bass directly from its header.
+      if (!w.state(tester).model.showNotationLane) {
+        w.state(tester).model.toggleLane('notation');
+        await tester.pumpAndSettle();
+      }
+      final notationBass = find.byKey(const ValueKey('notation-lane-filter-bass'));
+      final timelineScrollable = find.descendant(of: find.byKey(const ValueKey('timeline-scroll')), matching: find.byType(Scrollable));
+      await tester.scrollUntilVisible(notationBass, 200, scrollable: timelineScrollable);
+      await tester.pumpAndSettle();
+      await tester.tap(notationBass);
+      await tester.pumpAndSettle();
+      expect(w.state(tester).model.notationInstrument, 'bass');
+      expect(w.state(tester).model.effectiveNotationInstrument, 'bass');
+
+      // Switch Notation inline filter to Guitar 2.
+      await tester.tap(find.byKey(const ValueKey('notation-lane-filter-guitar2')));
+      await tester.pumpAndSettle();
+      expect(w.state(tester).model.notationInstrument, 'guitar2');
+      expect(w.state(tester).model.effectiveNotationInstrument, 'guitar2');
       expect(tester.takeException(), isNull);
     });
   });

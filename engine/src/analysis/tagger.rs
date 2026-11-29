@@ -29,9 +29,9 @@ const IDX_FLUTE: &[usize] = &[196];                      // Flute
 const IDX_KEYS: &[usize] = &[153, 154, 152, 155, 157];   // Piano, Electric piano, Keyboard, Organ, Hammond
 const IDX_SAXOPHONE: &[usize] = &[197];                  // Saxophone
 const IDX_TRUMPET: &[usize] = &[187];                    // Trumpet
-const IDX_BASS: &[usize] = &[142, 194];                  // Bass guitar, Double bass
-const IDX_DRUMS: &[usize] = &[162, 165, 168, 171, 172];  // Drum kit, Snare, Bass drum, Cymbal, Hi-hat
-const IDX_PERCUSSION: &[usize] = &[170, 161];            // Tabla, Percussion
+const IDX_BASS: &[usize] = &[142, 194];                       // Bass guitar, Double bass
+const IDX_DRUMS: &[usize] = &[162, 163, 165, 168, 171, 172];  // Drum kit, Drum machine, Snare, Bass drum, Cymbal, Hi-hat
+const IDX_PERCUSSION: &[usize] = &[170, 161, 164];            // Tabla, Percussion, Drum (bongos, congas, cajón, hand drums)
 const IDX_SINGING: &[usize] = &[27, 33, 32];             // Singing, Female singing, Male singing
 
 const MODEL_FILENAME: &str = "efficientat-mn10-as-mel.onnx";
@@ -171,16 +171,29 @@ impl TagTrack {
         }
     }
 
-    /// Whether a genuine bass instrument (bass guitar / double bass) is present.
-    pub fn allows_bass(&self) -> bool {
-        self.bass.p95 >= 0.16
-            || (self.bass.max >= 0.35 && self.bass.p85 >= 0.07)
-            || (self.allows_drums() && self.bass.max >= 0.15 && self.bass.p95 >= 0.05)
+    /// Whether a genuine drum kit or drum machine is present.
+    pub fn allows_drum_kit(&self) -> bool {
+        self.drums.p95 >= 0.16 || (self.drums.max >= 0.35 && self.drums.p85 >= 0.10)
     }
 
-    /// Whether a genuine drum kit is present.
+    /// Whether genuine drums or rhythmic percussion (drum kit, bongos, congas, tabla, cajón) are present.
     pub fn allows_drums(&self) -> bool {
-        self.drums.p95 >= 0.16 || (self.drums.max >= 0.35 && self.drums.p85 >= 0.10)
+        self.allows_drum_kit() || (self.percussion.p95 >= 0.25 && self.percussion.max >= 0.38)
+    }
+
+    /// Whether a genuine bass instrument (bass guitar / double bass) is present.
+    /// When `dsp_bass_standalone` is true (strong sub-guitar bass energy without relying on drum-kit
+    /// ensemble boost, e.g. acoustic/flamenco/bossa recordings with electric bass), a clear bass peak
+    /// (`max >= 0.30, p95 >= 0.05`) suffices; solo/duo acoustic guitars without bass stay blocked.
+    pub fn allows_bass(&self) -> bool {
+        self.allows_bass_with_dsp(false)
+    }
+
+    pub fn allows_bass_with_dsp(&self, dsp_bass_standalone: bool) -> bool {
+        self.bass.p95 >= 0.16
+            || (self.bass.max >= 0.35 && self.bass.p85 >= 0.07)
+            || (self.allows_drum_kit() && self.bass.max >= 0.15 && self.bass.p95 >= 0.05)
+            || (dsp_bass_standalone && self.bass.max >= 0.30 && self.bass.p95 >= 0.05)
     }
 }
 
@@ -519,5 +532,40 @@ mod tests {
         assert!(coltrane.allows_solo(5));  // Keys allowed
         assert!(coltrane.allows_bass());   // Double bass allowed alongside drum kit
         assert!(coltrane.allows_drums());  // 3/4 jazz waltz drums allowed
+
+        // Profile matching Paco de Lucía's Entre dos aguas (flamenco guitars + electric bass + bongos/percussion).
+        let entre_dos_aguas = TagTrack {
+            windows: vec![],
+            guitar: mk(0.52, 0.47, 0.40),
+            violin: mk(0.02, 0.01, 0.00),
+            flute: mk(0.01, 0.00, 0.00),
+            keys: mk(0.01, 0.01, 0.00),
+            saxophone: mk(0.00, 0.00, 0.00),
+            trumpet: mk(0.01, 0.00, 0.00),
+            bass: mk(0.36, 0.05, 0.03),
+            drums: mk(0.14, 0.09, 0.06),
+            percussion: mk(0.60, 0.37, 0.30),
+        };
+        assert!(entre_dos_aguas.allows_solo(0));               // Guitar allowed
+        assert!(entre_dos_aguas.allows_drums());               // Bongos / percussion allowed!
+        assert!(!entre_dos_aguas.allows_drum_kit());           // Not a full drum kit
+        assert!(entre_dos_aguas.allows_bass_with_dsp(true));   // Electric bass allowed with standalone DSP proof!
+
+        // Profile matching McLaughlin / Ponty / Zakir Hussain Lotus Feet (guitar + violin + tabla, NO bass).
+        let lotus_trio = TagTrack {
+            windows: vec![],
+            guitar: mk(0.24, 0.16, 0.12),
+            violin: mk(0.50, 0.29, 0.20),
+            flute: mk(0.14, 0.07, 0.04),
+            keys: mk(0.22, 0.11, 0.06),
+            saxophone: mk(0.17, 0.05, 0.02),
+            trumpet: mk(0.03, 0.01, 0.00),
+            bass: mk(0.28, 0.11, 0.04),
+            drums: mk(0.01, 0.01, 0.00),
+            percussion: mk(0.72, 0.65, 0.52),
+        };
+        assert!(lotus_trio.allows_drums());                    // Zakir Hussain tabla allowed!
+        assert!(!lotus_trio.allows_drum_kit());                // No drum kit
+        assert!(!lotus_trio.allows_bass_with_dsp(false));      // No fake bass from tabla bayan!
     }
 }

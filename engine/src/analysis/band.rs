@@ -646,9 +646,14 @@ impl BandRaw {
         let has_drums = dsp_drums && tag.is_none_or(|t| t.allows_drums());
 
         // ---- 2. Bass line & has_bass gate ----
+        // Only grant the drum-ensemble bass boost (`proof_b`) when a real drum kit is present,
+        // so hand-percussion-only ensembles (e.g. guitar + violin + tabla) don't turn low tabla
+        // strokes into fake bass notes.
+        let has_drum_kit = has_drums && tag.is_none_or(|t| t.allows_drum_kit());
         let (dsp_bass, bass, sub_guitar_energy) =
-            self.detect_bass(chords, tuning, duration, active_secs, speech_share, has_drums);
-        let has_bass = dsp_bass && tag.is_none_or(|t| t.allows_bass());
+            self.detect_bass(chords, tuning, duration, active_secs, speech_share, has_drum_kit);
+        let dsp_bass_standalone = dsp_bass && !has_drum_kit;
+        let has_bass = dsp_bass && tag.is_none_or(|t| t.allows_bass_with_dsp(dsp_bass_standalone));
 
         // ---- 3. Chords & Solo instrument flags ----
         let non_speech = (duration - speech_secs).max(0.1);

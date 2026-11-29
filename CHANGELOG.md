@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.5 (2026-11-29)
+
+Hand-percussion & acoustic/flamenco Bass detection (e.g. Paco de Lucía's *Entre dos aguas* and Zakir Hussain's tabla on *Lotus Feet*), inline per-instrument Notation filtering, and 4-string Bass chord previews across Practice and Sheet.
+
+- **Percussion / Hand-Drums & Standalone Bass Detection (`tagger.rs`, `band.rs`, `melody.rs` v9):**
+  - Expanded neural percussion tagging (`Percussion`, `Drum`, `Tabla`, plus `Drum machine` in `IDX_DRUMS`) so bongos, congas, cajón, and tabla tracks reliably unlock the Drums/Percussion lane (`Entre dos aguas`: `0 → 2,701` hits; *Lotus Feet* trio with Zakir Hussain: `0 → 3,056` hits) while keeping solo/duo acoustic guitar tracks at zero false drums.
+  - Separated `allows_drum_kit()` from `allows_drums()` and added `allows_bass_with_dsp(dsp_bass_standalone)` so acoustic/flamenco recordings with real electric bass (`Entre dos aguas`: `0 → 742` bass notes) are detected accurately while percussion-only trios without bass (*Lotus Feet* with Zakir Hussain) never produce fake bass from low tabla strokes.
+  - Bumped `MELODY_CLASSIFIER_VERSION` to `9` so existing library songs auto-refresh on open.
+- **Inline Per-Instrument Notation Filter (`timeline_view.dart`, `model.dart`):**
+  - Added an inline per-instrument selector (`Auto | All | Guitar 1 | …` pills when wide, compact dropdown chip when narrow or >4 instruments) directly in the **Notation** lane header, synced with the right sidebar filter and automatically following a single pitched instrument when grouped with Drums.
+- **4-String Bass Chord Preview (`bass_diagram.dart`, `timeline_view.dart`, `practice_page.dart`, `sheet_page.dart`, `settings_store.dart`):**
+  - Added a playable 4-string Bass (`E A D G`) chord/arpeggio diagram (`BassChordDiagram` & `BassChordPainter`) with root highlights, finger numbers, base-fret indicators, and left-handed mirroring.
+  - Extended the `[Guitar | Piano | Bass]` switch across the Chords timeline lane header, right sidebar dock, Big Chord view, Sheet chord gallery, and Sheet chord preview panel, persisted in `chord_mode`.
+
 ## 1.2.4 (2026-11-29)
 
 Live-updating timeline tooltips with remaining-time countdown, inline hide symbol button, and an optional Settings toggle.

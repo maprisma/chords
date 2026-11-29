@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_ui/window.dart' show EscFallback;
 
 import 'app_look.dart';
+import 'bass_diagram.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
@@ -259,6 +260,7 @@ class _SheetPageState extends State<SheetPage> {
     final scheme = Theme.of(context).colorScheme;
     final r = cornerSizes(context).small;
     final isPiano = model.chordDiagramMode == 'piano';
+    final isBass = model.chordDiagramMode == 'bass';
     return LayoutBuilder(
       builder: (context, box) {
         final width = diagramWidth(box.maxWidth);
@@ -285,14 +287,23 @@ class _SheetPageState extends State<SheetPage> {
                       width: pianoW,
                       highlight: selected,
                     )
-                  : ChordDiagram(
-                      key: ValueKey('diagram-$c'),
-                      chord: c,
-                      label: chordName(c, noteNames),
-                      width: width,
-                      leftHanded: leftHanded,
-                      highlight: selected,
-                    );
+                  : (isBass
+                        ? BassChordDiagram(
+                            key: ValueKey('diagram-$c'),
+                            chord: c,
+                            label: chordName(c, noteNames),
+                            width: width,
+                            leftHanded: leftHanded,
+                            highlight: selected,
+                          )
+                        : ChordDiagram(
+                            key: ValueKey('diagram-$c'),
+                            chord: c,
+                            label: chordName(c, noteNames),
+                            width: width,
+                            leftHanded: leftHanded,
+                            highlight: selected,
+                          ));
               if (!interactive) return diagram;
               return Material(
                 color: selected ? scheme.primary.withValues(alpha: .12) : Colors.transparent,
@@ -326,7 +337,11 @@ class _SheetPageState extends State<SheetPage> {
           _SheetCard(
             key: const ValueKey('sheet-diagrams-card'),
             toggleKey: const ValueKey('toggle-sheet-diagrams'),
-            icon: model.chordDiagramMode == 'piano' ? Icons.piano_outlined : Icons.grid_on_outlined,
+            icon: switch (model.chordDiagramMode) {
+              'piano' => Icons.piano_outlined,
+              'bass' => Icons.waves,
+              _ => Icons.grid_on_outlined,
+            },
             title: tr('Chord diagrams'),
             badge: '${distinct.length}',
             open: model.showSheetDiagrams,
@@ -342,6 +357,7 @@ class _SheetPageState extends State<SheetPage> {
                   segments: [
                     ButtonSegment(value: 'guitar', icon: const Icon(Icons.grid_on_outlined, size: 15), label: Text(tr('Guitar'))),
                     ButtonSegment(value: 'piano', icon: const Icon(Icons.piano_outlined, size: 15), label: Text(tr('Piano'))),
+                    ButtonSegment(value: 'bass', icon: const Icon(Icons.waves, size: 15), label: Text(tr('Bass'))),
                   ],
                   selected: {model.chordDiagramMode},
                   onSelectionChanged: (v) => model.setChordDiagramMode(v.first),
@@ -915,6 +931,9 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                   builder: (context, box) {
                     final narrow = box.maxWidth < 520;
                     final isPiano = widget.chordMode == 'piano';
+                    final isBass = widget.chordMode == 'bass';
+                    final bassShape = isBass ? bassShapeForChord(widget.chord) : null;
+                    final bassOrder = widget.leftHanded ? const [3, 2, 1, 0] : const [0, 1, 2, 3];
                     final diagram = isPiano
                         ? PianoChordDiagram(
                             key: const ValueKey('chord-preview-diagram'),
@@ -924,15 +943,24 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                             width: narrow ? 148 : 196,
                             highlight: true,
                           )
-                        : ChordDiagram(
-                            key: const ValueKey('chord-preview-diagram'),
-                            chord: widget.chord,
-                            label: name,
-                            width: narrow ? 88 : 108,
-                            leftHanded: widget.leftHanded,
-                            highlight: true,
-                            shapeOf: (_) => shape,
-                          );
+                        : (isBass
+                              ? BassChordDiagram(
+                                  key: const ValueKey('chord-preview-diagram'),
+                                  chord: widget.chord,
+                                  label: name,
+                                  width: narrow ? 88 : 108,
+                                  leftHanded: widget.leftHanded,
+                                  highlight: true,
+                                )
+                              : ChordDiagram(
+                                  key: const ValueKey('chord-preview-diagram'),
+                                  chord: widget.chord,
+                                  label: name,
+                                  width: narrow ? 88 : 108,
+                                  leftHanded: widget.leftHanded,
+                                  highlight: true,
+                                  shapeOf: (_) => shape,
+                                ));
                     final details = Column(
                       key: const ValueKey('chord-preview-guide'),
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -954,19 +982,21 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                                     segments: [
                                       ButtonSegment(value: 'guitar', label: Text(tr('Guitar'))),
                                       ButtonSegment(value: 'piano', label: Text(tr('Piano'))),
+                                      ButtonSegment(value: 'bass', label: Text(tr('Bass'))),
                                     ],
                                     selected: {widget.chordMode},
                                     onSelectionChanged: (v) => widget.onChordMode(v.first),
                                   ),
-                                  if (!isPiano && shape != null)
+                                  if (!isPiano && !isBass && shape != null)
                                     _badge(
                                       context,
                                       shape.barre != null ? tr('Barre chord') : tr('Open chord'),
                                       accent: shape.barre == null,
                                     ),
-                                  if (!isPiano && shape != null && shape.baseFret > 1) _badge(context, trf('fret {0}', [shape.baseFret])),
-                                  if (!isPiano && widget.capo > 0) _badge(context, trf('Capo {0}', [widget.capo])),
-                                  if (!isPiano && hasAlt)
+                                  if (!isPiano && !isBass && shape != null && shape.baseFret > 1) _badge(context, trf('fret {0}', [shape.baseFret])),
+                                  if (isBass && bassShape != null && bassShape.baseFret > 1) _badge(context, trf('fret {0}', [bassShape.baseFret])),
+                                  if (!isPiano && !isBass && widget.capo > 0) _badge(context, trf('Capo {0}', [widget.capo])),
+                                  if (!isPiano && !isBass && hasAlt)
                                     SegmentedButton<bool>(
                                       key: const ValueKey('preview-voicing-toggle'),
                                       showSelectedIcon: false,
@@ -1007,6 +1037,19 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                           const SizedBox(height: 4),
                           Text(
                             tr('Root key is marked with a solid dot; play the chord tones together or arpeggiate.'),
+                            style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ] else if (isBass && bassShape != null) ...[
+                          Wrap(
+                            spacing: AppSpace.sm,
+                            runSpacing: AppSpace.xs,
+                            children: [
+                              for (final s in bassOrder) _stringCell(context, bassStringNames[s], bassShape.frets[s], bassShape.fingers[s], r),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpace.sm),
+                          Text(
+                            '${trf('Notes: {0}', [pianoNotesReadout(widget.chord, widget.noteNames)])} · ${tr('1 Index · 2 Middle · 3 Ring · 4 Pinky')}',
                             style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
                           ),
                         ] else if (shape == null)
