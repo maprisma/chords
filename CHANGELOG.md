@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.7 (2026-11-29)
+
+Dense-mix & fast-run melody note capture (`melody.rs` v10), simultaneous Dual & Triple Guitar (`Guitar 1` / `Guitar 2` / `Guitar 3`) separation and recovery, and `4 s` default Practice timeline interval.
+
+- **Dense-Mix & Fast-Run Note Capture (`melody.rs` v10):**
+  - Relaxed voicing prominence, fast-run pitch-split window (`60 ms`), onset flux, and legato fade gates automatically when a band/percussion rhythm section is detected, recovering missed notes in dense recordings (on Paco de Lucía's *Entre dos aguas*: **Guitar 1** `782 → 1,381` notes, **Guitar 2** `152 → 1,083` notes) while keeping solo-guitar chord rejection untouched.
+- **Simultaneous Dual & Triple Guitar (`Guitar 1` / `Guitar 2` / `Guitar 3`) (`melody.rs`, `mixer.rs`, Flutter UI):**
+  - Added strict 3-cluster stereo-pan + timbre splitting (`Guitar 1`, `Guitar 2`, `Guitar 3`) for 3-guitar trios without falsely splitting solo or dual guitarists.
+  - Added harmonic-subtraction recovery passes (`recover_second_guitar` and `recover_third_guitar`) so simultaneously playing 2nd and 3rd guitars stay populated instead of disappearing beneath the lead guitar, plus full `guitar3` mute channel, 6-string tab lane, notation clef, and 8-language translations.
+  - Bumped `MELODY_CLASSIFIER_VERSION` to `10` so existing library entries auto-refresh on open.
+- **Default Timeline Interval `4 s` (`settings_store.dart`, `model.dart`, `settings_page.dart`):**
+  - Changed the default Practice timeline interval to **`4 s`** (while keeping **`Live (0 s)` · `2 s` · `4 s` · `8 s` · `16 s`** selectable in Practice and Settings).
+
 ## 1.2.6 (2026-11-29)
 
 Live (`0 s`) and `2 s` Practice timeline zoom intervals, configurable and persisted in Settings (default: `Live (0 s)`).

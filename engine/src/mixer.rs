@@ -32,6 +32,7 @@ pub const KNOWN_CHANNELS: &[&str] = &[
     "guitar",
     "guitar1",
     "guitar2",
+    "guitar3",
     "violin",
     "flute",
     "keys",
@@ -137,7 +138,8 @@ fn try_render_from_stems(
     let mute_bass = muted.contains("bass");
     let mute_g1 = muted.contains("guitar1");
     let mute_g2 = muted.contains("guitar2");
-    let mute_guitar_all = muted.contains("guitar") || (mute_g1 && mute_g2);
+    let mute_g3 = muted.contains("guitar3");
+    let mute_guitar_all = muted.contains("guitar") || (mute_g1 && mute_g2 && (!muted.contains("guitar3") || mute_g3));
     let mute_piano = muted.contains("keys");
     let mute_other = muted.contains("violin")
         || muted.contains("flute")
@@ -336,7 +338,7 @@ pub fn render_mix(
     if !muted_melodic.is_empty() {
         for n in &data.notes {
             let matches = muted_melodic.contains(n.instrument.as_str())
-                || (muted.contains("guitar") && (n.instrument == "guitar1" || n.instrument == "guitar2"));
+                || (muted.contains("guitar") && matches!(n.instrument.as_str(), "guitar1" | "guitar2" | "guitar3"));
             if !matches {
                 continue;
             }

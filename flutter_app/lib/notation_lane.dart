@@ -270,7 +270,7 @@ class NotationLanePainter extends CustomPainter {
   /// The note lit (sounding under the play line), -1 when none.
   int get current => switch (instrument) {
     'all' => p.noteAt(clock.highlight),
-    'guitar' || 'guitar1' || 'guitar2' => p.tabNoteAt(p.tabFor(instrument), p.inTalkFor(instrument), clock.highlight),
+    'guitar' || 'guitar1' || 'guitar2' || 'guitar3' => p.tabNoteAt(p.tabFor(instrument), p.inTalkFor(instrument), clock.highlight),
     'violin' => p.violinNoteAt(clock.highlight),
     'bass' => p.bassNoteAt(clock.highlight),
     _ => p.melodyNoteAt(p.melodyFor(instrument), clock.highlight),
@@ -300,7 +300,7 @@ class NotationLanePainter extends CustomPainter {
 
   int _noteCount() => switch (instrument) {
     'all' => p.tab.length,
-    'guitar' || 'guitar1' || 'guitar2' => p.tabFor(instrument).length,
+    'guitar' || 'guitar1' || 'guitar2' || 'guitar3' => p.tabFor(instrument).length,
     'violin' => p.violinNotes.length,
     'bass' => p.bassTab.length,
     _ => p.melodyFor(instrument).length,
@@ -314,7 +314,7 @@ class NotationLanePainter extends CustomPainter {
       playable: p.tab[i].isPlayable,
       talk: i < p.inTalk.length && p.inTalk[i],
     ),
-    'guitar' || 'guitar1' || 'guitar2' => () {
+    'guitar' || 'guitar1' || 'guitar2' || 'guitar3' => () {
       final list = p.tabFor(instrument);
       final talks = p.inTalkFor(instrument);
       final n = list[i];

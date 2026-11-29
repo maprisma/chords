@@ -136,12 +136,13 @@ class TimelineSpan {
 }
 
 /// Human-readable translated name of a timeline instrument id
-/// (`all`, `guitar`, `guitar1`, `guitar2`, `violin`, `saxophone`, `trumpet`, `flute`, `keys`, `bass`, `lead`).
+/// (`all`, `guitar`, `guitar1`, `guitar2`, `guitar3`, `violin`, `saxophone`, `trumpet`, `flute`, `keys`, `bass`, `lead`).
 String instrumentDisplayName(String id) => switch (id) {
   'all' => tr('All'),
   'guitar' => tr('Guitar'),
   'guitar1' => tr('Guitar 1'),
   'guitar2' => tr('Guitar 2'),
+  'guitar3' => tr('Guitar 3'),
   'violin' => tr('Violin'),
   'saxophone' => tr('Saxophone'),
   'trumpet' => tr('Trumpet'),
@@ -152,8 +153,8 @@ String instrumentDisplayName(String id) => switch (id) {
   _ => tr('Lead'),
 };
 
-/// Whether a timeline instrument id is a 6-string guitar voice (`guitar`, `guitar1`, `guitar2`).
-bool isGuitarInstrument(String id) => id == 'guitar' || id == 'guitar1' || id == 'guitar2';
+/// Whether a timeline instrument id is a 6-string guitar voice (`guitar`, `guitar1`, `guitar2`, `guitar3`).
+bool isGuitarInstrument(String id) => id == 'guitar' || id == 'guitar1' || id == 'guitar2' || id == 'guitar3';
 
 SheetResult computeSheet(Song base, SheetOptions o) {
   // the sheet without the recording's timeline (that one sounds; it is mapped below)
@@ -184,8 +185,8 @@ class ChordsModel extends ChangeNotifier {
     showBassLane = s['timeline_bass'] != false;
     showDrumsLane = s['timeline_drums'] != false;
     timelineSplit = s['timeline_split'] == true;
-    final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 0.0;
-    timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 0.0;
+    final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 4.0;
+    timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 4.0;
     final rawOrder = s['timeline_lane_order'];
     if (rawOrder is List) {
       laneOrder = [for (final x in rawOrder) if (x is String && x.isNotEmpty) x];
@@ -902,7 +903,7 @@ class ChordsModel extends ChangeNotifier {
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 9)));
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 10)));
     final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
@@ -1018,10 +1019,10 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s; persisted).
+  /// The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s; persisted, default 4 s).
   static const timelineZooms = [0.0, 2.0, 4.0, 8.0, 16.0];
   static const double liveWindowSeconds = 1.0;
-  double timelineSeconds = 0.0;
+  double timelineSeconds = 4.0;
   double get effectiveTimelineSeconds => timelineSeconds <= 0 ? liveWindowSeconds : timelineSeconds;
 
   /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).

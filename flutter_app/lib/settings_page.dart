@@ -133,7 +133,7 @@ class ChordsSettingsPage extends StatelessWidget {
                     key: const ValueKey('settings-timeline-interval'),
                     title: tr('Timeline interval'),
                     description: tr('Time span shown across the Practice timeline lanes (Live = 0 s).'),
-                    value: const {0, 2, 4, 8, 16}.contains(settings['timeline_seconds']) ? settings['timeline_seconds'] as int : 0,
+                    value: const {0, 2, 4, 8, 16}.contains(settings['timeline_seconds']) ? settings['timeline_seconds'] as int : 4,
                     choices: [
                       (0, tr('Live (0 s)')),
                       (2, trf('{0} s', [2])),

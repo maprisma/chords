@@ -69,7 +69,7 @@ class _AskAiPageState extends State<AskAiPage> {
 
   String _initialInstrument() {
     final s = widget.model.soloInstrument;
-    if (s == 'guitar1' || s == 'guitar2') return 'guitar';
+    if (s == 'guitar1' || s == 'guitar2' || s == 'guitar3') return 'guitar';
     return askAiInstruments.contains(s) ? s : 'all';
   }
 

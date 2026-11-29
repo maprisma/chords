@@ -781,14 +781,14 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       'violin' => p.violinNotes.isEmpty,
       'bass' => p.bassTab.isEmpty,
       'drums' => p.drums.isEmpty,
-      'all' || 'guitar' || 'guitar1' || 'guitar2' => p.tabFor(inst).isEmpty,
+      'all' || 'guitar' || 'guitar1' || 'guitar2' || 'guitar3' => p.tabFor(inst).isEmpty,
       _ => p.melodyFor(inst).isEmpty,
     };
     double minHeightFor(String inst) => switch (inst) {
       'violin' => ViolinLanePainter.minHeight(scaler),
       'bass' => BassLanePainter.minHeight(scaler),
       'drums' => DrumsLanePainter.minHeight(scaler),
-      'all' || 'guitar' || 'guitar1' || 'guitar2' => SoloLanePainter.minHeight(scaler),
+      'all' || 'guitar' || 'guitar1' || 'guitar2' || 'guitar3' => SoloLanePainter.minHeight(scaler),
       _ => KeysLanePainter.minHeight(scaler),
     };
     final fretStyle = text.labelMedium!.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]);
@@ -824,7 +824,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         snareLabel: tr('Snare'),
         kickLabel: tr('Kick'),
       ),
-      'all' || 'guitar' || 'guitar1' || 'guitar2' => SoloLanePainter(
+      'all' || 'guitar' || 'guitar1' || 'guitar2' || 'guitar3' => SoloLanePainter(
         clock: clock,
         seconds: seconds,
         scheme: scheme,

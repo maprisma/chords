@@ -89,6 +89,7 @@ pub enum SoloInstrument {
     Guitar,
     Guitar1,
     Guitar2,
+    Guitar3,
     Violin,
     Saxophone,
     Trumpet,
@@ -159,7 +160,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 9;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 10;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
@@ -450,6 +451,18 @@ pub fn transcribe_with_context(
     let fm = frames.iter().map(|f| f.flux).sum::<f32>() / n.max(1) as f32;
     let fsd = (frames.iter().map(|f| (f.flux - fm).powi(2)).sum::<f32>() / n.max(1) as f32).sqrt().max(1e-9);
 
+    // Ensemble/band mixes (drums/percussion/bass playing under the lead) constantly produce
+    // competing harmonic salience peaks and raise global onset-flux variance; relax voicing
+    // prominence, fast-run split window, and onset/fade gates while keeping solo-guitar
+    // chord-rejection thresholds untouched when no rhythm section is present.
+    let band_mix = tag.is_some_and(|t| t.allows_drums() || t.allows_bass());
+    let prom_on = if band_mix { 1.32 } else { PROM_ON };
+    let prom_off = if band_mix { 1.12 } else { PROM_OFF };
+    let split_frames = if band_mix { frames_for(60) } else { SPLIT_FRAMES };
+    let onset_z = if band_mix { 2.2 } else { ONSET_Z };
+    let fade_ratio = if band_mix { 0.55 } else { FADE_RATIO };
+    let min_conf = if band_mix { 0.14 } else { MIN_CONFIDENCE };
+
     // Voicing with hysteresis.
     let prom = |f: &Frame| -> f32 {
         let Some(b) = f.cands.first() else { return 0.0 };
@@ -462,7 +475,7 @@ pub fn transcribe_with_context(
     let mut on = false;
     for (t, f) in frames.iter().enumerate() {
         let p = prom(f);
-        on = if on { p >= PROM_OFF } else { p >= PROM_ON };
+        on = if on { p >= prom_off } else { p >= prom_on };
         voiced[t] = on;
     }
     // Runs of voiced frames.
@@ -535,10 +548,10 @@ pub fn transcribe_with_context(
             let lo = s.max(t.saturating_sub(frames_for(400)));
             let mut win: Vec<f32> = pitch[lo..t].to_vec();
             let refp = median(&mut win);
-            let moved = (t..(t + SPLIT_FRAMES).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
-                && t + SPLIT_FRAMES <= b;
+            let moved = (t..(t + split_frames).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
+                && t + split_frames <= b;
             let z = (frames[t].flux - fm) / fsd;
-            let onset = z > ONSET_Z
+            let onset = z > onset_z
                 && frames[t].flux >= frames[t - 1].flux
                 && frames[t].flux >= frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
                 && len >= MIN_NOTE_FRAMES;
@@ -566,7 +579,7 @@ pub fn transcribe_with_context(
         let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
         // A pitch change without a new attack, clearly weaker than the note
         // before it: the note faded and the accompaniment shows through.
-        let faded = !rw.attacked && rw.a == prev_end && peak < FADE_RATIO * prev_loud;
+        let faded = !rw.attacked && rw.a == prev_end && peak < fade_ratio * prev_loud;
         if !faded {
             prev_loud = peak;
         }
@@ -596,7 +609,7 @@ pub fn transcribe_with_context(
         let midi = med.round();
         let conf = (rw.a..rw.b).map(|t| ((prom(&frames[t]) - 1.0) / 1.5).clamp(0.0, 1.0)).sum::<f32>()
             / (rw.b - rw.a) as f32;
-        if conf < MIN_CONFIDENCE {
+        if conf < min_conf {
             continue;
         }
         let vel = (rw.a..rw.b).map(|t| frames[t].loud).fold(0.0f32, f32::max) / loud_ref;
@@ -736,6 +749,32 @@ pub fn transcribe_with_context(
         cancel,
     );
     recover_keys_accompaniment(
+        &mut notes,
+        &all_peaks,
+        &louds,
+        &fluxes,
+        tuning,
+        &table,
+        rate,
+        loud_ref,
+        fm,
+        fsd,
+        cancel,
+    );
+    recover_second_guitar(
+        &mut notes,
+        &all_peaks,
+        &louds,
+        &fluxes,
+        tuning,
+        &table,
+        rate,
+        loud_ref,
+        fm,
+        fsd,
+        cancel,
+    );
+    recover_third_guitar(
         &mut notes,
         &all_peaks,
         &louds,
@@ -2126,7 +2165,7 @@ fn recover_treble_voice(
             }
             let is_guitar = matches!(
                 p.instrument,
-                None | Some(SoloInstrument::Guitar | SoloInstrument::Guitar1 | SoloInstrument::Guitar2)
+                None | Some(SoloInstrument::Guitar | SoloInstrument::Guitar1 | SoloInstrument::Guitar2 | SoloInstrument::Guitar3)
             );
             if !is_guitar {
                 // Already emitted as a treble solo instrument in the primary pass.
@@ -2597,8 +2636,643 @@ fn recover_keys_accompaniment(
     }
 }
 
-/// Splits Guitar phrases into `Guitar1` and `Guitar2` only when two cleanly separated guitar
-/// timbre or stereo-pan clusters exist (strict separation & size gates prevent splitting a single guitarist).
+/// When a dual-guitar recording (`Guitar1` + `Guitar2`, e.g. Paco de Lucía's *Entre dos aguas* or
+/// *Lotus Feet* duet) has both guitars playing simultaneously, the monophonic pass only tracks the
+/// louder lead voice (`Guitar1`). Subtract `Guitar1`'s active fundamental and harmonics (`k = 1..=6`)
+/// from the STFT peaks during `Guitar1` notes and recover the simultaneous `Guitar2` voice.
+fn recover_second_guitar(
+    notes: &mut Vec<Note>,
+    all_peaks: &[Vec<Peak>],
+    louds: &[f32],
+    fluxes: &[f32],
+    tuning: f32,
+    table: &[f32; 65],
+    rate: u32,
+    loud_ref: f32,
+    fm: f32,
+    fsd: f32,
+    cancel: &AtomicBool,
+) {
+    if all_peaks.is_empty() || cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let g1_cnt = notes.iter().filter(|n| !n.speech && n.instrument == Some(SoloInstrument::Guitar1)).count();
+    let g2_cnt = notes.iter().filter(|n| !n.speech && n.instrument == Some(SoloInstrument::Guitar2)).count();
+    if g1_cnt == 0 || g2_cnt == 0 {
+        return;
+    }
+
+    let n_frames = all_peaks.len();
+    let frame_of = |t_s: f64| -> usize {
+        (((t_s * rate as f64) - (N as f64 * 0.5)) / HOP as f64)
+            .round()
+            .clamp(0.0, n_frames as f64) as usize
+    };
+    let time = |t: usize| (t * HOP + N / 2) as f64 / rate as f64;
+
+    let mut has_g2 = vec![false; n_frames];
+    let mut is_speech_frame = vec![false; n_frames];
+    let mut lead_f0 = vec![0.0f32; n_frames];
+    for note in notes.iter() {
+        let a = frame_of(note.start).min(n_frames);
+        let b = frame_of(note.end).min(n_frames);
+        if note.speech {
+            for f in &mut is_speech_frame[a..b] {
+                *f = true;
+            }
+            continue;
+        }
+        if note.instrument == Some(SoloInstrument::Guitar2) {
+            for f in &mut has_g2[a..b] {
+                *f = true;
+            }
+        } else if note.instrument == Some(SoloInstrument::Guitar1) {
+            let f0 = 440.0 * 2.0f32.powf((note.midi as f32 + (note.cents as f32) / 100.0 + tuning - 69.0) / 12.0);
+            for slot in &mut lead_f0[a..b] {
+                if *slot == 0.0 {
+                    *slot = f0;
+                }
+            }
+        }
+    }
+
+    const G2_MIN_HZ: f32 = 110.0; // A2 (above electric bass fundamentals while catching guitar body/mid notes)
+    const G2_MAX_HZ: f32 = 3000.0;
+    const G2_MIN_MIDI: f32 = 45.0; // A2
+    const G2_MAX_MIDI: f32 = 79.0; // G5
+
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    let chunk = n_frames.div_ceil(threads).max(1);
+    let parts: Vec<Vec<Frame>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = all_peaks
+            .chunks(chunk)
+            .enumerate()
+            .map(|(ci, ps)| {
+                let has_g2 = &has_g2;
+                let is_speech_frame = &is_speech_frame;
+                let lead_f0 = &lead_f0;
+                sc.spawn(move || {
+                    let mut sal = vec![0.0f32; N_BINS];
+                    let mut residual = Vec::with_capacity(24);
+                    let mut out = Vec::with_capacity(ps.len());
+                    for (j, peaks) in ps.iter().enumerate() {
+                        let i = ci * chunk + j;
+                        if j % 256 == 0 && cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if has_g2[i] || is_speech_frame[i] || lead_f0[i] <= 0.0 {
+                            out.push(Frame { cands: Vec::new(), rival: 0.0, loud: louds[i], flux: fluxes[i] });
+                            continue;
+                        }
+                        let lf = lead_f0[i];
+                        residual.clear();
+                        for &pk in peaks {
+                            if pk.freq < G2_MIN_HZ || pk.freq > G2_MAX_HZ {
+                                continue;
+                            }
+                            let mut is_lead_partial = false;
+                            for k in 1..=6 {
+                                let target = lf * k as f32;
+                                if target > G2_MAX_HZ * 1.1 {
+                                    break;
+                                }
+                                if (pk.freq / target - 1.0).abs() <= 0.042 {
+                                    is_lead_partial = true;
+                                    break;
+                                }
+                            }
+                            if !is_lead_partial {
+                                residual.push(pk);
+                            }
+                        }
+                        if residual.is_empty() {
+                            out.push(Frame { cands: Vec::new(), rival: 0.0, loud: louds[i], flux: fluxes[i] });
+                            continue;
+                        }
+                        salience_band(&residual, G2_MIN_HZ, G2_MIN_MIDI, tuning, table, &mut sal);
+                        let mut c: Vec<(f32, f32)> = candidates(&sal)
+                            .into_iter()
+                            .filter(|&(m, _)| (G2_MIN_MIDI..=G2_MAX_MIDI).contains(&m))
+                            .collect();
+                        let rival = c
+                            .first()
+                            .map(|best| c.iter().skip(1).filter(|o| !related(o.0, best.0)).map(|o| o.1).fold(0.0, f32::max))
+                            .unwrap_or(0.0);
+                        c.truncate(CANDIDATES);
+                        out.push(Frame { cands: c, rival, loud: louds[i], flux: fluxes[i] });
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let g_frames: Vec<Frame> = parts.into_iter().flatten().collect();
+    if g_frames.len() != n_frames {
+        return;
+    }
+
+    let mut best_sals: Vec<f32> = g_frames.iter().filter_map(|f| f.cands.first().map(|c| c.1)).collect();
+    if best_sals.len() < MIN_RUN_FRAMES {
+        return;
+    }
+    let g_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
+
+    const G2_LOUD_MIN: f32 = 0.24;
+    const G2_PROM_ON: f32 = 1.24;
+    const G2_PROM_OFF: f32 = 1.10;
+    const G2_MIN_CONF: f32 = 0.14;
+
+    let g_prom = |f: &Frame| -> f32 {
+        let Some(b) = f.cands.first() else { return 0.0 };
+        if b.1 < G2_LOUD_MIN * g_s_ref || f.loud < LOUD_MIN * loud_ref {
+            return 0.0;
+        }
+        b.1 / f.rival.max(0.06 * g_s_ref)
+    };
+    let mut voiced = vec![false; n_frames];
+    let mut on = false;
+    for (t, f) in g_frames.iter().enumerate() {
+        let p = g_prom(f);
+        on = if on { p >= G2_PROM_OFF } else { p >= G2_PROM_ON };
+        voiced[t] = on;
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut t = 0;
+    while t < n_frames {
+        if voiced[t] {
+            let s = t;
+            while t < n_frames && voiced[t] {
+                t += 1;
+            }
+            if t - s >= MIN_RUN_FRAMES {
+                runs.push((s, t));
+            }
+        } else {
+            t += 1;
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+
+    let mut pitch = vec![f32::NAN; n_frames];
+    let mut psal = vec![0.0f32; n_frames];
+    for &(a, b) in &runs {
+        let mut cost: Vec<f32> = g_frames[a].cands.iter().map(|c| -(c.1 / g_frames[a].cands[0].1).ln()).collect();
+        let mut back: Vec<Vec<usize>> = vec![Vec::new(); b - a];
+        for t in a + 1..b {
+            let cur = &g_frames[t].cands;
+            let prevc = &g_frames[t - 1].cands;
+            let top = cur[0].1;
+            let mut next = vec![0.0f32; cur.len()];
+            back[t - a] = vec![0; cur.len()];
+            for (j, c) in cur.iter().enumerate() {
+                let em = -(c.1 / top).ln();
+                let (k, v) = prevc
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (k, cost[k] + JUMP_COST * (c.0 - p.0).abs().min(24.0)))
+                    .fold((0, f32::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc });
+                next[j] = v + em;
+                back[t - a][j] = k;
+            }
+            cost = next;
+        }
+        let mut j = cost.iter().enumerate().fold((0, f32::INFINITY), |acc, (i, v)| if *v < acc.1 { (i, *v) } else { acc }).0;
+        for t in (a..b).rev() {
+            pitch[t] = g_frames[t].cands[j].0;
+            psal[t] = g_frames[t].cands[j].1;
+            if t > a {
+                j = back[t - a][j];
+            }
+        }
+    }
+
+    let split_f = frames_for(60);
+    struct GRaw {
+        a: usize,
+        b: usize,
+        attacked: bool,
+    }
+    let mut raws: Vec<GRaw> = Vec::new();
+    for &(a, b) in &runs {
+        let mut s = a;
+        let mut attacked = true;
+        let mut t = a + 1;
+        while t < b {
+            let len = t - s;
+            let lo = s.max(t.saturating_sub(frames_for(360)));
+            let mut win: Vec<f32> = pitch[lo..t].to_vec();
+            let refp = median(&mut win);
+            let moved = (t..(t + split_f).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
+                && t + split_f <= b;
+            let z = (g_frames[t].flux - fm) / fsd;
+            let onset = z > 2.4
+                && g_frames[t].flux >= g_frames[t - 1].flux
+                && g_frames[t].flux >= g_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
+                && len >= MIN_NOTE_FRAMES;
+            if moved || onset {
+                raws.push(GRaw { a: s, b: t, attacked });
+                s = t;
+                attacked = onset;
+            }
+            t += 1;
+        }
+        raws.push(GRaw { a: s, b, attacked });
+    }
+
+    let overlap_s = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)).max(0.0);
+    let mut added: Vec<Note> = Vec::new();
+    let mut prev_loud = 0.0f32;
+    let mut prev_end = 0usize;
+    for rw in raws {
+        let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
+        let faded = !rw.attacked && rw.a == prev_end && peak < 0.60 * prev_loud;
+        if !faded {
+            prev_loud = peak;
+        }
+        prev_end = rw.b;
+        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+            continue;
+        }
+        let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
+        let med = median(&mut ps);
+        let midi = med.round() as i32;
+        if midi < G2_MIN_MIDI as i32 || midi > G2_MAX_MIDI as i32 {
+            continue;
+        }
+        let conf = (rw.a..rw.b).map(|t| ((g_prom(&g_frames[t]) - 1.0) / 1.2).clamp(0.0, 1.0)).sum::<f32>()
+            / (rw.b - rw.a) as f32;
+        if conf < G2_MIN_CONF {
+            continue;
+        }
+        let start = r3(time(rw.a));
+        let end = r3(time(rw.b));
+        let dur = (end - start).max(1e-6);
+        let skip = notes.iter().filter(|p| p.end > start && p.start < end).any(|p| {
+            let ov = overlap_s(start, end, p.start, p.end);
+            if ov <= 0.0 {
+                return false;
+            }
+            if p.speech || p.instrument == Some(SoloInstrument::Guitar2) {
+                return ov >= 0.35 * dur;
+            }
+            ov >= 0.50 * dur && (midi - p.midi).abs() % 12 == 0
+        });
+        if skip {
+            continue;
+        }
+        let vel = (rw.a..rw.b).map(|t| g_frames[t].loud).fold(0.0f32, f32::max) / loud_ref;
+        added.push(Note {
+            start,
+            end,
+            midi,
+            cents: ((med - midi as f32) * 100.0).round() as f64,
+            velocity: r3((vel * 0.85).clamp(0.15, 1.0) as f64),
+            confidence: r3(conf as f64),
+            instrument: Some(SoloInstrument::Guitar2),
+            speech: false,
+            base: pitch[rw.a].round() as i32,
+            bent: false,
+        });
+    }
+
+    if !added.is_empty() {
+        notes.extend(added);
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.midi.cmp(&b.midi)));
+    }
+}
+
+/// When a triple-guitar recording (`Guitar1` + `Guitar2` + `Guitar3`, e.g. a 3-guitar live trio)
+/// has all three guitars playing simultaneously, subtract active `Guitar1` and `Guitar2` partials
+/// (`k = 1..=5`) and recover simultaneous `Guitar3` notes.
+fn recover_third_guitar(
+    notes: &mut Vec<Note>,
+    all_peaks: &[Vec<Peak>],
+    louds: &[f32],
+    fluxes: &[f32],
+    tuning: f32,
+    table: &[f32; 65],
+    rate: u32,
+    loud_ref: f32,
+    fm: f32,
+    fsd: f32,
+    cancel: &AtomicBool,
+) {
+    if all_peaks.is_empty() || cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let g3_cnt = notes.iter().filter(|n| !n.speech && n.instrument == Some(SoloInstrument::Guitar3)).count();
+    let other_cnt = notes
+        .iter()
+        .filter(|n| !n.speech && matches!(n.instrument, Some(SoloInstrument::Guitar1 | SoloInstrument::Guitar2)))
+        .count();
+    if g3_cnt == 0 || other_cnt == 0 {
+        return;
+    }
+
+    let n_frames = all_peaks.len();
+    let frame_of = |t_s: f64| -> usize {
+        (((t_s * rate as f64) - (N as f64 * 0.5)) / HOP as f64)
+            .round()
+            .clamp(0.0, n_frames as f64) as usize
+    };
+    let time = |t: usize| (t * HOP + N / 2) as f64 / rate as f64;
+
+    let mut has_g3 = vec![false; n_frames];
+    let mut is_speech_frame = vec![false; n_frames];
+    let mut active_f0s: Vec<[f32; 2]> = vec![[0.0; 2]; n_frames];
+    for note in notes.iter() {
+        let a = frame_of(note.start).min(n_frames);
+        let b = frame_of(note.end).min(n_frames);
+        if note.speech {
+            for f in &mut is_speech_frame[a..b] {
+                *f = true;
+            }
+            continue;
+        }
+        if note.instrument == Some(SoloInstrument::Guitar3) {
+            for f in &mut has_g3[a..b] {
+                *f = true;
+            }
+        } else if matches!(note.instrument, Some(SoloInstrument::Guitar1 | SoloInstrument::Guitar2)) {
+            let f0 = 440.0 * 2.0f32.powf((note.midi as f32 + (note.cents as f32) / 100.0 + tuning - 69.0) / 12.0);
+            for slot in &mut active_f0s[a..b] {
+                if slot[0] == 0.0 {
+                    slot[0] = f0;
+                } else if slot[1] == 0.0 && (slot[0] - f0).abs() > 1.0 {
+                    slot[1] = f0;
+                }
+            }
+        }
+    }
+
+    const G3_MIN_HZ: f32 = 110.0;
+    const G3_MAX_HZ: f32 = 3000.0;
+    const G3_MIN_MIDI: f32 = 45.0;
+    const G3_MAX_MIDI: f32 = 79.0;
+
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    let chunk = n_frames.div_ceil(threads).max(1);
+    let parts: Vec<Vec<Frame>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = all_peaks
+            .chunks(chunk)
+            .enumerate()
+            .map(|(ci, ps)| {
+                let has_g3 = &has_g3;
+                let is_speech_frame = &is_speech_frame;
+                let active_f0s = &active_f0s;
+                sc.spawn(move || {
+                    let mut sal = vec![0.0f32; N_BINS];
+                    let mut residual = Vec::with_capacity(24);
+                    let mut out = Vec::with_capacity(ps.len());
+                    for (j, peaks) in ps.iter().enumerate() {
+                        let i = ci * chunk + j;
+                        if j % 256 == 0 && cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if has_g3[i] || is_speech_frame[i] || active_f0s[i][0] <= 0.0 {
+                            out.push(Frame { cands: Vec::new(), rival: 0.0, loud: louds[i], flux: fluxes[i] });
+                            continue;
+                        }
+                        let f0s = active_f0s[i];
+                        residual.clear();
+                        for &pk in peaks {
+                            if pk.freq < G3_MIN_HZ || pk.freq > G3_MAX_HZ {
+                                continue;
+                            }
+                            let mut is_other = false;
+                            for &lf in &f0s {
+                                if lf <= 0.0 {
+                                    continue;
+                                }
+                                for k in 1..=5 {
+                                    let target = lf * k as f32;
+                                    if target > G3_MAX_HZ * 1.1 {
+                                        break;
+                                    }
+                                    if (pk.freq / target - 1.0).abs() <= 0.042 {
+                                        is_other = true;
+                                        break;
+                                    }
+                                }
+                                if is_other {
+                                    break;
+                                }
+                            }
+                            if !is_other {
+                                residual.push(pk);
+                            }
+                        }
+                        if residual.is_empty() {
+                            out.push(Frame { cands: Vec::new(), rival: 0.0, loud: louds[i], flux: fluxes[i] });
+                            continue;
+                        }
+                        salience_band(&residual, G3_MIN_HZ, G3_MIN_MIDI, tuning, table, &mut sal);
+                        let mut c: Vec<(f32, f32)> = candidates(&sal)
+                            .into_iter()
+                            .filter(|&(m, _)| (G3_MIN_MIDI..=G3_MAX_MIDI).contains(&m))
+                            .collect();
+                        let rival = c
+                            .first()
+                            .map(|best| c.iter().skip(1).filter(|o| !related(o.0, best.0)).map(|o| o.1).fold(0.0, f32::max))
+                            .unwrap_or(0.0);
+                        c.truncate(CANDIDATES);
+                        out.push(Frame { cands: c, rival, loud: louds[i], flux: fluxes[i] });
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let g_frames: Vec<Frame> = parts.into_iter().flatten().collect();
+    if g_frames.len() != n_frames {
+        return;
+    }
+
+    let mut best_sals: Vec<f32> = g_frames.iter().filter_map(|f| f.cands.first().map(|c| c.1)).collect();
+    if best_sals.len() < MIN_RUN_FRAMES {
+        return;
+    }
+    let g_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
+
+    const G3_LOUD_MIN: f32 = 0.25;
+    const G3_PROM_ON: f32 = 1.26;
+    const G3_PROM_OFF: f32 = 1.12;
+    const G3_MIN_CONF: f32 = 0.15;
+
+    let g_prom = |f: &Frame| -> f32 {
+        let Some(b) = f.cands.first() else { return 0.0 };
+        if b.1 < G3_LOUD_MIN * g_s_ref || f.loud < LOUD_MIN * loud_ref {
+            return 0.0;
+        }
+        b.1 / f.rival.max(0.06 * g_s_ref)
+    };
+    let mut voiced = vec![false; n_frames];
+    let mut on = false;
+    for (t, f) in g_frames.iter().enumerate() {
+        let p = g_prom(f);
+        on = if on { p >= G3_PROM_OFF } else { p >= G3_PROM_ON };
+        voiced[t] = on;
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut t = 0;
+    while t < n_frames {
+        if voiced[t] {
+            let s = t;
+            while t < n_frames && voiced[t] {
+                t += 1;
+            }
+            if t - s >= MIN_RUN_FRAMES {
+                runs.push((s, t));
+            }
+        } else {
+            t += 1;
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+
+    let mut pitch = vec![f32::NAN; n_frames];
+    let mut psal = vec![0.0f32; n_frames];
+    for &(a, b) in &runs {
+        let mut cost: Vec<f32> = g_frames[a].cands.iter().map(|c| -(c.1 / g_frames[a].cands[0].1).ln()).collect();
+        let mut back: Vec<Vec<usize>> = vec![Vec::new(); b - a];
+        for t in a + 1..b {
+            let cur = &g_frames[t].cands;
+            let prevc = &g_frames[t - 1].cands;
+            let top = cur[0].1;
+            let mut next = vec![0.0f32; cur.len()];
+            back[t - a] = vec![0; cur.len()];
+            for (j, c) in cur.iter().enumerate() {
+                let em = -(c.1 / top).ln();
+                let (k, v) = prevc
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (k, cost[k] + JUMP_COST * (c.0 - p.0).abs().min(24.0)))
+                    .fold((0, f32::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc });
+                next[j] = v + em;
+                back[t - a][j] = k;
+            }
+            cost = next;
+        }
+        let mut j = cost.iter().enumerate().fold((0, f32::INFINITY), |acc, (i, v)| if *v < acc.1 { (i, *v) } else { acc }).0;
+        for t in (a..b).rev() {
+            pitch[t] = g_frames[t].cands[j].0;
+            psal[t] = g_frames[t].cands[j].1;
+            if t > a {
+                j = back[t - a][j];
+            }
+        }
+    }
+
+    let split_f = frames_for(60);
+    struct G3Raw {
+        a: usize,
+        b: usize,
+        attacked: bool,
+    }
+    let mut raws: Vec<G3Raw> = Vec::new();
+    for &(a, b) in &runs {
+        let mut s = a;
+        let mut attacked = true;
+        let mut t = a + 1;
+        while t < b {
+            let len = t - s;
+            let lo = s.max(t.saturating_sub(frames_for(360)));
+            let mut win: Vec<f32> = pitch[lo..t].to_vec();
+            let refp = median(&mut win);
+            let moved = (t..(t + split_f).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
+                && t + split_f <= b;
+            let z = (g_frames[t].flux - fm) / fsd;
+            let onset = z > 2.4
+                && g_frames[t].flux >= g_frames[t - 1].flux
+                && g_frames[t].flux >= g_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
+                && len >= MIN_NOTE_FRAMES;
+            if moved || onset {
+                raws.push(G3Raw { a: s, b: t, attacked });
+                s = t;
+                attacked = onset;
+            }
+            t += 1;
+        }
+        raws.push(G3Raw { a: s, b, attacked });
+    }
+
+    let overlap_s = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)).max(0.0);
+    let mut added: Vec<Note> = Vec::new();
+    let mut prev_loud = 0.0f32;
+    let mut prev_end = 0usize;
+    for rw in raws {
+        let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
+        let faded = !rw.attacked && rw.a == prev_end && peak < 0.60 * prev_loud;
+        if !faded {
+            prev_loud = peak;
+        }
+        prev_end = rw.b;
+        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+            continue;
+        }
+        let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
+        let med = median(&mut ps);
+        let midi = med.round() as i32;
+        if midi < G3_MIN_MIDI as i32 || midi > G3_MAX_MIDI as i32 {
+            continue;
+        }
+        let conf = (rw.a..rw.b).map(|t| ((g_prom(&g_frames[t]) - 1.0) / 1.2).clamp(0.0, 1.0)).sum::<f32>()
+            / (rw.b - rw.a) as f32;
+        if conf < G3_MIN_CONF {
+            continue;
+        }
+        let start = r3(time(rw.a));
+        let end = r3(time(rw.b));
+        let dur = (end - start).max(1e-6);
+        let skip = notes.iter().filter(|p| p.end > start && p.start < end).any(|p| {
+            let ov = overlap_s(start, end, p.start, p.end);
+            if ov <= 0.0 {
+                return false;
+            }
+            if p.speech || p.instrument == Some(SoloInstrument::Guitar3) {
+                return ov >= 0.35 * dur;
+            }
+            ov >= 0.50 * dur && (midi - p.midi).abs() % 12 == 0
+        });
+        if skip {
+            continue;
+        }
+        let vel = (rw.a..rw.b).map(|t| g_frames[t].loud).fold(0.0f32, f32::max) / loud_ref;
+        added.push(Note {
+            start,
+            end,
+            midi,
+            cents: ((med - midi as f32) * 100.0).round() as f64,
+            velocity: r3((vel * 0.85).clamp(0.15, 1.0) as f64),
+            confidence: r3(conf as f64),
+            instrument: Some(SoloInstrument::Guitar3),
+            speech: false,
+            base: pitch[rw.a].round() as i32,
+            bent: false,
+        });
+    }
+
+    if !added.is_empty() {
+        notes.extend(added);
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.midi.cmp(&b.midi)));
+    }
+}
+
+/// Splits Guitar phrases into `Guitar1`, `Guitar2`, and (for 3-guitar trios) `Guitar3` only when
+/// cleanly separated guitar timbre or stereo-pan clusters exist (strict separation & size gates
+/// prevent over-splitting a single or dual guitarist).
 fn split_multiple_guitars(
     notes: &mut [Note],
     timbres: &[NoteTimbre],
@@ -2687,6 +3361,143 @@ fn split_multiple_guitars(
     let dist2 = |a: [f32; 4], b: [f32; 4]| {
         (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2) + (a[3] - b[3]).powi(2)
     };
+
+    // First try a strict 3-cluster split (Guitar 1 / Guitar 2 / Guitar 3, e.g. 3-guitar L/C/R live trio).
+    if gph.len() >= 6 && total_notes >= 60 {
+        let mut order: Vec<usize> = (0..gph.len()).collect();
+        order.sort_by(|&a, &b| score(&gph[a]).total_cmp(&score(&gph[b])));
+        let mut cen = [
+            gph[order[0]].feat,
+            gph[order[order.len() / 2]].feat,
+            gph[order[order.len() - 1]].feat,
+        ];
+        let mut assign3 = vec![0usize; gph.len()];
+        let mut ok3 = true;
+        for _ in 0..12 {
+            let mut changed = false;
+            for (i, p) in gph.iter().enumerate() {
+                let mut best_c = 0usize;
+                let mut best_d = dist2(p.feat, cen[0]);
+                for c in 1..3 {
+                    let d = dist2(p.feat, cen[c]);
+                    if d < best_d {
+                        best_d = d;
+                        best_c = c;
+                    }
+                }
+                if assign3[i] != best_c {
+                    assign3[i] = best_c;
+                    changed = true;
+                }
+            }
+            let mut s = [[0.0f32; 4]; 3];
+            let mut w = [0.0f32; 3];
+            for (i, p) in gph.iter().enumerate() {
+                let cl = assign3[i];
+                let pw = p.dur.max(0.1);
+                w[cl] += pw;
+                for d in 0..4 {
+                    s[cl][d] += p.feat[d] * pw;
+                }
+            }
+            if w.iter().any(|&x| x <= 0.0) {
+                ok3 = false;
+                break;
+            }
+            for c in 0..3 {
+                for d in 0..4 {
+                    cen[c][d] = s[c][d] / w[c];
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if ok3 {
+            let mut cnt3 = [0usize; 3];
+            let mut ph3 = [0usize; 3];
+            let mut dur3 = [0.0f32; 3];
+            let mut u3 = [0.0f32; 3];
+            let mut s3 = [0.0f32; 3];
+            let mut p3 = [0.0f32; 3];
+            let mut intra3 = 0.0f32;
+            let mut tot_w3 = 0.0f32;
+            for (i, p) in gph.iter().enumerate() {
+                let cl = assign3[i];
+                cnt3[cl] += p.count;
+                ph3[cl] += 1;
+                dur3[cl] += p.dur;
+                u3[cl] += p.upper * p.dur;
+                s3[cl] += p.sustain * p.dur;
+                p3[cl] += p.pan * p.dur;
+                intra3 += dist2(p.feat, cen[cl]).sqrt() * p.dur;
+                tot_w3 += p.dur;
+            }
+            let size_ok = (0..3).all(|c| cnt3[c] >= 18 && dur3[c] >= 3.5 && ph3[c] >= 2);
+            if size_ok {
+                let mu = [u3[0] / dur3[0], u3[1] / dur3[1], u3[2] / dur3[2]];
+                let ms = [s3[0] / dur3[0], s3[1] / dur3[1], s3[2] / dur3[2]];
+                let mp = [p3[0] / dur3[0], p3[1] / dur3[1], p3[2] / dur3[2]];
+                let pairs = [(0usize, 1usize), (1, 2), (0, 2)];
+                let min_inter = pairs.iter().map(|&(a, b)| dist2(cen[a], cen[b]).sqrt()).fold(f32::INFINITY, f32::min);
+                let all_pairs_distinct = pairs.iter().all(|&(a, b)| {
+                    (mp[a] - mp[b]).abs() >= 0.24 || (mu[a] - mu[b]).abs() >= 0.25 || (ms[a] - ms[b]).abs() >= 4.5
+                });
+                let mean_intra3 = intra3 / tot_w3.max(1e-6);
+                if all_pairs_distinct && min_inter >= 2.2 && mean_intra3 <= min_inter * 0.45 {
+                    let all_panned = pairs.iter().all(|&(a, b)| (mp[a] - mp[b]).abs() >= 0.24);
+                    let mut cl_order = [0usize, 1, 2];
+                    if all_panned {
+                        cl_order.sort_by(|&a, &b| mp[a].total_cmp(&mp[b]));
+                    } else {
+                        cl_order.sort_by(|&a, &b| cnt3[b].cmp(&cnt3[a]));
+                    }
+                    let tag_for = |cl: usize| {
+                        if cl == cl_order[0] {
+                            SoloInstrument::Guitar1
+                        } else if cl == cl_order[1] {
+                            SoloInstrument::Guitar2
+                        } else {
+                            SoloInstrument::Guitar3
+                        }
+                    };
+                    for (i, p) in gph.iter().enumerate() {
+                        let tag = tag_for(assign3[i]);
+                        for &idx in &phrases[p.pi] {
+                            if notes[idx].instrument == Some(SoloInstrument::Guitar) {
+                                notes[idx].instrument = Some(tag);
+                            }
+                        }
+                    }
+                    for (ph, &inst) in phrases.iter().zip(phrase_inst) {
+                        if inst != SoloInstrument::Guitar || ph.len() >= 3 {
+                            continue;
+                        }
+                        let (mut su, mut sm, mut ss, mut sp) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                        for &idx in ph {
+                            su += timbres[idx].upper_ratio.min(3.0);
+                            sm += timbres[idx].midi;
+                            ss += timbres[idx].sustain_db_s.clamp(-18.0, 2.0);
+                            sp += stereo_pans.get(idx).copied().unwrap_or(0.0);
+                        }
+                        let n = ph.len() as f32;
+                        let f = [(su / n) / 0.25, (sm / n) / 12.0, (ss / n) / 5.0, (sp / n) * 3.0];
+                        let best_c = (0..3)
+                            .min_by(|&a, &b| dist2(f, cen[a]).total_cmp(&dist2(f, cen[b])))
+                            .unwrap_or(0);
+                        let tag = tag_for(best_c);
+                        for &idx in ph {
+                            if notes[idx].instrument == Some(SoloInstrument::Guitar) {
+                                notes[idx].instrument = Some(tag);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     let mut c0 = gph[lo_i].feat;
     let mut c1 = gph[hi_i].feat;
     let mut assign = vec![0usize; gph.len()];
@@ -2804,10 +3615,11 @@ fn split_multiple_guitars(
     }
 }
 
-const ALL_SOLO_INSTRUMENTS: [SoloInstrument; 9] = [
+const ALL_SOLO_INSTRUMENTS: [SoloInstrument; 10] = [
     SoloInstrument::Guitar,
     SoloInstrument::Guitar1,
     SoloInstrument::Guitar2,
+    SoloInstrument::Guitar3,
     SoloInstrument::Violin,
     SoloInstrument::Saxophone,
     SoloInstrument::Trumpet,
@@ -2817,7 +3629,7 @@ const ALL_SOLO_INSTRUMENTS: [SoloInstrument; 9] = [
 ];
 
 fn dominant_instrument(notes: &[Note], start: f64, end: f64) -> Option<SoloInstrument> {
-    let mut totals: [(SoloInstrument, f64); 9] = ALL_SOLO_INSTRUMENTS.map(|i| (i, 0.0));
+    let mut totals: [(SoloInstrument, f64); 10] = ALL_SOLO_INSTRUMENTS.map(|i| (i, 0.0));
     for n in notes {
         if n.speech || n.start < start || n.start >= end {
             continue;
@@ -2839,7 +3651,7 @@ fn dominant_instrument(notes: &[Note], start: f64, end: f64) -> Option<SoloInstr
 }
 
 fn present_instruments(notes: &[Note]) -> Vec<SoloInstrument> {
-    let mut counts: [(SoloInstrument, usize); 9] = ALL_SOLO_INSTRUMENTS.map(|i| (i, 0));
+    let mut counts: [(SoloInstrument, usize); 10] = ALL_SOLO_INSTRUMENTS.map(|i| (i, 0));
     for n in notes {
         if n.speech {
             continue;
@@ -2853,12 +3665,13 @@ fn present_instruments(notes: &[Note]) -> Vec<SoloInstrument> {
         }
     }
     let mut out: Vec<(SoloInstrument, usize)> = counts.into_iter().filter(|(_, c)| *c > 0).collect();
-    // Sort by note count descending, keeping Guitar / Guitar1 first on ties.
+    // Sort by note count descending, keeping Guitar / Guitar1 / Guitar2 / Guitar3 first on ties.
     let rank = |i: SoloInstrument| match i {
         SoloInstrument::Guitar => 0,
         SoloInstrument::Guitar1 => 1,
         SoloInstrument::Guitar2 => 2,
-        _ => 3,
+        SoloInstrument::Guitar3 => 3,
+        _ => 4,
     };
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| rank(a.0).cmp(&rank(b.0))));
     out.into_iter().map(|(i, _)| i).collect()
@@ -3481,6 +4294,35 @@ mod tests {
         classify_solo_instruments(&mut dual, &dtb);
         let insts = present_instruments(&dual);
         assert!(insts.contains(&SoloInstrument::Guitar1) && insts.contains(&SoloInstrument::Guitar2), "{insts:?}");
+        assert!(!insts.contains(&SoloInstrument::Guitar3), "dual guitar must not split into 3: {insts:?}");
+
+        // 4. Three L/C/R stereo-panned guitars (trio) split cleanly into Guitar1 + Guitar2 + Guitar3.
+        let mut trio = Vec::new();
+        let mut ttb = Vec::new();
+        let mut tpans = Vec::new();
+        let configs = [
+            (-0.75f32, 46i32, 0.22f32), // Left guitar
+            (0.00f32, 57i32, 0.52f32),  // Center guitar
+            (0.75f32, 68i32, 0.85f32),  // Right guitar
+        ];
+        for (gi, &(pan, base_m, upper)) in configs.iter().enumerate() {
+            for ph in 0..3 {
+                for i in 0..10 {
+                    let t = (gi * 3 + ph) as f64 * 5.0 + i as f64 * 0.25;
+                    trio.push(Note { midi: base_m + (i % 5), ..note(t, t + 0.22) });
+                    ttb.push(mk_tb((base_m + (i % 5)) as f32, 0.22, 11.0, -10.0, 6.5, upper, 0.40, 0.35, 0.05, false));
+                    tpans.push(pan);
+                }
+            }
+        }
+        classify_solo_instruments_with_context(&mut trio, &ttb, None, &tpans);
+        let tinsts = present_instruments(&trio);
+        assert!(
+            tinsts.contains(&SoloInstrument::Guitar1)
+                && tinsts.contains(&SoloInstrument::Guitar2)
+                && tinsts.contains(&SoloInstrument::Guitar3),
+            "expected triple guitar split, got {tinsts:?}"
+        );
     }
 
     #[test]
