@@ -837,12 +837,18 @@ void main() {
     expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
     expect(find.byKey(const ValueKey('timeline-scroll')), findsOneWidget);
 
-    // Scroll down to verify lower cards become visible inside the scrollable timeline viewport.
+    // Scroll down to verify the whole lane page scrolls while the fixed bottom play line stays pinned!
     final beforeScrollY = tester.getTopLeft(find.byKey(const ValueKey('card-drums'))).dy;
+    final playYBefore = tester.getCenter(find.byKey(const ValueKey('practice-play'))).dy;
+    final seekYBefore = tester.getCenter(find.byKey(const ValueKey('practice-seek'))).dy;
+    expect((playYBefore - seekYBefore).abs(), lessThan(20));
+
     await tester.drag(find.byKey(const ValueKey('timeline-scroll')), const Offset(0, -300));
     await tester.pumpAndSettle();
     final afterScrollY = tester.getTopLeft(find.byKey(const ValueKey('card-drums'))).dy;
+    final playYAfter = tester.getCenter(find.byKey(const ValueKey('practice-play'))).dy;
     expect(afterScrollY, lessThan(beforeScrollY));
+    expect(playYAfter, closeTo(playYBefore, 1.0));
 
     // Select Violin -> shows Violin timeline only (hides Guitar, Keys, Bass, Drums).
     await tester.ensureVisible(find.byKey(const ValueKey('filter-inst-violin')));

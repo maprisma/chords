@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.1 (2026-11-29)
+
+Whole-page timeline scrolling, Drums & Bass lanes open by default, and a unified fixed bottom play bar that notices never obscure.
+
+- **Fixed Bottom Play Bar with Integrated Play Symbols (`practice_page.dart`, `home.dart`):**
+  - Placed Play/Pause, Restart, Previous, and Next chord controls directly onto the fixed bottom play line alongside the seek bar, tempo/speed selectors, A–B loop, and view switcher so the playback symbols stay pinned and visible at the bottom at all times.
+  - Raised floating `SnackBar` notifications above the fixed bottom bar on Practice so undo/info toasts never cover the playback buttons.
+- **Whole Timeline Lane Page Scrollable (`timeline_view.dart`):**
+  - Unified the entire Practice timeline page (controls, instrument lanes, and right sidebar dock) inside a single smooth `SingleChildScrollView` with an always-visible interactive scrollbar (eliminating competing nested scroll views and clipped cards).
+- **Drums & Bass Lanes Open by Default (`settings_store.dart`, `model.dart`):**
+  - Defaulted `timeline_drums` and `timeline_bass` to `true` so detected Drums and Bass timelines appear open immediately alongside Chords and melodic instruments; added `timeline_lane_order` validation to `SettingsStore`.
+
 ## 1.2.0 (2026-11-29)
 
 Accurate Piano/Saxophone/Bass/Drums recognition on non-guitar jazz ensembles (such as *Take Five*), Guitar/Piano chord diagram switch directly on the Chords timeline lane, and drag-and-drop lane reordering.

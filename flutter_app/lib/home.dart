@@ -184,6 +184,8 @@ class ChordsHomeState extends State<ChordsHome> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(16, 0, 16, section == Section.practice ? 76 : 16),
           content: Text(n.text),
           duration: n.action == null ? const Duration(seconds: 7) : const Duration(seconds: 12),
           showCloseIcon: true,

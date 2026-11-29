@@ -181,8 +181,8 @@ class ChordsModel extends ChangeNotifier {
     showChordsLane = s['timeline_chords'] != false;
     showSoloLane = s['timeline_solo'] != false;
     showNotationLane = s['timeline_notation'] != false;
-    showBassLane = s['timeline_bass'] == true;
-    showDrumsLane = s['timeline_drums'] == true;
+    showBassLane = s['timeline_bass'] != false;
+    showDrumsLane = s['timeline_drums'] != false;
     timelineSplit = s['timeline_split'] == true;
     final rawOrder = s['timeline_lane_order'];
     if (rawOrder is List) {

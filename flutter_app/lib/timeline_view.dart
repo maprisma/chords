@@ -273,178 +273,130 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       ),
     );
     final scaler = MediaQuery.textScalerOf(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final controlsH = controlsHeight(scaler);
-          final wide = box.maxWidth >= 620 * scaler.scale(1);
-          final rightControls = Row(
-            mainAxisSize: MainAxisSize.min,
+    return LayoutBuilder(
+      builder: (context, box) {
+        final innerW = max(200.0, box.maxWidth - AppSpace.lg * 2);
+        final innerH = max(0.0, box.maxHeight - AppSpace.md * 2);
+        final controlsH = controlsHeight(scaler);
+        final wide = innerW >= 620 * scaler.scale(1);
+        final rightControls = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            layoutToggle,
+            const SizedBox(width: AppSpace.sm),
+            zoom,
+          ],
+        );
+        final controls = SizedBox(
+          height: controlsH,
+          child: Row(
             children: [
-              layoutToggle,
-              const SizedBox(width: AppSpace.sm),
-              zoom,
-            ],
-          );
-          final controls = SizedBox(
-            height: controlsH,
-            child: Row(
-              children: [
-                if (p.isBand && wide) ...[
-                  Container(
-                    key: const ValueKey('band-badge'),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: .14),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: scheme.primary.withValues(alpha: .45)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.groups_outlined, size: 14, color: scheme.primary),
-                        const SizedBox(width: 4),
-                        Text(tr('Band'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
-                      ],
-                    ),
+              if (p.isBand && wide) ...[
+                Container(
+                  key: const ValueKey('band-badge'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: .14),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: scheme.primary.withValues(alpha: .45)),
                   ),
-                  const SizedBox(width: AppSpace.sm),
-                ],
-                if (wide) ...[
-                  Expanded(
-                    child: Text(
-                      tr('Drag the lanes to move through the song.'),
-                      style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: AppSpace.sm),
-                ],
-                Flexible(
-                  flex: wide ? 0 : 1,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(fit: BoxFit.scaleDown, child: rightControls),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.groups_outlined, size: 14, color: scheme.primary),
+                      const SizedBox(width: 4),
+                      Text(tr('Band'), style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700)),
+                    ],
                   ),
                 ),
+                const SizedBox(width: AppSpace.sm),
               ],
-            ),
-          );
-          final availH = max(0.0, box.maxHeight - controlsH - AppSpace.sm);
-          final wideDock = box.maxWidth >= 760 * scaler.scale(1) && availH >= 240;
-          final dockW = wideDock ? (box.maxWidth * .21).clamp(184.0, 224.0) : 0.0;
-          final lanesW = wideDock ? max(220.0, box.maxWidth - dockW - AppSpace.sm) : box.maxWidth;
-          final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
-          final compactFilterH = (!wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
-          final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
-          final (lanes, fits) = _lanes(context, lanesW, lanesAvailH, seconds, names, muted, radius, fontFamily);
-          final dock = _GuitarChordDock(
-            key: const ValueKey('timeline-guitar-dock'),
-            clock: clock,
-            model: m,
-            noteNames: widget.noteNames,
-            leftHanded: widget.leftHanded,
-            vertical: wideDock,
-          );
-          if (wideDock) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                controls,
-                const SizedBox(height: AppSpace.sm),
+              if (wide) ...[
                 Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                  child: Text(
+                    tr('Drag the lanes to move through the song.'),
+                    style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: AppSpace.sm),
+              ],
+              Flexible(
+                flex: wide ? 0 : 1,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(fit: BoxFit.scaleDown, child: rightControls),
+                ),
+              ),
+            ],
+          ),
+        );
+        final availH = max(0.0, innerH - controlsH - AppSpace.sm);
+        final wideDock = innerW >= 760 * scaler.scale(1) && availH >= 240;
+        final dockW = wideDock ? (innerW * .21).clamp(184.0, 224.0) : 0.0;
+        final lanesW = wideDock ? max(220.0, innerW - dockW - AppSpace.sm) : innerW;
+        final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
+        final compactFilterH = (!wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
+        final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
+        final (lanes, _) = _lanes(context, lanesW, lanesAvailH, seconds, names, muted, radius, fontFamily);
+        final dock = _GuitarChordDock(
+          key: const ValueKey('timeline-guitar-dock'),
+          clock: clock,
+          model: m,
+          noteNames: widget.noteNames,
+          leftHanded: widget.leftHanded,
+          vertical: wideDock,
+        );
+        final pageContent = wideDock
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  controls,
+                  const SizedBox(height: AppSpace.sm),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: fits
-                            ? lanes
-                            : Scrollbar(
-                                controller: _lanesScroll,
-                                thumbVisibility: true,
-                                child: SingleChildScrollView(
-                                  key: const ValueKey('timeline-scroll'),
-                                  controller: _lanesScroll,
-                                  primary: false,
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: lanes,
-                                ),
-                              ),
-                      ),
+                      Expanded(child: lanes),
                       const SizedBox(width: AppSpace.sm),
                       SizedBox(width: dockW, child: dock),
                     ],
                   ),
-                ),
-              ],
-            );
-          }
-          if (!fits && lanesAvailH >= 140) {
-            // Keep controls, compact chord dock, and instrument filter pinned; scroll only the timeline lanes.
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                controls,
-                const SizedBox(height: AppSpace.sm),
-                SizedBox(height: compactDockH, child: dock),
-                if (compactFilterH > 0) ...[
-                  const SizedBox(height: AppSpace.xs),
-                  SizedBox(
-                    height: compactFilterH,
-                    child: _CompactInstrumentBar(model: m, controller: p),
-                  ),
                 ],
-                const SizedBox(height: AppSpace.sm),
-                Expanded(
-                  child: Scrollbar(
-                    controller: _lanesScroll,
-                    thumbVisibility: true,
-                    child: SingleChildScrollView(
-                      key: const ValueKey('timeline-scroll'),
-                      controller: _lanesScroll,
-                      primary: false,
-                      padding: const EdgeInsets.only(right: 6),
-                      child: lanes,
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  controls,
+                  const SizedBox(height: AppSpace.sm),
+                  SizedBox(height: compactDockH, child: dock),
+                  if (compactFilterH > 0) ...[
+                    const SizedBox(height: AppSpace.xs),
+                    SizedBox(
+                      height: compactFilterH,
+                      child: _CompactInstrumentBar(model: m, controller: p),
                     ),
-                  ),
-                ),
-              ],
-            );
-          }
-          final body = Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              controls,
-              const SizedBox(height: AppSpace.sm),
-              SizedBox(height: compactDockH, child: dock),
-              if (compactFilterH > 0) ...[
-                const SizedBox(height: AppSpace.xs),
-                SizedBox(
-                  height: compactFilterH,
-                  child: _CompactInstrumentBar(model: m, controller: p),
-                ),
-              ],
-              const SizedBox(height: AppSpace.sm),
-              lanes,
-            ],
-          );
-          // ultra-short window: scroll the whole view so nothing overflows
-          return fits
-              ? body
-              : Scrollbar(
-                  controller: _lanesScroll,
-                  thumbVisibility: true,
-                  child: SingleChildScrollView(
-                    key: const ValueKey('timeline-scroll'),
-                    controller: _lanesScroll,
-                    primary: false,
-                    child: body,
-                  ),
-                );
-        },
-      ),
+                  ],
+                  const SizedBox(height: AppSpace.sm),
+                  lanes,
+                ],
+              );
+        // The whole timeline lane page scrolls smoothly inside one viewport while the bottom play bar stays fixed.
+        return Scrollbar(
+          controller: _lanesScroll,
+          thumbVisibility: true,
+          interactive: true,
+          child: SingleChildScrollView(
+            key: const ValueKey('timeline-scroll'),
+            controller: _lanesScroll,
+            primary: false,
+            padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+            child: pageContent,
+          ),
+        );
+      },
     );
   }
 
@@ -2162,41 +2114,39 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                 builder: (context, box) {
                   final diagW = (box.maxWidth - 40).clamp(76.0, 94.0);
                   final ringSize = (box.maxWidth - 48).clamp(66.0, 82.0);
-                  return SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(isPiano ? Icons.piano_outlined : Icons.grid_on_outlined, size: 13, color: scheme.primary),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                tr('Chords'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: text.labelSmall?.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
-                              ),
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(isPiano ? Icons.piano_outlined : Icons.grid_on_outlined, size: 13, color: scheme.primary),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              tr('Chords'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.labelSmall?.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
                             ),
-                            _ChordModeMiniToggle(
-                              key: const ValueKey('dock-chord-mode'),
-                              mode: m.chordDiagramMode,
-                              onChanged: m.setChordDiagramMode,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Center(
-                          child: FittedBox(fit: BoxFit.scaleDown, child: currentDiagram(diagW)),
-                        ),
-                        const SizedBox(height: 6),
-                        Center(
-                          child: FittedBox(fit: BoxFit.scaleDown, child: nextWidget(ringSize)),
-                        ),
-                        rightColumnFilters(),
-                      ],
-                    ),
+                          ),
+                          _ChordModeMiniToggle(
+                            key: const ValueKey('dock-chord-mode'),
+                            mode: m.chordDiagramMode,
+                            onChanged: m.setChordDiagramMode,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Center(
+                        child: FittedBox(fit: BoxFit.scaleDown, child: currentDiagram(diagW)),
+                      ),
+                      const SizedBox(height: 6),
+                      Center(
+                        child: FittedBox(fit: BoxFit.scaleDown, child: nextWidget(ringSize)),
+                      ),
+                      rightColumnFilters(),
+                    ],
                   );
                 },
               )

@@ -384,15 +384,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('band-badge')), findsOneWidget);
-      // Guitar-first focus: Bass and Drums cards appear collapsed by default and expand on click.
+      // Bass and Drums cards open by default inside the scrollable timeline page, and collapse cleanly.
       expect(find.byKey(const ValueKey('card-bass')), findsOneWidget);
       expect(find.byKey(const ValueKey('card-drums')), findsOneWidget);
-      expect(find.byKey(const ValueKey('timeline-bass')), findsNothing);
-      expect(find.byKey(const ValueKey('timeline-drums')), findsNothing);
-
-      await tester.tap(find.byKey(const ValueKey('toggle-lane-bass')));
-      await tester.tap(find.byKey(const ValueKey('toggle-lane-drums')));
-      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('timeline-bass')), findsOneWidget);
       expect(find.byKey(const ValueKey('timeline-drums')), findsOneWidget);
 
@@ -401,6 +395,7 @@ void main() {
       expect(bass.current, 0);
 
       // Switch to side-by-side vertical split layout
+      await tester.ensureVisible(find.byIcon(Icons.view_column_outlined));
       await tester.tap(find.byIcon(Icons.view_column_outlined));
       await tester.pumpAndSettle();
       expect(w.services.settings.read()['timeline_split'], isTrue);
@@ -410,7 +405,9 @@ void main() {
       expect(bassBox.left, greaterThan(chordsBox.right - 1));
 
       // Collapse Bass & Drums cleanly
+      await tester.ensureVisible(find.byKey(const ValueKey('toggle-lane-bass')));
       await tester.tap(find.byKey(const ValueKey('toggle-lane-bass')));
+      await tester.ensureVisible(find.byKey(const ValueKey('toggle-lane-drums')));
       await tester.tap(find.byKey(const ValueKey('toggle-lane-drums')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('timeline-bass')), findsNothing);

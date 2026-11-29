@@ -388,111 +388,207 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
   Widget _transport(BuildContext context, PracticeController p) {
     final text = Theme.of(context).textTheme;
     final loopLabel = p.loopA == null ? tr('Loop A–B') : (p.loopB == null ? tr('Set B') : tr('New loop'));
-    return LayoutBuilder(
-      builder: (context, box) {
-        // a narrow window (or large text): the times give up their room in the seek row, so the
-        // slider and the view switch keep theirs (another row would cost height)
-        final times = box.maxWidth >= 420 * MediaQuery.textScalerOf(context).scale(1);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (p.loading)
-              _reduced
-                  ? Container(key: const ValueKey('practice-loading'), height: 3, color: Theme.of(context).colorScheme.primary)
-                  : const LinearProgressIndicator(key: ValueKey('practice-loading'), minHeight: 3)
-            else
-              const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, AppSpace.md),
-              child: Column(
-                children: [
-                  ValueListenableBuilder<double>(
-                    valueListenable: p.position,
-                    // the view switch at the end of the seek row: it costs no height
-                    child: _viewSwitch(context),
-                    builder: (context, t, view) => Row(
-                      children: [
-                        if (times) Text(durationLabel(t), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Slider(key: const ValueKey('practice-seek'), value: t.clamp(0, max(p.duration, .001)), max: max(p.duration, .001), onChanged: (v) => unawaited(p.seek(v))),
-                              if (p.duration > 0 && p.activitySpansFor(widget.model.soloInstrument).isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                                  child: SizedBox(
-                                    key: const ValueKey('practice-activity-strip'),
-                                    height: 4,
-                                    child: CustomPaint(
-                                      painter: _ActivityStripPainter(
-                                        duration: p.duration,
-                                        allSpans: p.activitySpansFor('all'),
-                                        activeSpans: p.activitySpansFor(widget.model.soloInstrument),
-                                        accent: widget.model.soloInstrument == 'all'
-                                            ? Theme.of(context).colorScheme.primary
-                                            : Theme.of(context).colorScheme.tertiary,
-                                        muted: Theme.of(context).colorScheme.outlineVariant,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final textScale = MediaQuery.textScalerOf(context).scale(1);
+          final times = box.maxWidth >= 520 * textScale;
+          final singleLine = box.maxWidth >= 1120 * textScale;
+          final playOnSeekLine = box.maxWidth >= 680 * textScale;
+
+          final playButtonList = <Widget>[
+            IconButton(
+              key: const ValueKey('practice-restart'),
+              tooltip: tr('Restart'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => unawaited(p.restart()),
+              icon: const Icon(Icons.replay, size: 20),
+            ),
+            IconButton(
+              key: const ValueKey('practice-prev'),
+              tooltip: tr('Chord back (←)'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => unawaited(p.step(-1)),
+              icon: const Icon(Icons.skip_previous, size: 22),
+            ),
+            FilledButton.icon(
+              key: const ValueKey('practice-play'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              ),
+              onPressed: () => unawaited(p.toggle()),
+              icon: p.loading
+                  ? SizedBox.square(
+                      dimension: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onPrimary),
+                    )
+                  : Icon(p.playing ? Icons.pause : Icons.play_arrow, size: 19),
+              label: Text(p.loading ? tr('Starting…') : (p.playing ? tr('Pause') : tr('Play'))),
+            ),
+            IconButton(
+              key: const ValueKey('practice-next'),
+              tooltip: tr('Chord on (→)'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => unawaited(p.step(1)),
+              icon: const Icon(Icons.skip_next, size: 22),
+            ),
+          ];
+          final playButtons = Row(mainAxisSize: MainAxisSize.min, children: playButtonList);
+
+          final speedAndLoop = <Widget>[
+            if (widget.model.base?.tempo != null) TempoChoice(model: widget.model),
+            SegmentedButton<double>(
+              key: const ValueKey('practice-speed'),
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: [
+                for (final f in const [.5, .75, 1.0]) ButtonSegment(value: f, label: Text('${(f * 100).round()} %')),
+              ],
+              selected: {_nearestSpeed(p.speed)},
+              onSelectionChanged: (s) => unawaited(p.setSpeed(s.first)),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('practice-loop'),
+              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+              onPressed: () => unawaited(p.markLoop()),
+              icon: const Icon(Icons.repeat, size: 17),
+              label: Text(loopLabel),
+            ),
+            if (p.loopA != null)
+              IconButton(
+                key: const ValueKey('practice-loop-clear'),
+                tooltip: tr('Clear the loop'),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => unawaited(p.clearLoop()),
+                icon: const Icon(Icons.close, size: 18),
+              ),
+          ];
+
+          final seekSlider = ValueListenableBuilder<double>(
+            valueListenable: p.position,
+            builder: (context, t, _) => Row(
+              children: [
+                if (times) Text(durationLabel(t), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 4,
+                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                        ),
+                        child: Slider(
+                          key: const ValueKey('practice-seek'),
+                          value: t.clamp(0, max(p.duration, .001)),
+                          max: max(p.duration, .001),
+                          onChanged: (v) => unawaited(p.seek(v)),
+                        ),
+                      ),
+                      if (p.duration > 0 && p.activitySpansFor(widget.model.soloInstrument).isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: SizedBox(
+                            key: const ValueKey('practice-activity-strip'),
+                            height: 4,
+                            child: CustomPaint(
+                              painter: _ActivityStripPainter(
+                                duration: p.duration,
+                                allSpans: p.activitySpansFor('all'),
+                                activeSpans: p.activitySpansFor(widget.model.soloInstrument),
+                                accent: widget.model.soloInstrument == 'all' ? scheme.primary : scheme.tertiary,
+                                muted: scheme.outlineVariant,
+                              ),
+                            ),
                           ),
                         ),
-                        if (times) Text(durationLabel(p.duration), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
-                        const SizedBox(width: AppSpace.sm),
-                        view!,
-                      ],
-                    ),
-                  ),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: AppSpace.sm,
-                    runSpacing: AppSpace.sm,
-                    children: [
-                      IconButton(key: const ValueKey('practice-restart'), tooltip: tr('Restart'), onPressed: () => unawaited(p.restart()), icon: const Icon(Icons.replay)),
-                      IconButton(key: const ValueKey('practice-prev'), tooltip: tr('Chord back (←)'), onPressed: () => unawaited(p.step(-1)), icon: const Icon(Icons.skip_previous)),
-                      FilledButton.icon(
-                        key: const ValueKey('practice-play'),
-                        onPressed: () => unawaited(p.toggle()),
-                        icon: p.loading
-                            ? SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Theme.of(context).colorScheme.onPrimary,
-                                ),
-                              )
-                            : Icon(p.playing ? Icons.pause : Icons.play_arrow),
-                        label: Text(p.loading ? tr('Starting…') : (p.playing ? tr('Pause') : tr('Play'))),
-                      ),
-                      IconButton(key: const ValueKey('practice-next'), tooltip: tr('Chord on (→)'), onPressed: () => unawaited(p.step(1)), icon: const Icon(Icons.skip_next)),
-                      const SizedBox(width: AppSpace.md),
-                      if (widget.model.base?.tempo != null) TempoChoice(model: widget.model),
-                      SegmentedButton<double>(
-                        key: const ValueKey('practice-speed'),
-                        showSelectedIcon: false,
-                        segments: [
-                          for (final f in const [.5, .75, 1.0]) ButtonSegment(value: f, label: Text('${(f * 100).round()} %')),
-                        ],
-                        selected: {_nearestSpeed(p.speed)},
-                        onSelectionChanged: (s) => unawaited(p.setSpeed(s.first)),
-                      ),
-                      const SizedBox(width: AppSpace.md),
-                      OutlinedButton.icon(key: const ValueKey('practice-loop'), onPressed: () => unawaited(p.markLoop()), icon: const Icon(Icons.repeat, size: 18), label: Text(loopLabel)),
-                      if (p.loopA != null)
-                        IconButton(key: const ValueKey('practice-loop-clear'), tooltip: tr('Clear the loop'), onPressed: () => unawaited(p.clearLoop()), icon: const Icon(Icons.close)),
                     ],
                   ),
-                ],
-              ),
+                ),
+                if (times) Text(durationLabel(p.duration), style: text.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+              ],
             ),
-          ],
-        );
-      },
+          );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (p.loading)
+                _reduced
+                    ? Container(key: const ValueKey('practice-loading'), height: 3, color: scheme.primary)
+                    : const LinearProgressIndicator(key: ValueKey('practice-loading'), minHeight: 3)
+              else
+                const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.xs, AppSpace.md, AppSpace.sm),
+                child: singleLine
+                    ? Row(
+                        children: [
+                          playButtons,
+                          const SizedBox(width: AppSpace.sm),
+                          Expanded(child: seekSlider),
+                          const SizedBox(width: AppSpace.sm),
+                          for (final w in speedAndLoop) ...[
+                            w,
+                            const SizedBox(width: AppSpace.xs),
+                          ],
+                          _viewSwitch(context),
+                        ],
+                      )
+                    : playOnSeekLine
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              playButtons,
+                              const SizedBox(width: AppSpace.xs),
+                              Expanded(child: seekSlider),
+                              const SizedBox(width: AppSpace.xs),
+                              _viewSwitch(context),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpace.xs),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: AppSpace.sm,
+                            runSpacing: AppSpace.xs,
+                            children: speedAndLoop,
+                          ),
+                        ],
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(child: seekSlider),
+                              const SizedBox(width: AppSpace.xs),
+                              _viewSwitch(context),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpace.xs),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: AppSpace.sm,
+                            runSpacing: AppSpace.xs,
+                            children: [...playButtonList, ...speedAndLoop],
+                          ),
+                        ],
+                      ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
