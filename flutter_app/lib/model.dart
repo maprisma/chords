@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'services.dart';
+import 'settings_store.dart' show maxCollapsedGroups;
 
 /// Audio the engine reads (the library's supported extensions).
 const audioExtensions = supportedAudioExtensions;
@@ -185,6 +186,11 @@ class ChordsModel extends ChangeNotifier {
       'lastPlayed' => LibrarySort.lastPlayedDesc,
       _ => LibrarySort.addedDesc,
     };
+    filterArtist = s['library_filter_artist'] as String?;
+    filterStyle = s['library_filter_style'] as String?;
+    filterCategory = s['library_filter_category'] as String?;
+    groupBy = LibraryGroupBy.parse(s['library_group']);
+    collapsedGroups = [for (final x in s['library_collapsed_groups'] as List) x as String];
     showChordsLane = s['timeline_chords'] != false;
     showSoloLane = s['timeline_solo'] != false;
     showNotationLane = s['timeline_notation'] != false;
@@ -252,6 +258,32 @@ class ChordsModel extends ChangeNotifier {
   Set<SourceKind> allKinds = {};
   bool hasFavourites = false;
 
+  /// The Library's drop-downs (null = All): an artist and a style in lower case, a category id.
+  String? filterArtist, filterStyle, filterCategory;
+
+  /// Library › Group by.
+  LibraryGroupBy groupBy = LibraryGroupBy.none;
+
+  /// Collapsed group cards ([LibraryGroup.collapseKey]), oldest first, at most [maxCollapsedGroups].
+  List<String> collapsedGroups = [];
+
+  /// The library's categories in their order (`categories.json`).
+  List<LibraryCategory> categories = const [];
+
+  /// The values the drop-downs offer (whole library, with song counts).
+  List<FacetValue> artistValues = const [], styleValues = const [], categoryValues = const [];
+
+  /// [entries] in [groupBy] groups (one group of all when not grouped).
+  List<LibraryGroup> groups = const [];
+
+  /// A category by id, or null.
+  LibraryCategory? categoryById(String id) {
+    for (final c in categories) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
   void refresh() {
     try {
       // a tag nobody has any more stops filtering first
@@ -260,17 +292,86 @@ class ChordsModel extends ChangeNotifier {
       allKinds = {for (final e in all) e.source.kind};
       hasFavourites = all.any((e) => e.favourite);
       if (tag != null && !allTags.contains(tag)) tag = null;
+      categories = library.categories();
+      final facets = libraryFacets(all, categories);
+      artistValues = facets.artists;
+      styleValues = facets.styles;
+      categoryValues = facets.categories;
+      // a drop-down value no song has any more is cleared (and forgotten)
+      if (filterArtist != null && !artistValues.any((f) => f.key == filterArtist)) _setFilterValue('library_filter_artist', null);
+      if (filterStyle != null && !styleValues.any((f) => f.key == filterStyle)) _setFilterValue('library_filter_style', null);
+      if (filterCategory != null && !categoryValues.any((f) => f.key == filterCategory)) _setFilterValue('library_filter_category', null);
       final importing = job?.entryId;
       entries = [
-        for (final e in library.list(search: query, sort: sort, tag: tag, source: source, favouriteOnly: favourites))
+        for (final e in SongLibrary.filterEntries(
+          library.list(search: query, sort: sort, tag: tag, source: source, favouriteOnly: favourites),
+          artist: filterArtist,
+          style: filterStyle,
+          category: filterCategory,
+        ))
           if (e.id != importing) e,
       ];
+      groups = groupEntries(entries, groupBy, categories: categories, sortName: (g) => styleLabel(g.name));
       diskUsage = library.totalSizeBytes();
     } on Object {
       entries = [];
+      groups = const [];
       allKinds = {};
       hasFavourites = false;
     }
+    notifyListeners();
+  }
+
+  void _setFilterValue(String key, String? value) {
+    switch (key) {
+      case 'library_filter_artist':
+        filterArtist = value;
+      case 'library_filter_style':
+        filterStyle = value;
+      case 'library_filter_category':
+        filterCategory = value;
+    }
+    _save(key, value);
+  }
+
+  /// The Artist drop-down: an artist key ([artistKey]) or null for All.
+  void setArtistFilter(String? key) {
+    _setFilterValue('library_filter_artist', key);
+    refresh();
+  }
+
+  /// The Style drop-down: a style key ([styleKey]) or null for All.
+  void setStyleFilter(String? key) {
+    _setFilterValue('library_filter_style', key);
+    refresh();
+  }
+
+  /// The Category drop-down: a category id or null for All.
+  void setCategoryFilter(String? id) {
+    _setFilterValue('library_filter_category', id);
+    refresh();
+  }
+
+  void setGroupBy(LibraryGroupBy by) {
+    groupBy = by;
+    _save('library_group', by.name);
+    refresh();
+  }
+
+  bool isCollapsed(LibraryGroup g) => collapsedGroups.contains(g.collapseKey);
+
+  /// Collapses or opens a group card; remembered per group kind and name (the oldest are
+  /// forgotten beyond [maxCollapsedGroups]).
+  void toggleGroup(LibraryGroup g) {
+    final key = g.collapseKey;
+    final next = [...collapsedGroups];
+    if (!next.remove(key)) next.add(key);
+    while (next.length > maxCollapsedGroups) {
+      next.removeAt(0);
+    }
+    collapsedGroups = next;
+    // a very long artist or style is folded for this session only (the setting keeps 300 characters)
+    _save('library_collapsed_groups', [for (final k in next) if (k.length <= 300) k]);
     notifyListeners();
   }
 
@@ -510,6 +611,15 @@ class ChordsModel extends ChangeNotifier {
       if (j.cancelled) return;
       _loaded = entry.id;
       if (entry.hasAudio) entry = library.attachAudioFile(entry.id, entry.audioFile!, durationSeconds: loaded.duration);
+      // the file's genre tag as the song's style (a known genre as a built-in style)
+      final style = styleFromGenre(loaded.genre);
+      if (style != null && entry.style == null) {
+        try {
+          entry = library.setStyle(entry.id, style);
+        } on LibraryError {
+          // no style then
+        }
+      }
       await _analyse(j, entry);
     } on Object catch (e) {
       if (j.cancelled) return;
@@ -873,6 +983,7 @@ class ChordsModel extends ChangeNotifier {
         artist: artist,
         source: SongSource(kind: SourceKind.ai),
         song: song,
+        style: result.style,
       );
       if (suggestedVideosQuery == videoQuery) {
         suggestedVideosForId = entry.id;
@@ -996,6 +1107,74 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     refresh();
+  }
+
+  /// Style…: a built-in key, an own text, or null for none.
+  void setStyle(String id, String? style) {
+    try {
+      library.setStyle(id, style);
+    } on Object catch (e) {
+      notice(errorText(e));
+    }
+    if (currentId == id) _reloadCurrent();
+    refresh();
+  }
+
+  /// Categories…: the song's category ids.
+  void setCategories(String id, List<String> ids) {
+    try {
+      library.setCategories(id, ids);
+    } on Object catch (e) {
+      notice(errorText(e));
+    }
+    if (currentId == id) _reloadCurrent();
+    refresh();
+  }
+
+  /// A new category, or null (with a notice) when it can't be made.
+  LibraryCategory? addCategory(String name, {String? color}) {
+    try {
+      final c = library.addCategory(name, color: color);
+      refresh();
+      return c;
+    } on Object catch (e) {
+      notice(errorText(e));
+      return null;
+    }
+  }
+
+  bool renameCategory(String id, String name) => _categoryChange(() => library.renameCategory(id, name));
+
+  bool setCategoryColor(String id, String? color) => _categoryChange(() => library.setCategoryColor(id, color));
+
+  bool moveCategory(String id, int delta) => _categoryChange(() => library.moveCategory(id, delta));
+
+  /// Deletes a category (off every song); returns how many songs lost it, or null.
+  int? deleteCategory(String id) {
+    int? count;
+    _categoryChange(() => count = library.deleteCategory(id));
+    if (currentId != null) _reloadCurrent();
+    return count;
+  }
+
+  int categorySongCount(String id) {
+    try {
+      return library.categorySongCount(id);
+    } on Object {
+      return 0;
+    }
+  }
+
+  bool _categoryChange(void Function() change) {
+    try {
+      change();
+    } on Object catch (e) {
+      notice(errorText(e));
+      refresh();
+      return false;
+    }
+    refresh();
+    return true;
   }
 
   void delete(String id) {

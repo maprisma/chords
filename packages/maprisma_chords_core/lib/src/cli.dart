@@ -6,6 +6,8 @@
 ///   shape <chord> [--open on|off]
 ///   library list [--search Q] [--sort added|added_asc|title|title_desc|last_played]
 ///                [--tag T] [--source youtube|file|paste|ai] [--favourite]
+///                [--artist A] [--style S] [--category <id|name>]
+///                [--group artist|style|category]
 ///   library show <id>
 ///   library add --title T [--artist A] [--source paste|file|youtube|ai] [--url U]
 ///               [--file F] [--text <sheet>] [--audio <path>] [--no-keep-audio]
@@ -13,6 +15,13 @@
 ///   library rename <id> [--title T] [--artist A]
 ///   library tag <id> [--add T] [--remove T] [--set T1,T2]
 ///   library favourite <id> [on|off]
+///   library style <id> <style|none>
+///   library categories <id> <category id|name>... (none clears)
+///   library category list
+///   library category add <name> [--color #rrggbb]
+///   library category rename <id|name> <new name>
+///   library category color <id|name> <#rrggbb|none>
+///   library category delete <id|name>
 ///   library delete <id>
 ///   library undo <id>
 ///   library trash
@@ -292,15 +301,35 @@ Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library, ChordsPa
       final favOnly = args.has('favourite')
           ? _parseOnOff(args.one('favourite')!, '--favourite')
           : null;
+      String? category;
+      if (args.has('category')) {
+        final raw = args.one('category')!;
+        category = (library.findCategory(raw) ?? (throw LibraryError('category_not_found', 'No such category: $raw'))).id;
+      }
       final entries = library.list(
         search: args.one('search'),
         sort: sort,
         tag: args.one('tag'),
         source: source,
         favouriteOnly: favOnly,
+        artist: args.one('artist'),
+        style: args.one('style'),
+        category: category,
       );
+      final group = args.one('group');
+      if (group == null) {
+        return {
+          'entries': [for (final e in entries) e.toJson()],
+        };
+      }
+      final by = LibraryGroupBy.parse(group.toLowerCase());
+      if (by == LibraryGroupBy.none) throw UsageError('--group must be artist, style or category');
       return {
         'entries': [for (final e in entries) e.toJson()],
+        'group': by.name,
+        'groups': [
+          for (final g in groupEntries(entries, by, categories: library.categories())) g.toJson(),
+        ],
       };
 
     case 'show':
@@ -389,6 +418,29 @@ Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library, ChordsPa
           : library.toggleFavourite(id);
       return {'entry': updated.toJson()};
 
+    case 'style':
+      final id = requireId();
+      if (args.words.length < 4) throw UsageError('library style <id> <style|none>');
+      final raw = args.words.sublist(3).join(' ');
+      final updated = library.setStyle(id, raw.trim().toLowerCase() == 'none' ? null : raw);
+      return {'entry': updated.toJson()};
+
+    case 'categories':
+      final id = requireId();
+      if (args.words.length < 4) throw UsageError('library categories <id> <category id|name>... (none clears)');
+      final names = args.words.sublist(3);
+      final ids = names.length == 1 && names.first.trim().toLowerCase() == 'none'
+          ? const <String>[]
+          : [
+              for (final n in names)
+                (library.findCategory(n) ?? (throw LibraryError('category_not_found', 'No such category: $n'))).id,
+            ];
+      final updated = library.setCategories(id, ids);
+      return {'entry': updated.toJson()};
+
+    case 'category':
+      return _categoryCommand(args, library);
+
     case 'delete':
       final id = requireId();
       library.delete(id);
@@ -418,5 +470,53 @@ Map<String, Object?> _libraryCommand(CliArgs args, SongLibrary library, ChordsPa
 
     default:
       throw UsageError('Unknown library subcommand "$sub"');
+  }
+}
+
+Map<String, Object?> _categoryCommand(CliArgs args, SongLibrary library) {
+  final sub = args.words.length > 2 ? args.words[2] : 'list';
+  String word(int index, String usage) {
+    if (args.words.length <= index) throw UsageError(usage);
+    return args.words[index];
+  }
+
+  Map<String, Object?> listing() {
+    final read = library.readCategories();
+    return {
+      'categories': [
+        for (final c in read.categories) {...c.toJson(), 'songs': library.categorySongCount(c.id)},
+      ],
+      if (!read.ok) 'broken': true,
+    };
+  }
+
+  switch (sub) {
+    case 'list':
+      return listing();
+    case 'add':
+      final name = args.words.length > 3 ? args.words.sublist(3).join(' ') : '';
+      if (name.trim().isEmpty) throw UsageError('library category add <name> [--color #rrggbb]');
+      final color = args.one('color');
+      final c = library.addCategory(name, color: color == null || color.toLowerCase() == 'none' ? null : color);
+      return {'category': c.toJson()};
+    case 'rename':
+      const usage = 'library category rename <id|name> <new name>';
+      final which = word(3, usage);
+      final name = args.words.length > 4 ? args.words.sublist(4).join(' ') : '';
+      if (name.trim().isEmpty) throw UsageError(usage);
+      return {'category': library.renameCategory(which, name).toJson()};
+    case 'color' || 'colour':
+      const usage = 'library category color <id|name> <#rrggbb|none>';
+      final which = word(3, usage);
+      final color = word(4, usage);
+      return {'category': library.setCategoryColor(which, color.toLowerCase() == 'none' ? null : color).toJson()};
+    case 'delete':
+      final which = word(3, 'library category delete <id|name>');
+      final c = library.findCategory(which);
+      if (c == null) throw LibraryError('category_not_found', 'No such category: $which');
+      final songs = library.deleteCategory(c.id);
+      return {'deleted': c.id, 'songs': songs};
+    default:
+      throw UsageError('Unknown library category subcommand "$sub" (expected list|add|rename|color|delete)');
   }
 }

@@ -1,16 +1,31 @@
 # Changelog
 
-## 1.3.1 (2026-11-29)
+## 1.4.0 (2026-11-29)
 
-Optional **Practice speed range**: 50–100 % stays the default, 40–120 % (wide) can be chosen in Settings.
+The **Library** can be filtered and grouped by **artist, style and your own categories**, with scrollable group cards for big libraries; and an optional **Practice speed range** (50–100 % stays the default, 40–120 % can be chosen in Settings).
 
+- **Library: filter and group (`library_page.dart`, `library_groups.dart`, `model.dart`, `settings_store.dart`, `labels.dart`, `translations/`):**
+  - Three drop-downs next to the search and the chips — **Artist**, **Style**, **Category** — each with *All* and the values the library has, with their song counts. They combine with the search text and the chips and are remembered (`library_filter_artist`, `library_filter_style`, `library_filter_category`; a value no song has any more is cleared).
+  - **Group by** None (the flat list, default) / Artist / Style / Category (`library_group`): one **group card** per group with its name (a style translated, a category with its colour dot), the song count and a collapse chevron. Collapsed cards are remembered per kind and name (`library_collapsed_groups`, at most 500). Groups are sorted A–Z (categories in their own order), *No artist / No style / No category* last, empty groups are not shown, the current sort applies inside a card, and a song in several categories is in each of their cards.
+  - A card with more than 8 songs **scrolls on its own** (about 8 rows high); the page scrolls between the cards. The list is built from slivers: only the rows and cards in view are built, so a library of 1 000+ songs opens at once.
+  - **⋮ › Style…**: the 20 built-in styles (Rock … Other, shown translated), an own style (1–40 characters) or None. **⋮ › Categories…**: a check list of the categories with *New category…* inline (at most 20 per song). Song rows show the style and the categories.
+  - **Category › Manage categories…**: add, rename, colour (11 colours or the accent), reorder (up/down) and delete — deleting asks first and says how many songs lose the category.
+  - Style from the file: an imported audio file's **genre tag** becomes its style (a known genre maps to a built-in style — "Hard Rock" → Rock, "R&B" → Soul / R&B — anything else short and printable is kept as own text). A song looked up with **Ask AI** keeps the style the AI names.
+  - 69 new texts in all 8 languages (543 keys).
+- **Library format (`maprisma_chords_core`, shared with *Chords* for Omarchy, see `docs/library-groups.md`):**
+  - `entry.json` gets the optional `"style"` (a built-in key or own text) and `"categories"` (category ids, at most 20; unknown ids are ignored when shown and dropped on the entry's next write). Broken values read as none, never as a broken entry.
+  - `<library>/categories.json` — `{"version": 1, "categories": [{"id": "c-…", "name": "…", "color": "#rrggbb" | null}]}`, at most 200, unique names in any case, file order = display order — written atomically, 0600, under the library lock; read bounded and never through a symlink. A broken file reads as no categories and is neither pruned against nor overwritten until the categories are changed. Deleting a category takes it off every song in one locked pass.
+  - `SongLibrary`: `readCategories`, `addCategory`, `renameCategory`, `setCategoryColor`, `moveCategory`, `deleteCategory`, `setStyle`, `setCategories`, `list(artist:, style:, category:)`; `groupEntries`, `libraryFacets`, `styleFromGenre`, `normalizeStyle` (new `styles.dart`).
+  - CLI: `library list --artist A --style S --category <id|name> [--group artist|style|category]`, `library style <id> <style|none>`, `library categories <id> <id|name>…|none`, `library category list|add <name> [--color #rrggbb]|rename|color|delete`.
+  - Ask AI song look-up: the prompt's schema has an optional `"style"` from the closed built-in list; a style outside it is dropped, never the whole answer.
+- **Engine (`engine/src/decode.rs`, `engine.rs`):** the `load` reply of a local file carries an optional `"genre"` — the file's genre tag (ID3 `TCON`, Vorbis `GENRE`, MP4 `©gen`/`gnre`, …), trimmed, control characters dropped, at most 80 characters, only when there is one (never for YouTube or Listen). Additive; `EngineLoadResult.genre` in the core.
 - **Practice speed range (`settings_page.dart`, `settings_store.dart`, `model.dart`, `practice_page.dart`, `app.dart`, `translations/`):**
-  - New **Settings › Practice and export › Practice speed range** (`practice_speed_range`): **50–100 % (normal)**, the default, or **40–120 % (wide)** — slower for hard passages, faster to push yourself; the pitch stays the same. Translated in all 8 languages (474 keys).
+  - New **Settings › Practice and export › Practice speed range** (`practice_speed_range`): **50–100 % (normal)**, the default, or **40–120 % (wide)** — slower for hard passages, faster to push yourself; the pitch stays the same. Translated in all 8 languages.
   - Practice's 5 % steps, presets (wide: 40/50/75/100/120 %, normal keeps 50/75/100 %), `[` `]` / `−` `+` keys and the BPM label follow the chosen range; **Default speed** offers the range's presets.
   - Back to normal, a speed outside 50–100 % plays clamped into it; `practice.json` keeps the song's own speed (no needless rewrite), so widening the range again brings it back. A saved 40–120 % speed opens clamped the same way.
-- **Engine (`engine/src/player.rs`, `wsola.rs`, `engine.rs`):** `speed` accepts `factor` 0.4…1.2 (was 0.5…1.0). Every speed except 1.0 goes through WSOLA with the same frame, hop and search sizes (the source hop is 0.4–1.2 × half a frame, always overlapping). Output for 0.5…1.0 is sample-for-sample identical to 1.3.0 (checked over 12 speeds, mono and stereo, with and without an A–B loop).
-- **Core (`maprisma_chords_core`):** `PracticeState` keeps speeds 0.4…1.2 (`practiceSpeedMin`/`practiceSpeedMax`); `EngineClient.setSpeed` and `FakeEngine` check `engineSpeedMin`…`engineSpeedMax` (0.4…1.2).
-- **Tests:** engine 159, core 209, app 264.
+  - Engine: `speed` accepts `factor` 0.4…1.2 (was 0.5…1.0). Every speed except 1.0 goes through WSOLA with the same frame, hop and search sizes (the source hop is 0.4–1.2 × half a frame, always overlapping). Output for 0.5…1.0 is sample-for-sample identical to 1.3.0 (checked over 12 speeds, mono and stereo, with and without an A–B loop).
+  - Core: `PracticeState` keeps speeds 0.4…1.2 (`practiceSpeedMin`/`practiceSpeedMax`); `EngineClient.setSpeed` and `FakeEngine` check `engineSpeedMin`…`engineSpeedMax` (0.4…1.2).
+- **Tests:** engine 162, core 226, app 276.
 
 ## 1.3.0 (2026-11-29)
 

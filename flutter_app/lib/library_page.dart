@@ -8,6 +8,7 @@ import 'app_look.dart';
 import 'core_bridge.dart';
 import 'home.dart' show Section, askText;
 import 'labels.dart';
+import 'library_groups.dart';
 import 'model.dart';
 import 'notes_export.dart';
 import 'pdf_export.dart';
@@ -207,13 +208,28 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
         const Divider(height: 1),
         Expanded(
-          child: ListView(
+          // slivers: the song rows (flat, or the group cards) are built only as they scroll in,
+          // so a library of thousands of songs stays fast
+          child: CustomScrollView(
             key: const ValueKey('library-list'),
-            padding: const EdgeInsets.all(AppSpace.lg),
-            children: [
-              _quickAddCard(context),
-              const SizedBox(height: AppSpace.lg),
-              _songs(context),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.lg, AppSpace.lg, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _quickAddCard(context),
+                      const SizedBox(height: AppSpace.lg),
+                      _songsHeader(context),
+                    ],
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(AppSpace.lg, 0, AppSpace.lg, AppSpace.lg),
+                sliver: _songs(context),
+              ),
             ],
           ),
         ),
@@ -489,11 +505,17 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  Widget _songs(BuildContext context) {
+  bool get _filtering =>
+      model.query.isNotEmpty || model.tag != null || model.source != null || model.favourites || model.filterArtist != null || model.filterStyle != null || model.filterCategory != null;
+
+  Future<void> _manageCategories() => showDialog<void>(context: context, builder: (_) => ManageCategoriesDialog(model: model));
+
+  /// "Your songs", search, sort, the drop-downs and the filter chips.
+  Widget _songsHeader(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final entries = model.entries;
-    final filtering = model.query.isNotEmpty || model.tag != null || model.source != null || model.favourites;
+    final hasSongs = model.allKinds.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -580,6 +602,10 @@ class _LibraryPageState extends State<LibraryPage> {
           },
         ),
         const SizedBox(height: AppSpace.sm),
+        if (hasSongs || _filtering) ...[
+          LibraryFilterBar(model: model, onManageCategories: () => unawaited(_manageCategories())),
+          const SizedBox(height: AppSpace.xs),
+        ],
         // only the filters that can match something (none on an empty library)
         if (model.allKinds.isNotEmpty || model.favourites || model.source != null) Wrap(
           spacing: AppSpace.xs,
@@ -614,8 +640,19 @@ class _LibraryPageState extends State<LibraryPage> {
           ],
         ),
         const SizedBox(height: AppSpace.md),
-        if (entries.isEmpty)
-          Container(
+      ],
+    );
+  }
+
+  /// The songs: the empty state, the flat list, or one card per group (all lazy slivers).
+  Widget _songs(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final entries = model.entries;
+    final filtering = _filtering;
+    if (entries.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Container(
             key: const ValueKey('library-empty'),
             padding: const EdgeInsets.symmetric(vertical: AppSpace.xl, horizontal: AppSpace.lg),
             decoration: BoxDecoration(
@@ -645,21 +682,42 @@ class _LibraryPageState extends State<LibraryPage> {
                 ],
               ],
             ),
-          )
-        else
-          for (final e in entries) ...[
-            SongRow(
-              key: ValueKey('song-${e.id}'),
-              entry: e,
-              noteNames: namingOf(widget.settings['note_names'] as String?),
-              onOpen: () => widget.onOpen(e.id, Section.sheet),
-              onPractice: () => widget.onOpen(e.id, Section.practice),
-              onAction: (a) => _action(e, a),
-              onFavourite: () => model.toggleFavourite(e.id),
-            ),
-            const SizedBox(height: AppSpace.sm),
-          ],
-      ],
+          ),
+      );
+    }
+    final naming = namingOf(widget.settings['note_names'] as String?);
+    Widget row(LibraryEntry e) => SongRow(
+      key: ValueKey('song-${e.id}'),
+      entry: e,
+      noteNames: naming,
+      categories: [for (final id in e.categories) ?model.categoryById(id)],
+      onOpen: () => widget.onOpen(e.id, Section.sheet),
+      onPractice: () => widget.onOpen(e.id, Section.practice),
+      onAction: (a) => _action(e, a),
+      onFavourite: () => model.toggleFavourite(e.id),
+    );
+    if (model.groupBy == LibraryGroupBy.none) {
+      return SliverList.builder(
+        itemCount: entries.length,
+        itemBuilder: (_, i) => Padding(padding: const EdgeInsets.only(bottom: AppSpace.sm), child: row(entries[i])),
+      );
+    }
+    final groups = model.groups;
+    return SliverList.builder(
+      itemCount: groups.length,
+      itemBuilder: (_, i) {
+        final g = groups[i];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: AppSpace.md),
+          child: GroupCard(
+            key: ValueKey('group-card-${g.collapseKey}'),
+            group: g,
+            collapsed: model.isCollapsed(g),
+            onToggle: () => model.toggleGroup(g),
+            rowBuilder: row,
+          ),
+        );
+      },
     );
   }
 
@@ -682,6 +740,15 @@ class _LibraryPageState extends State<LibraryPage> {
         if (!mounted) return;
         final t = await askText(context, title: tr('Tags'), label: tr('Tags, separated by commas'), initial: e.tags.join(', '), hint: tr('For example: campfire, easy, to learn'));
         if (t != null) model.setTags(e.id, t.split(','));
+      case 'style':
+        final st = await showDialog<String>(context: context, builder: (_) => StyleDialog(style: e.style));
+        if (st != null) model.setStyle(e.id, st.isEmpty ? null : st);
+      case 'categories':
+        final ids = await showDialog<List<String>>(
+          context: context,
+          builder: (_) => CategoriesDialog(categories: model.categories, selected: e.categories, onCreate: (n) => model.addCategory(n)),
+        );
+        if (ids != null) model.setCategories(e.id, ids);
       case 'favourite':
         model.toggleFavourite(e.id);
       case 'reanalyse':
@@ -720,9 +787,13 @@ class SongRow extends StatelessWidget {
     required this.onPractice,
     required this.onAction,
     required this.onFavourite,
+    this.categories = const [],
   });
   final LibraryEntry entry;
   final NoteNaming noteNames;
+
+  /// The song's categories that exist (unknown ids are not shown).
+  final List<LibraryCategory> categories;
   final VoidCallback onOpen, onPractice, onFavourite;
   final ValueChanged<String> onAction;
 
@@ -733,6 +804,7 @@ class SongRow extends StatelessWidget {
     final e = entry;
     final facts = [
       if (e.artist.isNotEmpty) e.artist,
+      if (e.style != null) styleLabel(e.style!),
       if (e.durationSeconds != null) durationLabel(e.durationSeconds!),
       if (e.key != null) trf('Key {0}', [keyName(e.key, noteNames)]),
       if (e.capo > 0) trf('Capo {0}', [e.capo]),
@@ -782,12 +854,25 @@ class SongRow extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(facts.join(' · '), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
                         ],
-                        if (e.tags.isNotEmpty) ...[
+                        if (e.tags.isNotEmpty || categories.isNotEmpty) ...[
                           const SizedBox(height: AppSpace.xs),
                           Wrap(
                             spacing: AppSpace.xs,
                             runSpacing: AppSpace.xs,
                             children: [
+                              for (final c in categories)
+                                Container(
+                                  key: ValueKey('song-category-${e.id}-${c.id}'),
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    border: Border.all(color: categoryColor(c, scheme).withValues(alpha: .7)),
+                                    borderRadius: BorderRadius.circular(cornerSizes(context).small),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [CategoryDot(category: c, size: 7), const SizedBox(width: 4), Flexible(child: Text(c.name, style: text.labelSmall, maxLines: 1, overflow: TextOverflow.ellipsis))],
+                                  ),
+                                ),
                               for (final t in e.tags)
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -838,6 +923,8 @@ class SongRow extends StatelessWidget {
                         const PopupMenuDivider(),
                         _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
                         _item('tags', Icons.sell_outlined, tr('Tags…')),
+                        _item('style', Icons.music_note_outlined, tr('Style…')),
+                        _item('categories', Icons.label_outline, tr('Categories…')),
                         _item('favourite', e.favourite ? Icons.star : Icons.star_outline, e.favourite ? tr('Remove from favourites') : tr('Add to favourites')),
                         if (e.hasAudio) _item('remove-audio', Icons.music_off_outlined, tr('Remove audio, keep sheet')),
                         _item('export', Icons.picture_as_pdf_outlined, tr('Export PDF and ChordPro')),

@@ -79,6 +79,7 @@ final class EngineLoadResult {
     required this.duration,
     required this.sampleRate,
     required this.audioPath,
+    this.genre,
   });
 
   final String? title;
@@ -86,11 +87,18 @@ final class EngineLoadResult {
   final int sampleRate;
   final String audioPath;
 
+  /// A local file's genre tag (at most [maxGenreChars] characters), `null` when it has none.
+  final String? genre;
+
+  /// The longest genre a reply may carry (longer ones are cut).
+  static const maxGenreChars = 80;
+
   Map<String, Object?> toJson() => {
     if (title != null) 'title': title,
     'duration': duration,
     'sample_rate': sampleRate,
     'audio_path': audioPath,
+    if (genre != null) 'genre': genre,
   };
 
   factory EngineLoadResult.fromJson(Map<String, Object?> json) {
@@ -111,11 +119,19 @@ final class EngineLoadResult {
     }
     final sampleRate = rawSampleRate.toInt();
     if (sampleRate <= 0) throw EngineError('protocol', 'Invalid load reply values: $json');
+    // optional and additive (older engines have none): anything but a non-blank string is none
+    final rawGenre = json['genre'];
+    String? genre;
+    if (rawGenre is String && rawGenre.trim().isNotEmpty) {
+      final runes = rawGenre.trim().runes;
+      genre = String.fromCharCodes(runes.take(maxGenreChars)).trim();
+    }
     return EngineLoadResult(
       title: rawTitle as String?,
       duration: duration,
       sampleRate: sampleRate,
       audioPath: rawAudioPath,
+      genre: genre,
     );
   }
 }

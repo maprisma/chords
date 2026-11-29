@@ -25,5 +25,6 @@ export 'src/paths.dart';
 export 'src/shapes.dart';
 export 'src/simplifier.dart';
 export 'src/song.dart';
+export 'src/styles.dart';
 export 'src/tab.dart';
 export 'src/theory.dart';

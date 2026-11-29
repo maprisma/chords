@@ -31,6 +31,8 @@ pub struct Track {
     pub channels: usize,
     pub audio_path: PathBuf,
     pub title: Option<String>,
+    /// Local files only: the file's genre tag (at most 80 characters), for the Library's style.
+    pub genre: Option<String>,
     /// YouTube only: true when `audio.m4a` already existed (no download).
     pub reused: Option<bool>,
     /// `"capture"` for a Listen recording.
@@ -963,7 +965,7 @@ impl Engine {
 }
 
 /// Make `track` the current one and hand its PCM to the player. Adds the
-/// optional reply fields (`title`, `reused`, `source`) to `v`.
+/// optional reply fields (`title`, `genre`, `reused`, `source`) to `v`.
 fn install_track(
     track: Track,
     pcm: Arc<Vec<f32>>,
@@ -978,6 +980,9 @@ fn install_track(
     }
     if let Some(t) = &track.title {
         v["title"] = json!(t);
+    }
+    if let Some(g) = &track.genre {
+        v["genre"] = json!(g);
     }
     if let Some(r) = track.reused {
         v["reused"] = json!(r);
@@ -1088,6 +1093,7 @@ impl CaptureSink {
             channels,
             audio_path: path,
             title: None,
+            genre: None,
             reused: None,
             source: Some("capture"),
             analysis: Mutex::new(None),
@@ -1183,6 +1189,8 @@ fn load_job(source: &Source, max_seconds: f64, cancel: &AtomicBool, out: &Out) -
     let sample_rate = dec.sample_rate;
     let channels = dec.channels;
     let title = yt_title.or(dec.title);
+    // YouTube has no reliable genre: only a local file's own tag counts
+    let genre = if matches!(source, Source::File(_)) { dec.genre } else { None };
     let pcm = Arc::new(dec.samples);
     let track = Track {
         id: NEXT_TRACK_ID.fetch_add(1, Ordering::Relaxed),
@@ -1193,6 +1201,7 @@ fn load_job(source: &Source, max_seconds: f64, cancel: &AtomicBool, out: &Out) -
         channels,
         audio_path,
         title,
+        genre,
         reused,
         source: None,
         analysis: Mutex::new(None),
@@ -1369,6 +1378,28 @@ mod tests {
         if crate::analysis::tagger::find_model_path().is_some() {
             assert!(ev.iter().any(|(_, f)| *f > 0.0 && *f <= TAG_SHARE + 1e-9), "no tagging progress: {ev:?}");
         }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn load_reply_carries_the_files_genre_only_when_tagged() {
+        use crate::decode::tests::write_wav_tagged;
+        let h = Harness::new();
+        let dir = temp_dir("eng-genre");
+        let tone: Vec<f32> = (0..44100).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let tagged = dir.join("tagged.wav");
+        write_wav_tagged(&tagged, &tone, 22050, &[(*b"TCON", "Bossa Nova")]);
+        h.send(&json!({"id":1,"cmd":"load","path":tagged}).to_string());
+        let r = h.reply(1);
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(r["genre"], json!("Bossa Nova"));
+
+        let plain = dir.join("plain.wav");
+        write_wav(&plain, &tone, 1, 22050);
+        h.send(&json!({"id":2,"cmd":"load","path":plain}).to_string());
+        let r = h.reply(2);
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert!(r.get("genre").is_none(), "{r}");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1649,6 +1680,7 @@ mod tests {
             channels: 1,
             audio_path: PathBuf::from("/nonexistent/song.wav"),
             title: None,
+            genre: None,
             reused: None,
             source: None,
             analysis: Mutex::new(None),

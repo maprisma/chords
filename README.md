@@ -21,7 +21,9 @@ Turn any song into a synced multi-instrument chord, solo and notation sheet, and
 - **Export** a printable PDF (A4 or Letter) and a ChordPro file.
 - **Library:** every import is kept, with its audio and analysis, so a song opens again at once
   and offline. Search, favourites, tags, sort, rename, find the chords again, remove the audio
-  but keep the sheet, delete with Undo.
+  but keep the sheet, delete with Undo. Filter and group by **artist, style and your own
+  categories** (coloured, reorderable); each group is a card that folds away and scrolls on its
+  own, so a big library stays easy to get through.
 
 Settings: language (8), appearance (desktop / light / dark), corners, app skin, left-handed
 diagrams, note names (C D E, Do Re Mi, German H), default practice speed, paper size, F12

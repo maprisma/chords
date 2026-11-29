@@ -26,6 +26,31 @@ String sourceLabel(SourceKind k) => switch (k) {
   SourceKind.capture => tr('Recorded'),
 };
 
+/// A song's style as shown: a built-in style in the chosen language, an own style as typed.
+String styleLabel(String style) => switch (style) {
+  'rock' => tr('Rock'),
+  'pop' => tr('Pop'),
+  'jazz' => tr('Jazz'),
+  'blues' => tr('Blues'),
+  'folk' => tr('Folk'),
+  'country' => tr('Country'),
+  'latin' => tr('Latin'),
+  'classical' => tr('Classical'),
+  'metal' => tr('Metal'),
+  'reggae' => tr('Reggae'),
+  'soul' => tr('Soul / R&B'),
+  'funk' => tr('Funk'),
+  'flamenco' => tr('Flamenco'),
+  'singer_songwriter' => tr('Singer-songwriter'),
+  'gospel' => tr('Gospel'),
+  'electronic' => tr('Electronic'),
+  'hiphop' => tr('Hip-hop'),
+  'world' => tr('World'),
+  'children' => tr('Children’s songs'),
+  'other' => tr('Other'),
+  _ => style,
+};
+
 String sizeLabel(int bytes) {
   if (bytes < 1024) return trf('{0} B', [bytes]);
   if (bytes < 1024 * 1024) return trf('{0} KB', [(bytes / 1024).toStringAsFixed(0)]);
@@ -67,6 +92,10 @@ String errorText(Object e) => switch (e) {
   FormatException() => tr('The AI’s answer could not be used.'),
   LibraryError(code: 'audio_too_large') => tr('The file is larger than the maximum import length allows.'),
   LibraryError(code: 'cancelled') => tr('Import cancelled.'),
+  LibraryError(code: 'category_exists') => tr('There is a category with this name already.'),
+  LibraryError(code: 'invalid_category_name') => tr('A category name has 1 to 40 characters.'),
+  LibraryError(code: 'invalid_style') => tr('A style has 1 to 40 characters.'),
+  LibraryError(code: 'too_many_categories') => tr('That is more categories than a library or song can have.'),
   LibraryError(:final message) => message,
   _ => '$e',
 };

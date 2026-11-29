@@ -25,6 +25,9 @@ class TestEngine implements EngineBackend {
   final Duration stepTime;
 
   final calls = <String>[];
+
+  /// The genre tag a loaded file answers with (the engine's optional `genre`).
+  String? genre;
   final _events = StreamController<EngineEvent>.broadcast();
   Timer? _clock, _capture;
   double position = 0, factor = 1, captured = 0;
@@ -125,7 +128,7 @@ class TestEngine implements EngineBackend {
     await _stages([EngineProgressStage.decode]);
     if (failLoad != null) throw EngineError(failLoad!, '');
     position = 0;
-    return EngineLoadResult(duration: duration, sampleRate: 44100, audioPath: path);
+    return EngineLoadResult(duration: duration, sampleRate: 44100, audioPath: path, genre: genre);
   }
 
   @override

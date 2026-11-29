@@ -62,16 +62,43 @@ Every song you bring in is kept here, ready to practise again. At the top are th
 While a song is being downloaded, recorded or analysed, its progress shows with a **Cancel**
 button.
 
-**Your songs** lists everything in the library with its length, key, capo and whether the audio
-is kept. Search by title, artist or tag; the chips filter by favourites or by where a song came
-from (YouTube, audio file, pasted, Ask AI, recorded); the sort button orders by newest, title or
-last practised. Click a song to open its sheet. The star marks a favourite; the **⋮** menu has
-Open sheet, Practice, Find the chords again, Open original video, Rename, Tags, Export PDF and
-ChordPro, **Export notes PDF…**, Remove audio, keep sheet, and Delete (with **Undo** right
-after). The filter chips show only what your library has. *Find the chords again* on a sheet you
-edited asks first: **Keep my sheet** (only the timing, key and solos are new) or **Replace the
-sheet**. *Remove audio* cannot be undone, so it asks first and says how much space it frees. The
-footer shows how many songs there are and how much disk space they use.
+**Your songs** lists everything in the library with its length, key, capo, style, categories and
+whether the audio is kept. Search by title, artist or tag; the chips filter by favourites or by
+where a song came from (YouTube, audio file, pasted, Ask AI, recorded); the sort button orders by
+newest, title or last practised. Click a song to open its sheet. The star marks a favourite; the
+**⋮** menu has Open sheet, Practice, Find the chords again, Open original video, Rename, Tags,
+**Style…**, **Categories…**, Export PDF and ChordPro, **Export notes PDF…**, Remove audio, keep
+sheet, and Delete (with **Undo** right after). The filter chips show only what your library
+has. *Find the chords again* on a sheet you edited asks first: **Keep my sheet** (only the
+timing, key and solos are new) or **Replace the sheet**. *Remove audio* cannot be undone, so it
+asks first and says how much space it frees. The footer shows how many songs there are and how
+much disk space they use.
+
+**Artist, style and categories.** Three drop-downs above the list narrow it down: **Artist**,
+**Style** and **Category**, each with *All* and the values your songs have, with how many songs
+have each. They work together with the search and the chips, and Maprisma Chords remembers them
+(a value no song has any more goes back to *All*).
+
+- A **style** is one of the built-in ones (Rock, Pop, Jazz, Blues, Folk, Country, Latin,
+  Classical, Metal, Reggae, Soul / R&B, Funk, Flamenco, Singer-songwriter, Gospel, Electronic,
+  Hip-hop, World, Children’s songs, Other) or your own word, up to 40 characters. An audio file
+  that has a genre tag gets its style when you import it ("Hard Rock" becomes Rock, "R&B" Soul /
+  R&B, an unknown genre is kept as it is), and a song looked up with **Ask AI** gets the style
+  the AI names. Change it any time with **⋮ › Style…** (or choose *None*).
+- **Categories** are your own: campfire, wedding, to learn… A song can be in up to 20 of them.
+  Tick them in **⋮ › Categories…**, where *New category…* makes a new one on the spot.
+  **Category › Manage categories…** adds, renames, colours, reorders (up and down) and deletes
+  them; deleting asks first and says how many songs lose the category (the songs stay).
+
+**Group by** (None, Artist, Style or Category) puts the songs into cards, one per artist, style
+or category, sorted by name (categories in your order) with *No artist / No style / No category*
+last. A song in several categories is in each of their cards. Click a card's header to fold it
+away; folded cards stay folded next time. A card with more than eight songs scrolls on its own,
+so a big library stays easy to get through.
+
+The styles and categories are stored in the library folder (each song's `entry.json`, and
+`categories.json` for the category names and colours), in the same format as the Chords plugin
+for Omarchy, so a library copied between the two keeps them.
 
 ## Sheet
 

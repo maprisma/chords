@@ -47,6 +47,23 @@ pub struct Decoded {
     pub channels: usize,
     pub sample_rate: u32,
     pub title: Option<String>,
+    /// The file's genre tag (ID3 `TCON`, Vorbis `GENRE`, MP4 `©gen`/`gnre`, RIFF `IGNR`, …),
+    /// trimmed, control characters dropped, at most [`MAX_GENRE_CHARS`] characters.
+    pub genre: Option<String>,
+}
+
+/// The longest genre text a `load` reply carries.
+pub const MAX_GENRE_CHARS: usize = 80;
+
+/// A tag value fit for a reply: control characters removed, whitespace trimmed, at most
+/// `max` characters; `None` when nothing is left.
+pub fn clean_tag(raw: &str, max: usize) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(max).collect::<String>().trim_end().to_string())
 }
 
 impl Decoded {
@@ -146,16 +163,20 @@ pub fn decode_file_with_limit(
         return err(ErrorCode::TooLong, format!("track is longer than {limit_min} minutes"));
     }
 
-    let title = {
+    let (title, genre) = {
         let mut t = None;
+        let mut g = None;
         if let Some(rev) = format.metadata().current() {
             for tag in &rev.media.tags {
-                if let Some(StandardTag::TrackTitle(s)) = &tag.std {
-                    t = Some(s.to_string());
+                match &tag.std {
+                    Some(StandardTag::TrackTitle(s)) => t = Some(s.to_string()),
+                    // the first genre wins (ID3 may list several)
+                    Some(StandardTag::Genre(s)) if g.is_none() => g = clean_tag(s, MAX_GENRE_CHARS),
+                    _ => {}
                 }
             }
         }
-        t.filter(|s| !s.trim().is_empty())
+        (t.filter(|s| !s.trim().is_empty()), g)
     };
 
     let mut out: Vec<f32> = Vec::new();
@@ -262,7 +283,7 @@ pub fn decode_file_with_limit(
         return err(ErrorCode::UnsupportedFormat, "no audio samples decoded");
     }
     progress(1.0);
-    Ok(Decoded { samples: out, channels: channels_out, sample_rate: rate, title })
+    Ok(Decoded { samples: out, channels: channels_out, sample_rate: rate, title, genre })
 }
 
 /// Mix interleaved audio down to mono.
@@ -325,6 +346,61 @@ pub mod tests {
             b.extend_from_slice(&v.to_le_bytes());
         }
         std::fs::write(path, b).unwrap();
+    }
+
+    /// 16-bit mono PCM WAV behind an ID3v2.3 tag with the given text frames, e.g.
+    /// `(*b"TCON", "Hard Rock")` (symphonia reads a leading ID3v2 tag for every format; it does
+    /// not hand on a WAV's own `LIST`/`INFO` chunk).
+    pub fn write_wav_tagged(path: &Path, samples: &[f32], rate: u32, frames: &[([u8; 4], &str)]) {
+        let mut body: Vec<u8> = Vec::new();
+        for (id, text) in frames {
+            let mut v = vec![0u8]; // ISO-8859-1 (ASCII texts only)
+            v.extend_from_slice(text.as_bytes());
+            body.extend_from_slice(id);
+            body.extend_from_slice(&(v.len() as u32).to_be_bytes());
+            body.extend_from_slice(&[0, 0]);
+            body.extend_from_slice(&v);
+        }
+        let n = body.len() as u32;
+        let syncsafe = [((n >> 21) & 0x7f) as u8, ((n >> 14) & 0x7f) as u8, ((n >> 7) & 0x7f) as u8, (n & 0x7f) as u8];
+        let mut b: Vec<u8> = b"ID3\x03\x00\x00".to_vec();
+        b.extend_from_slice(&syncsafe);
+        b.extend_from_slice(&body);
+        let wav = path.with_extension("tmp-wav");
+        write_wav(&wav, samples, 1, rate);
+        b.extend_from_slice(&std::fs::read(&wav).unwrap());
+        std::fs::remove_file(&wav).ok();
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn genre_tag_is_read_cleaned_and_capped() {
+        let dir = temp_dir("genre");
+        let tone: Vec<f32> = (0..22050).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let tagged = dir.join("tagged.wav");
+        write_wav_tagged(&tagged, &tone, 22050, &[(*b"TIT2", "My Song"), (*b"TCON", "  Hard Rock ")]);
+        let d = decode_file(&tagged, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(d.title.as_deref(), Some("My Song"));
+        assert_eq!(d.genre.as_deref(), Some("Hard Rock"));
+
+        let long = "x".repeat(200);
+        let capped = dir.join("long.wav");
+        write_wav_tagged(&capped, &tone, 22050, &[(*b"TCON", &long)]);
+        let d = decode_file(&capped, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(d.genre.map(|g| g.chars().count()), Some(MAX_GENRE_CHARS));
+
+        let plain = dir.join("plain.wav");
+        write_wav(&plain, &tone, 1, 22050);
+        let d = decode_file(&plain, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(d.genre, None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn clean_tag_drops_control_characters_and_blank_values() {
+        assert_eq!(clean_tag("\u{1b}[31mRock\n", 80).as_deref(), Some("[31mRock"));
+        assert_eq!(clean_tag("  \t ", 80), None);
+        assert_eq!(clean_tag("Singer / Songwriter", 6).as_deref(), Some("Singer"));
     }
 
     pub fn temp_dir(name: &str) -> std::path::PathBuf {

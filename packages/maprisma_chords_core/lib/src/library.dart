@@ -25,6 +25,7 @@ import 'engine.dart';
 import 'formats.dart';
 import 'simplifier.dart';
 import 'song.dart';
+import 'styles.dart';
 import 'theory.dart';
 
 /// Error thrown by [SongLibrary] operations.
@@ -312,6 +313,7 @@ typedef _NewSong = ({
   String? audioExt,
   String? audioSourcePath,
   int limit,
+  String? style,
 });
 
 final _validEntryId = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
@@ -688,7 +690,10 @@ final class LibraryEntry {
     this.favourite = false,
     this.notes = '',
     this.audioFile,
-  }) : tags = List<String>.unmodifiable(tags);
+    this.style,
+    List<String> categories = const [],
+  }) : tags = List<String>.unmodifiable(tags),
+       categories = List<String>.unmodifiable(categories);
 
   final String id;
   final String title;
@@ -706,6 +711,15 @@ final class LibraryEntry {
 
   /// Relative filename of the stored audio file (e.g. `audio.m4a`), or `null`.
   final String? audioFile;
+
+  /// The song's style: a built-in key ([builtInStyles]) or the user's own text (1–40
+  /// characters), `null` when none is set.
+  final String? style;
+
+  /// Ids of the library's categories (`categories.json`) this song is in, at most
+  /// [maxSongCategories]. Ids no category has (any more) are ignored when shown and dropped on
+  /// the entry's next write.
+  final List<String> categories;
 
   /// The played key of the written chord shapes (`key − capo`) for display.
   MusicalKey? get playedKey => key?.transpose(-capo);
@@ -726,6 +740,8 @@ final class LibraryEntry {
     favourite: favourite,
     notes: notes,
     audioFile: audioFile,
+    style: style,
+    categories: categories,
   );
 
   LibraryEntry copyWith({
@@ -743,6 +759,9 @@ final class LibraryEntry {
     String? notes,
     String? audioFile,
     bool clearAudioFile = false,
+    String? style,
+    bool clearStyle = false,
+    List<String>? categories,
   }) => LibraryEntry(
     id: id,
     title: title ?? this.title,
@@ -757,6 +776,8 @@ final class LibraryEntry {
     favourite: favourite ?? this.favourite,
     notes: notes ?? this.notes,
     audioFile: clearAudioFile ? null : (audioFile ?? this.audioFile),
+    style: clearStyle ? null : (style ?? this.style),
+    categories: categories ?? this.categories,
   );
 
   Map<String, Object?> toJson() => {
@@ -773,6 +794,8 @@ final class LibraryEntry {
     'favourite': favourite,
     'notes': notes,
     if (audioFile != null) 'audio_file': audioFile,
+    if (style != null) 'style': style,
+    if (categories.isNotEmpty) 'categories': categories,
   };
 
   factory LibraryEntry.fromJson(Map<String, Object?> json) {
@@ -854,8 +877,287 @@ final class LibraryEntry {
       favourite: (rawFav as bool?) ?? false,
       notes: (rawNotes as String?) ?? '',
       audioFile: rawAudio as String?,
+      // both optional and written by two apps: a broken value reads as none, never as a broken entry
+      style: normalizeStyle(json['style']),
+      categories: _categoryIdsOf(json['categories']),
     );
   }
+
+  static List<String> _categoryIdsOf(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <String>[];
+    for (final v in raw) {
+      if (out.length >= maxSongCategories) break;
+      if (v is String && validCategoryId(v) && !out.contains(v)) out.add(v);
+    }
+    return out;
+  }
+}
+
+// --- categories (`<library>/categories.json`) ------------------------------------------------------
+
+/// At most this many categories per library.
+const maxCategories = 200;
+
+/// At most this many categories per song.
+const maxSongCategories = 20;
+
+/// The longest category name.
+const maxCategoryNameChars = 40;
+
+final _categoryIdPattern = RegExp(r'^c-[0-9a-f]{12}$');
+final _colorPattern = RegExp(r'^#[0-9a-fA-F]{6}$');
+final _controlChars = RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]');
+const _maxCategoriesBytes = 256 * 1024;
+
+/// Whether [id] is a category id: `c-` and 12 lower-case hex digits.
+bool validCategoryId(String id) => _categoryIdPattern.hasMatch(id);
+
+/// [raw] trimmed when it is a valid category name (1–40 characters, no control characters),
+/// else `null`.
+String? normalizeCategoryName(Object? raw) {
+  if (raw is! String) return null;
+  final t = raw.trim();
+  if (t.isEmpty || t.runes.length > maxCategoryNameChars || _controlChars.hasMatch(t)) return null;
+  return t;
+}
+
+/// [raw] as a stored colour: `#rrggbb` in lower case, or `null` (the theme's accent) for `null`.
+/// Throws [LibraryError] `invalid_color` for anything else.
+String? normalizeCategoryColor(Object? raw) {
+  if (raw == null) return null;
+  if (raw is! String || !_colorPattern.hasMatch(raw.trim())) {
+    throw LibraryError('invalid_color', 'A category colour is #rrggbb or none');
+  }
+  return raw.trim().toLowerCase();
+}
+
+/// One user-defined category of the library.
+final class LibraryCategory {
+  const LibraryCategory({required this.id, required this.name, this.color});
+
+  final String id;
+  final String name;
+
+  /// `#rrggbb`, or `null` for the theme's accent colour.
+  final String? color;
+
+  LibraryCategory copyWith({String? name, String? color, bool clearColor = false}) =>
+      LibraryCategory(id: id, name: name ?? this.name, color: clearColor ? null : (color ?? this.color));
+
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'color': color};
+
+  @override
+  bool operator ==(Object other) =>
+      other is LibraryCategory && other.id == id && other.name == name && other.color == color;
+
+  @override
+  int get hashCode => Object.hash(id, name, color);
+
+  @override
+  String toString() => 'LibraryCategory($id, $name, $color)';
+}
+
+/// The categories of a library as read: [ok] is false when `categories.json` exists but is broken
+/// (not JSON, wrong shape, a symlink, too big): it then reads as no categories, and nothing
+/// prunes songs' ids or overwrites the file until the user changes the categories.
+typedef CategoriesRead = ({List<LibraryCategory> categories, bool ok});
+
+/// Parses a `categories.json` text. Invalid items (bad id, name or colour, a repeated id or
+/// name) are skipped; more than [maxCategories] are cut. Throws [FormatException] for a file that
+/// is not `{"version": 1, "categories": [...]}`.
+List<LibraryCategory> parseCategoriesJson(String text) {
+  final data = jsonDecode(text);
+  if (data is! Map) throw const FormatException('categories.json is not an object');
+  final version = data['version'];
+  if (version != null && version != 1) throw FormatException('Unknown categories.json version $version');
+  final raw = data['categories'];
+  if (raw is! List) throw const FormatException('categories.json has no category list');
+  final out = <LibraryCategory>[];
+  final ids = <String>{}, names = <String>{};
+  for (final item in raw) {
+    if (out.length >= maxCategories) break;
+    if (item is! Map) continue;
+    final id = item['id'], name = normalizeCategoryName(item['name']), color = item['color'];
+    if (id is! String || !validCategoryId(id) || name == null) continue;
+    if (color != null && (color is! String || !_colorPattern.hasMatch(color))) continue;
+    if (!ids.add(id) || !names.add(name.toLowerCase())) continue;
+    out.add(LibraryCategory(id: id, name: name, color: (color as String?)?.toLowerCase()));
+  }
+  return out;
+}
+
+/// The `categories.json` text for [categories] (the file's order is the display order).
+String categoriesJsonText(List<LibraryCategory> categories) =>
+    '${const JsonEncoder.withIndent('  ').convert({'version': 1, 'categories': [for (final c in categories) c.toJson()]})}\n';
+
+// --- filters and groups ----------------------------------------------------------------------------
+
+/// What the Library groups its songs by.
+enum LibraryGroupBy {
+  none,
+  artist,
+  style,
+  category;
+
+  /// The setting / CLI value (`none|artist|style|category`); anything else is [none].
+  static LibraryGroupBy parse(Object? value) {
+    for (final g in values) {
+      if (g.name == value) return g;
+    }
+    return none;
+  }
+}
+
+/// The artist's grouping key: trimmed, lower case (`''` = no artist).
+String artistKey(String artist) => artist.trim().toLowerCase();
+
+/// One group of songs: [key] is the comparison key (artist and style in lower case, a category's
+/// id; `''` for the "No artist / style / category" group), [name] what the group shows (the
+/// artist and style as most of its songs write them, the category's name; `''` for "No …").
+final class LibraryGroup {
+  LibraryGroup({required this.by, required this.key, required this.name, this.category, required this.entries});
+
+  final LibraryGroupBy by;
+  final String key;
+  final String name;
+
+  /// The category of a category group.
+  final LibraryCategory? category;
+  final List<LibraryEntry> entries;
+
+  /// The "No artist / No style / No category" group.
+  bool get isNone => key.isEmpty;
+
+  /// The key under which a collapsed group is remembered (`library_collapsed_groups`):
+  /// `<kind>:<key>`, e.g. `artist:the beatles`, `style:rock`, `category:c-1a2b3c4d5e6f`, `style:`.
+  String get collapseKey => '${by.name}:$key';
+
+  Map<String, Object?> toJson() => {
+    'key': key,
+    'name': name,
+    'count': entries.length,
+    'ids': [for (final e in entries) e.id],
+  };
+}
+
+/// [entries] in groups (the entries keep their order inside each group). Artist and style groups
+/// are sorted by name A–Z ([sortName] turns a style group's name into the shown, translated
+/// one), category groups follow the categories' order; the "No …" group is last, empty groups
+/// are left out. A song in several categories is in each of its category groups; ids of unknown
+/// categories are ignored.
+List<LibraryGroup> groupEntries(
+  List<LibraryEntry> entries,
+  LibraryGroupBy by, {
+  List<LibraryCategory> categories = const [],
+  String Function(LibraryGroup group)? sortName,
+}) {
+  if (by == LibraryGroupBy.none) {
+    return [LibraryGroup(by: by, key: '', name: '', entries: entries)];
+  }
+  final buckets = <String, List<LibraryEntry>>{};
+  final spellings = <String, Map<String, int>>{};
+  final none = <LibraryEntry>[];
+  final known = {for (final c in categories) c.id: c};
+  for (final e in entries) {
+    switch (by) {
+      case LibraryGroupBy.artist:
+        final k = artistKey(e.artist);
+        if (k.isEmpty) {
+          none.add(e);
+        } else {
+          _count(spellings, k, e.artist.trim());
+          (buckets[k] ??= []).add(e);
+        }
+      case LibraryGroupBy.style:
+        final st = e.style;
+        if (st == null) {
+          none.add(e);
+        } else {
+          final k = styleKey(st);
+          _count(spellings, k, st);
+          (buckets[k] ??= []).add(e);
+        }
+      case LibraryGroupBy.category:
+        final ids = e.categories.where(known.containsKey).toSet();
+        if (ids.isEmpty) none.add(e);
+        for (final id in ids) {
+          (buckets[id] ??= []).add(e);
+        }
+      case LibraryGroupBy.none:
+        break;
+    }
+  }
+  final groups = <LibraryGroup>[];
+  if (by == LibraryGroupBy.category) {
+    for (final c in categories) {
+      final list = buckets[c.id];
+      if (list != null) groups.add(LibraryGroup(by: by, key: c.id, name: c.name, category: c, entries: list));
+    }
+  } else {
+    for (final k in buckets.keys) {
+      groups.add(LibraryGroup(by: by, key: k, name: _bestSpelling(spellings[k]!), entries: buckets[k]!));
+    }
+    String shown(LibraryGroup g) => (sortName?.call(g) ?? g.name).toLowerCase();
+    groups.sort((a, b) {
+      final c = shown(a).compareTo(shown(b));
+      return c != 0 ? c : a.key.compareTo(b.key);
+    });
+  }
+  if (none.isNotEmpty) groups.add(LibraryGroup(by: by, key: '', name: '', entries: none));
+  return groups;
+}
+
+void _count(Map<String, Map<String, int>> spellings, String key, String spelling) {
+  final m = spellings[key] ??= {};
+  m[spelling] = (m[spelling] ?? 0) + 1;
+}
+
+/// The spelling most songs use (a tie: the one sorting first, so "Oasis" before "oasis"), the
+/// same whatever order the songs come in.
+String _bestSpelling(Map<String, int> counts) {
+  String? best;
+  for (final e in counts.entries) {
+    final b = best;
+    if (b == null || e.value > counts[b]! || (e.value == counts[b]! && e.key.compareTo(b) < 0)) best = e.key;
+  }
+  return best!;
+}
+
+/// One value of a Library drop-down: [key] as in [LibraryGroup.key], [name] as first written,
+/// [count] songs with it.
+typedef FacetValue = ({String key, String name, int count});
+
+/// The artists, styles and categories present in [entries], with their song counts (artists
+/// and styles in the spelling most of their songs use, sorted by key; categories in their order,
+/// only those with songs).
+({List<FacetValue> artists, List<FacetValue> styles, List<FacetValue> categories}) libraryFacets(
+  List<LibraryEntry> entries,
+  List<LibraryCategory> categories,
+) {
+  final artists = <String, Map<String, int>>{}, styles = <String, Map<String, int>>{}, cats = <String, int>{};
+  final known = {for (final c in categories) c.id};
+  for (final e in entries) {
+    final a = artistKey(e.artist);
+    if (a.isNotEmpty) _count(artists, a, e.artist.trim());
+    final st = e.style;
+    if (st != null) _count(styles, styleKey(st), st);
+    for (final id in e.categories.toSet()) {
+      if (known.contains(id)) cats[id] = (cats[id] ?? 0) + 1;
+    }
+  }
+  List<FacetValue> values(Map<String, Map<String, int>> m) => [
+    for (final k in m.keys.toList()..sort())
+      (key: k, name: _bestSpelling(m[k]!), count: m[k]!.values.fold(0, (a, b) => a + b)),
+  ];
+  return (
+    artists: values(artists),
+    styles: values(styles),
+    categories: [
+      for (final c in categories)
+        if (cats[c.id] case final n?) (key: c.id, name: c.name, count: n),
+    ],
+  );
 }
 
 /// Sort order for [SongLibrary.list].
@@ -1033,9 +1335,183 @@ final class SongLibrary {
   void _writeEntry(LibraryEntry entry) {
     final dir = prepareEntryDir(entry.id);
     debugBeforeEntryWrite?.call(entry.id);
+    // ids of categories that are gone are dropped here (not while a broken categories.json
+    // reads as none: the songs keep them until the file is fixed or the user changes categories)
+    if (entry.categories.isNotEmpty) {
+      final read = readCategories();
+      if (read.ok) {
+        final known = {for (final c in read.categories) c.id};
+        final kept = [for (final id in entry.categories) if (known.contains(id)) id];
+        if (kept.length != entry.categories.length) entry = entry.copyWith(categories: kept);
+      }
+    }
     final jsonText = '${const JsonEncoder.withIndent('  ').convert(entry.toJson())}\n';
     _atomicWriteText(p.join(dir, 'entry.json'), jsonText);
   }
+
+  // --- categories --------------------------------------------------------------------------------
+
+  /// `<library>/categories.json`.
+  String get categoriesFile => p.join(rootDir, 'categories.json');
+
+  /// The library's categories in their order, with whether the file could be read (a missing
+  /// file is fine: no categories). Bounded, never through a symlink.
+  CategoriesRead readCategories() {
+    final path = categoriesFile;
+    if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+      return (categories: const <LibraryCategory>[], ok: true);
+    }
+    final raw = readRegularNoFollow(path, maxBytes: _maxCategoriesBytes);
+    if (raw.isEmpty) return (categories: const <LibraryCategory>[], ok: false);
+    try {
+      return (categories: List<LibraryCategory>.unmodifiable(parseCategoriesJson(raw)), ok: true);
+    } on FormatException {
+      return (categories: const <LibraryCategory>[], ok: false);
+    } on TypeError {
+      return (categories: const <LibraryCategory>[], ok: false);
+    }
+  }
+
+  /// The library's categories in their order (none when `categories.json` is broken).
+  List<LibraryCategory> categories() => readCategories().categories;
+
+  void _writeCategories(List<LibraryCategory> categories) {
+    _ensureRoot();
+    _atomicWriteText(categoriesFile, categoriesJsonText(categories));
+  }
+
+  /// The category with id [idOrName], else the one named [idOrName] (any case).
+  LibraryCategory? findCategory(String idOrName) {
+    final all = categories();
+    for (final c in all) {
+      if (c.id == idOrName) return c;
+    }
+    final low = idOrName.trim().toLowerCase();
+    for (final c in all) {
+      if (c.name.toLowerCase() == low) return c;
+    }
+    return null;
+  }
+
+  LibraryCategory _requireCategory(List<LibraryCategory> all, String idOrName) {
+    for (final c in all) {
+      if (c.id == idOrName) return c;
+    }
+    final low = idOrName.trim().toLowerCase();
+    for (final c in all) {
+      if (c.name.toLowerCase() == low) return c;
+    }
+    throw LibraryError('category_not_found', 'No such category: $idOrName');
+  }
+
+  String _checkedName(List<LibraryCategory> all, String name, {String? exceptId}) {
+    final clean = normalizeCategoryName(name);
+    if (clean == null) {
+      throw LibraryError('invalid_category_name', 'A category name has 1 to $maxCategoryNameChars characters');
+    }
+    final low = clean.toLowerCase();
+    if (all.any((c) => c.id != exceptId && c.name.toLowerCase() == low)) {
+      throw LibraryError('category_exists', 'There is a category "$clean" already');
+    }
+    return clean;
+  }
+
+  String _newCategoryId(List<LibraryCategory> all) {
+    while (true) {
+      final id = 'c-${List.generate(12, (_) => _random.nextInt(16).toRadixString(16)).join()}';
+      if (!all.any((c) => c.id == id)) return id;
+    }
+  }
+
+  /// Adds a category named [name] (1–40 characters, unique in any case) with [color]
+  /// (`#rrggbb`, `null` = the theme's accent) at the end.
+  LibraryCategory addCategory(String name, {String? color}) => lock(() {
+    final all = categories();
+    if (all.length >= maxCategories) {
+      throw LibraryError('too_many_categories', 'A library has at most $maxCategories categories');
+    }
+    final category = LibraryCategory(id: _newCategoryId(all), name: _checkedName(all, name), color: normalizeCategoryColor(color));
+    _writeCategories([...all, category]);
+    return category;
+  });
+
+  LibraryCategory renameCategory(String idOrName, String name) => lock(() {
+    final all = categories();
+    final old = _requireCategory(all, idOrName);
+    final renamed = old.copyWith(name: _checkedName(all, name, exceptId: old.id));
+    _writeCategories([for (final c in all) c.id == old.id ? renamed : c]);
+    return renamed;
+  });
+
+  /// Sets the colour of a category: `#rrggbb`, or `null` for the theme's accent.
+  LibraryCategory setCategoryColor(String idOrName, String? color) => lock(() {
+    final all = categories();
+    final old = _requireCategory(all, idOrName);
+    final clean = normalizeCategoryColor(color);
+    final next = clean == null ? old.copyWith(clearColor: true) : old.copyWith(color: clean);
+    _writeCategories([for (final c in all) c.id == old.id ? next : c]);
+    return next;
+  });
+
+  /// Moves a category [delta] places (−1 up, +1 down), clamped to the list.
+  List<LibraryCategory> moveCategory(String idOrName, int delta) => lock(() {
+    final all = [...categories()];
+    final c = _requireCategory(all, idOrName);
+    final from = all.indexWhere((x) => x.id == c.id);
+    final to = (from + delta).clamp(0, all.length - 1);
+    if (to != from) {
+      all.insert(to, all.removeAt(from));
+      _writeCategories(all);
+    }
+    return List.unmodifiable(all);
+  });
+
+  /// How many songs are in the category [id].
+  int categorySongCount(String id) => _allEntries(rootDir).where((e) => e.categories.contains(id)).length;
+
+  /// Deletes a category and takes its id off every song, in one locked pass. Returns how many
+  /// songs lost it.
+  int deleteCategory(String idOrName) => lock(() {
+    final all = categories();
+    final gone = _requireCategory(all, idOrName);
+    _writeCategories([for (final c in all) if (c.id != gone.id) c]);
+    var count = 0;
+    for (final e in _allEntries(rootDir)) {
+      if (!e.categories.contains(gone.id)) continue;
+      _writeEntry(e.copyWith(categories: [for (final id in e.categories) if (id != gone.id) id]));
+      count++;
+    }
+    return count;
+  });
+
+  /// Sets the song's style ([normalizeStyle]; `null` or empty clears it).
+  LibraryEntry setStyle(String id, String? style) => lock(() {
+    final entry = _require(id);
+    final clean = normalizeStyle(style);
+    if (clean == null && style != null && style.trim().isNotEmpty) {
+      throw LibraryError('invalid_style', 'A style has 1 to $maxStyleChars characters');
+    }
+    final updated = clean == null ? entry.copyWith(clearStyle: true) : entry.copyWith(style: clean);
+    _writeEntry(updated);
+    return updated;
+  });
+
+  /// Sets the song's categories (ids of existing categories, at most [maxSongCategories]).
+  LibraryEntry setCategories(String id, List<String> categoryIds) => lock(() {
+    final entry = _require(id);
+    final known = {for (final c in categories()) c.id};
+    final ids = <String>[];
+    for (final c in categoryIds) {
+      if (!known.contains(c)) throw LibraryError('category_not_found', 'No such category: $c');
+      if (!ids.contains(c)) ids.add(c);
+    }
+    if (ids.length > maxSongCategories) {
+      throw LibraryError('too_many_categories', 'A song is in at most $maxSongCategories categories');
+    }
+    final updated = entry.copyWith(categories: ids);
+    _writeEntry(updated);
+    return updated;
+  });
 
   /// Finds an existing library entry matching a YouTube [videoId].
   LibraryEntry? findByYouTubeId(String videoId) {
@@ -1065,9 +1541,13 @@ final class SongLibrary {
     String? tag,
     SourceKind? source,
     bool? favouriteOnly,
+    String? artist,
+    String? style,
+    String? category,
   }) {
     // a growable copy: an empty library answers a constant list, which can't be sorted
     var entries = [..._allEntries(rootDir)];
+    entries = filterEntries(entries, artist: artist, style: style, category: category);
 
     if (source != null) {
       entries = entries.where((e) => e.source.kind == source).toList();
@@ -1100,6 +1580,22 @@ final class SongLibrary {
     });
 
     return entries;
+  }
+
+  /// [entries] with the given [artist] (trimmed, any case), [style] (a stored style, any case) and
+  /// [category] (an id); `null` or empty filters nothing.
+  static List<LibraryEntry> filterEntries(List<LibraryEntry> entries, {String? artist, String? style, String? category}) {
+    final a = artist == null ? '' : artistKey(artist);
+    final st = style == null ? '' : styleKey(normalizeStyle(style) ?? style);
+    final cat = category?.trim() ?? '';
+    if (a.isEmpty && st.isEmpty && cat.isEmpty) return entries;
+    return [
+      for (final e in entries)
+        if ((a.isEmpty || artistKey(e.artist) == a) &&
+            (st.isEmpty || (e.style != null && styleKey(e.style!) == st)) &&
+            (cat.isEmpty || e.categories.contains(cat)))
+          e,
+    ];
   }
 
   static int _compareLastPlayed(LibraryEntry a, LibraryEntry b) {
@@ -1155,9 +1651,10 @@ final class SongLibrary {
     bool keepAudio = true,
     int? maxImportMinutes,
     bool Function()? isCancelled,
+    String? style,
   }) {
     final req = _newSong(id, title, artist, source, durationSeconds, key, capo, tags, favourite, notes, song,
-        analysis, audioSourcePath, keepAudio, maxImportMinutes);
+        analysis, audioSourcePath, keepAudio, maxImportMinutes, style);
     final (existing, entryId, dir) = _addBegin(req);
     if (existing != null) return existing;
     try {
@@ -1191,9 +1688,10 @@ final class SongLibrary {
     bool keepAudio = true,
     int? maxImportMinutes,
     bool Function()? isCancelled,
+    String? style,
   }) async {
     final req = _newSong(id, title, artist, source, durationSeconds, key, capo, tags, favourite, notes, song,
-        analysis, audioSourcePath, keepAudio, maxImportMinutes);
+        analysis, audioSourcePath, keepAudio, maxImportMinutes, style);
     final (existing, entryId, dir) = _addBegin(req);
     if (existing != null) return existing;
     try {
@@ -1225,6 +1723,7 @@ final class SongLibrary {
     String? audioSourcePath,
     bool keepAudio,
     int? maxImportMinutes,
+    String? style,
   ) {
     // everything that can be refused is checked before the folder exists
     if (id != null) _validateId(id);
@@ -1251,6 +1750,7 @@ final class SongLibrary {
       audioExt: ext,
       audioSourcePath: audioSourcePath,
       limit: debugAudioCopyLimitBytes ?? audioCopyLimitBytes(maxImportMinutes),
+      style: normalizeStyle(style),
     );
   }
 
@@ -1299,6 +1799,7 @@ final class SongLibrary {
       favourite: req.favourite,
       notes: req.notes,
       audioFile: req.audioExt == null ? null : 'audio${req.audioExt}',
+      style: req.style,
     );
     if (song != null) {
       _atomicWriteText(p.join(dir, 'song.cho'), ChordPro.write(song));

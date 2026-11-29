@@ -23,6 +23,11 @@ const settingDefaults = <String, Object?>{
   'keep_audio': true,
   'max_import_minutes': 30,
   'library_sort': 'added',
+  // Library › Group by: none | artist | style | category
+  'library_group': 'none',
+  // collapsed group cards, "<kind>:<key>" (e.g. "artist:the beatles", "category:c-1a2b3c4d5e6f",
+  // "style:" for No style), at most 500
+  'library_collapsed_groups': <String>[],
   'timeline_chords': true,
   'timeline_solo': true,
   'timeline_notation': true,
@@ -44,6 +49,9 @@ const settingDefaults = <String, Object?>{
   'practice_count_in': false,
 };
 
+/// The most collapsed Library group cards remembered.
+const maxCollapsedGroups = 500;
+
 final class SettingsStore {
   SettingsStore(this.file);
   final String file;
@@ -58,7 +66,9 @@ final class SettingsStore {
       out[key] = valid(key, v) ? v : fallback;
     });
     // optional keys: a broken value on disk is dropped (the window uses its own default)
-    for (final key in const ['window_size', 'window_position', 'chord_mode', 'timeline_lane_order', 'ai_helper']) {
+    // (the Library drop-downs, library_filter_artist / _style / _category: null or missing = All;
+    // an artist and a style in lower case, a category's id; cleared when no song has it any more)
+    for (final key in const ['window_size', 'window_position', 'chord_mode', 'timeline_lane_order', 'ai_helper', 'library_filter_artist', 'library_filter_style', 'library_filter_category']) {
       if (out.containsKey(key) && !valid(key, out[key])) out.remove(key);
     }
     return out;
@@ -72,6 +82,10 @@ final class SettingsStore {
     'note_names' => v is String && const {'letters', 'solfege', 'german'}.contains(v),
     'paper' => v is String && const {'a4', 'letter'}.contains(v),
     'library_sort' => v is String && const {'added', 'title', 'lastPlayed'}.contains(v),
+    'library_filter_artist' || 'library_filter_style' || 'library_filter_category' =>
+      v == null || (v is String && v.isNotEmpty && v.length <= 200 && !v.contains('\x00')),
+    'library_group' => v is String && const {'none', 'artist', 'style', 'category'}.contains(v),
+    'library_collapsed_groups' => v is List && v.length <= maxCollapsedGroups && v.every((x) => x is String && x.length <= 300),
     'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
     'note_capture' => v is String && const {'standard', 'high', 'max'}.contains(v),
     // the presets of the wide range; Practice clamps a default outside the normal one
