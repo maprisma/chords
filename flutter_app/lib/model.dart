@@ -185,8 +185,8 @@ class ChordsModel extends ChangeNotifier {
     showBassLane = s['timeline_bass'] != false;
     showDrumsLane = s['timeline_drums'] != false;
     timelineSplit = s['timeline_split'] == true;
-    final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 4.0;
-    timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 4.0;
+    final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 8.0;
+    timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 8.0;
     final rawOrder = s['timeline_lane_order'];
     if (rawOrder is List) {
       laneOrder = [for (final x in rawOrder) if (x is String && x.isNotEmpty) x];
@@ -899,11 +899,9 @@ class ChordsModel extends ChangeNotifier {
         unawaited(searchVideosForSong(q, forSongId: id));
       }
     }
-    // Songs analysed before melody/band/neural-instrument detection existed get filled in
-    // automatically without touching the chords or sheet.
-    final needsMelody = analysis != null &&
-        (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 10)));
+    // Songs analysed before the latest melody/band/neural-instrument classifier version
+    // get refreshed automatically without touching the chords or sheet.
+    final needsMelody = _needsMelodyRefresh(analysis);
     final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));
@@ -1019,10 +1017,18 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s; persisted, default 4 s).
+  /// Current melody classifier version matching `MELODY_CLASSIFIER_VERSION` in `engine/src/analysis/melody.rs`.
+  static const int currentMelodyVersion = 11;
+
+  static bool _needsMelodyRefresh(AnalysisResult? a) =>
+      a != null &&
+      (a.melody == null ||
+          (a.melody!.notes.length >= 20 && (a.melody!.instruments.isEmpty || a.melody!.version < currentMelodyVersion)));
+
+  /// The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s; persisted, default 8 s).
   static const timelineZooms = [0.0, 2.0, 4.0, 8.0, 16.0];
   static const double liveWindowSeconds = 1.0;
-  double timelineSeconds = 4.0;
+  double timelineSeconds = 8.0;
   double get effectiveTimelineSeconds => timelineSeconds <= 0 ? liveWindowSeconds : timelineSeconds;
 
   /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).
@@ -1340,8 +1346,7 @@ class ChordsModel extends ChangeNotifier {
     try {
       await _ensureLoaded(id);
       if (_disposed || _melodyCancelled || currentId != id || busy) return;
-      final needsMelody = initial.melody == null ||
-          (initial.melody!.notes.length >= 20 && (initial.melody!.instruments.isEmpty || initial.melody!.version < 5));
+      final needsMelody = _needsMelodyRefresh(initial);
       final Melody? m = needsMelody ? await engine.melody(beats: initial.beats, key: initial.key?.key) : null;
       if (_disposed || _melodyCancelled) return;
       BandAnalysis? b;

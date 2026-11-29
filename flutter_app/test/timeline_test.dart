@@ -116,8 +116,8 @@ void main() {
     await openTimeline(tester, w, id);
     final m = w.state(tester).model;
     final p = m.practice!;
-    expect(m.timelineSeconds, 4);
-    expect(chordsPainter(tester).seconds, 4);
+    expect(m.timelineSeconds, 8);
+    expect(chordsPainter(tester).seconds, 8);
     await tester.tap(find.text('Live'));
     await tester.pumpAndSettle();
     expect(m.timelineSeconds, 0);

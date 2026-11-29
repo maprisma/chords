@@ -28,7 +28,7 @@ const settingDefaults = <String, Object?>{
   'timeline_drums': true,
   'timeline_split': false,
   'timeline_tooltips': true,
-  'timeline_seconds': 4,
+  'timeline_seconds': 8,
   'sheet_diagrams': true,
   'sheet_chords': true,
   'sheet_solo': true,

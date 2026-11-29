@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.8 (2026-11-29)
+
+Full-density note capture on dense multi-instrument mixes (`melody.rs` v11), fixed automatic melody refresh on open, and `8 s` default timeline interval.
+
+- **Full-Density Note Capture (`melody.rs` v11):**
+  - Tightened ensemble voicing (`prom_on = 1.16`, `prom_off = 1.04`), fast-run splitting (`40 ms` min note & pitch split), onset sensitivity (`onset_z = 1.8`), and legato fade tolerance (`fade_ratio = 0.40`) plus matching 2nd/3rd-guitar recovery thresholds so fast runs and chord-melody phrases are captured continuously (on *Entre dos aguas*: `782 → 2,724` guitar notes, `82` notes in the `1:00–1:10` window; *Take Five*: Keys `941 → 1,360` notes; *Lotus Feet* duet: `881` notes across Guitar 1 & Guitar 2).
+  - Sliced very long continuous guitar runs (`>18` notes) into 12-note sub-phrases inside `split_multiple_guitars` so continuous dual/triple guitar exchanges still separate cleanly.
+- **Fixed Auto-Refresh Version Guard (`model.dart`):**
+  - Unified `open()` and `_runMelody()` onto a single `ChordsModel.currentMelodyVersion` (`11`) constant, fixing a stale `< 5` check inside `_runMelody()` that previously prevented existing library songs (`v5–v9`) from auto-updating when opened.
+- **Default Timeline Interval `8 s` (`settings_store.dart`, `model.dart`, `settings_page.dart`):**
+  - Set the default Practice timeline interval to **`8 s`** while keeping **`Live (0 s)` · `2 s` · `4 s` · `8 s` · `16 s`** selectable in Practice and Settings.
+
 ## 1.2.7 (2026-11-29)
 
 Dense-mix & fast-run melody note capture (`melody.rs` v10), simultaneous Dual & Triple Guitar (`Guitar 1` / `Guitar 2` / `Guitar 3`) separation and recovery, and `4 s` default Practice timeline interval.

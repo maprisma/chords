@@ -160,7 +160,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 10;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 11;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
@@ -456,12 +456,13 @@ pub fn transcribe_with_context(
     // prominence, fast-run split window, and onset/fade gates while keeping solo-guitar
     // chord-rejection thresholds untouched when no rhythm section is present.
     let band_mix = tag.is_some_and(|t| t.allows_drums() || t.allows_bass());
-    let prom_on = if band_mix { 1.32 } else { PROM_ON };
-    let prom_off = if band_mix { 1.12 } else { PROM_OFF };
-    let split_frames = if band_mix { frames_for(60) } else { SPLIT_FRAMES };
-    let onset_z = if band_mix { 2.2 } else { ONSET_Z };
-    let fade_ratio = if band_mix { 0.55 } else { FADE_RATIO };
-    let min_conf = if band_mix { 0.14 } else { MIN_CONFIDENCE };
+    let prom_on = if band_mix { 1.16 } else { PROM_ON };
+    let prom_off = if band_mix { 1.04 } else { PROM_OFF };
+    let split_frames = if band_mix { frames_for(40) } else { SPLIT_FRAMES };
+    let min_note_frames = if band_mix { frames_for(40) } else { MIN_NOTE_FRAMES };
+    let onset_z = if band_mix { 1.8 } else { ONSET_Z };
+    let fade_ratio = if band_mix { 0.40 } else { FADE_RATIO };
+    let min_conf = if band_mix { 0.06 } else { MIN_CONFIDENCE };
 
     // Voicing with hysteresis.
     let prom = |f: &Frame| -> f32 {
@@ -554,7 +555,7 @@ pub fn transcribe_with_context(
             let onset = z > onset_z
                 && frames[t].flux >= frames[t - 1].flux
                 && frames[t].flux >= frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
-                && len >= MIN_NOTE_FRAMES;
+                && len >= min_note_frames;
             if moved || onset {
                 raws.push(Raw { a: s, b: t, attacked });
                 s = t;
@@ -584,14 +585,14 @@ pub fn transcribe_with_context(
             prev_loud = peak;
         }
         prev_end = rw.b;
-        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+        if faded || rw.b - rw.a < min_note_frames {
             continue;
         }
         let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
         // The pitch of a note is its median; but when its first half sits
         // elsewhere (the tail already blends with an accompaniment note an
         // octave away), the start counts — the attack is the loudest part.
-        let half = (ps.len() / 2).max(MIN_NOTE_FRAMES.min(ps.len()));
+        let half = (ps.len() / 2).max(min_note_frames.min(ps.len()));
         let med_head = median(&mut ps[..half].to_vec());
         let med_all = median(&mut ps.clone());
         let mut med = if (med_all - med_head).abs() > 6.0 { med_head } else { med_all };
@@ -2781,10 +2782,10 @@ fn recover_second_guitar(
     }
     let g_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
 
-    const G2_LOUD_MIN: f32 = 0.24;
-    const G2_PROM_ON: f32 = 1.24;
-    const G2_PROM_OFF: f32 = 1.10;
-    const G2_MIN_CONF: f32 = 0.14;
+    const G2_LOUD_MIN: f32 = 0.16;
+    const G2_PROM_ON: f32 = 1.15;
+    const G2_PROM_OFF: f32 = 1.04;
+    const G2_MIN_CONF: f32 = 0.06;
 
     let g_prom = |f: &Frame| -> f32 {
         let Some(b) = f.cands.first() else { return 0.0 };
@@ -2852,7 +2853,8 @@ fn recover_second_guitar(
         }
     }
 
-    let split_f = frames_for(60);
+    let split_f = frames_for(40);
+    let min_g2_f = frames_for(40);
     struct GRaw {
         a: usize,
         b: usize,
@@ -2871,10 +2873,10 @@ fn recover_second_guitar(
             let moved = (t..(t + split_f).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
                 && t + split_f <= b;
             let z = (g_frames[t].flux - fm) / fsd;
-            let onset = z > 2.4
+            let onset = z > 1.9
                 && g_frames[t].flux >= g_frames[t - 1].flux
                 && g_frames[t].flux >= g_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
-                && len >= MIN_NOTE_FRAMES;
+                && len >= min_g2_f;
             if moved || onset {
                 raws.push(GRaw { a: s, b: t, attacked });
                 s = t;
@@ -2891,12 +2893,12 @@ fn recover_second_guitar(
     let mut prev_end = 0usize;
     for rw in raws {
         let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
-        let faded = !rw.attacked && rw.a == prev_end && peak < 0.60 * prev_loud;
+        let faded = !rw.attacked && rw.a == prev_end && peak < 0.45 * prev_loud;
         if !faded {
             prev_loud = peak;
         }
         prev_end = rw.b;
-        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+        if faded || rw.b - rw.a < min_g2_f {
             continue;
         }
         let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
@@ -3104,10 +3106,10 @@ fn recover_third_guitar(
     }
     let g_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
 
-    const G3_LOUD_MIN: f32 = 0.25;
-    const G3_PROM_ON: f32 = 1.26;
-    const G3_PROM_OFF: f32 = 1.12;
-    const G3_MIN_CONF: f32 = 0.15;
+    const G3_LOUD_MIN: f32 = 0.18;
+    const G3_PROM_ON: f32 = 1.16;
+    const G3_PROM_OFF: f32 = 1.04;
+    const G3_MIN_CONF: f32 = 0.06;
 
     let g_prom = |f: &Frame| -> f32 {
         let Some(b) = f.cands.first() else { return 0.0 };
@@ -3175,7 +3177,8 @@ fn recover_third_guitar(
         }
     }
 
-    let split_f = frames_for(60);
+    let split_f = frames_for(40);
+    let min_g3_f = frames_for(40);
     struct G3Raw {
         a: usize,
         b: usize,
@@ -3194,10 +3197,10 @@ fn recover_third_guitar(
             let moved = (t..(t + split_f).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
                 && t + split_f <= b;
             let z = (g_frames[t].flux - fm) / fsd;
-            let onset = z > 2.4
+            let onset = z > 1.9
                 && g_frames[t].flux >= g_frames[t - 1].flux
                 && g_frames[t].flux >= g_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
-                && len >= MIN_NOTE_FRAMES;
+                && len >= min_g3_f;
             if moved || onset {
                 raws.push(G3Raw { a: s, b: t, attacked });
                 s = t;
@@ -3214,12 +3217,12 @@ fn recover_third_guitar(
     let mut prev_end = 0usize;
     for rw in raws {
         let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
-        let faded = !rw.attacked && rw.a == prev_end && peak < 0.60 * prev_loud;
+        let faded = !rw.attacked && rw.a == prev_end && peak < 0.45 * prev_loud;
         if !faded {
             prev_loud = peak;
         }
         prev_end = rw.b;
-        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+        if faded || rw.b - rw.a < min_g3_f {
             continue;
         }
         let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
@@ -3281,7 +3284,7 @@ fn split_multiple_guitars(
     phrase_inst: &[SoloInstrument],
 ) {
     struct GPhrase {
-        pi: usize,
+        indices: Vec<usize>,
         count: usize,
         dur: f32,
         upper: f32,
@@ -3292,43 +3295,52 @@ fn split_multiple_guitars(
 
     let mut gph: Vec<GPhrase> = Vec::new();
     let mut total_notes = 0usize;
-    for (pi, (ph, &inst)) in phrases.iter().zip(phrase_inst).enumerate() {
+    for (ph, &inst) in phrases.iter().zip(phrase_inst) {
         if inst != SoloInstrument::Guitar || ph.len() < 3 {
             continue;
         }
-        let mut wsum = 0.0f32;
-        let mut su = 0.0f32;
-        let mut sm = 0.0f32;
-        let mut ss = 0.0f32;
-        let mut sp = 0.0f32;
-        let mut dur = 0.0f32;
-        for &idx in ph {
-            let tb = &timbres[idx];
-            let w = tb.dur_s.max(0.05);
-            wsum += w;
-            dur += tb.dur_s;
-            su += tb.upper_ratio.min(3.0) * w;
-            sm += tb.midi * w;
-            ss += tb.sustain_db_s.clamp(-18.0, 2.0) * w;
-            sp += stereo_pans.get(idx).copied().unwrap_or(0.0) * w;
+        // Slice very long continuous guitar runs (>18 notes) into ~12-note sub-phrases so
+        // fast trading / alternating dual/triple guitars without silence gaps still cluster cleanly.
+        let sub_chunks: Vec<&[usize]> = if ph.len() > 18 {
+            ph.chunks(12).filter(|c| c.len() >= 3).collect()
+        } else {
+            vec![ph.as_slice()]
+        };
+        for chunk in sub_chunks {
+            let mut wsum = 0.0f32;
+            let mut su = 0.0f32;
+            let mut sm = 0.0f32;
+            let mut ss = 0.0f32;
+            let mut sp = 0.0f32;
+            let mut dur = 0.0f32;
+            for &idx in chunk {
+                let tb = &timbres[idx];
+                let w = tb.dur_s.max(0.05);
+                wsum += w;
+                dur += tb.dur_s;
+                su += tb.upper_ratio.min(3.0) * w;
+                sm += tb.midi * w;
+                ss += tb.sustain_db_s.clamp(-18.0, 2.0) * w;
+                sp += stereo_pans.get(idx).copied().unwrap_or(0.0) * w;
+            }
+            if wsum <= 0.0 {
+                continue;
+            }
+            let upper = su / wsum;
+            let midi = sm / wsum;
+            let sustain = ss / wsum;
+            let pan = sp / wsum;
+            total_notes += chunk.len();
+            gph.push(GPhrase {
+                indices: chunk.to_vec(),
+                count: chunk.len(),
+                dur,
+                upper,
+                sustain,
+                pan,
+                feat: [upper / 0.25, midi / 12.0, sustain / 5.0, pan * 3.0],
+            });
         }
-        if wsum <= 0.0 {
-            continue;
-        }
-        let upper = su / wsum;
-        let midi = sm / wsum;
-        let sustain = ss / wsum;
-        let pan = sp / wsum;
-        total_notes += ph.len();
-        gph.push(GPhrase {
-            pi,
-            count: ph.len(),
-            dur,
-            upper,
-            sustain,
-            pan,
-            feat: [upper / 0.25, midi / 12.0, sustain / 5.0, pan * 3.0],
-        });
     }
     if gph.len() < 4 || total_notes < 40 {
         return;
@@ -3463,33 +3475,35 @@ fn split_multiple_guitars(
                     };
                     for (i, p) in gph.iter().enumerate() {
                         let tag = tag_for(assign3[i]);
-                        for &idx in &phrases[p.pi] {
+                        for &idx in &p.indices {
                             if notes[idx].instrument == Some(SoloInstrument::Guitar) {
                                 notes[idx].instrument = Some(tag);
                             }
                         }
                     }
                     for (ph, &inst) in phrases.iter().zip(phrase_inst) {
-                        if inst != SoloInstrument::Guitar || ph.len() >= 3 {
+                        if inst != SoloInstrument::Guitar {
+                            continue;
+                        }
+                        let leftover: Vec<usize> = ph.iter().copied().filter(|&idx| notes[idx].instrument == Some(SoloInstrument::Guitar)).collect();
+                        if leftover.is_empty() {
                             continue;
                         }
                         let (mut su, mut sm, mut ss, mut sp) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                        for &idx in ph {
+                        for &idx in &leftover {
                             su += timbres[idx].upper_ratio.min(3.0);
                             sm += timbres[idx].midi;
                             ss += timbres[idx].sustain_db_s.clamp(-18.0, 2.0);
                             sp += stereo_pans.get(idx).copied().unwrap_or(0.0);
                         }
-                        let n = ph.len() as f32;
+                        let n = leftover.len() as f32;
                         let f = [(su / n) / 0.25, (sm / n) / 12.0, (ss / n) / 5.0, (sp / n) * 3.0];
                         let best_c = (0..3)
                             .min_by(|&a, &b| dist2(f, cen[a]).total_cmp(&dist2(f, cen[b])))
                             .unwrap_or(0);
                         let tag = tag_for(best_c);
-                        for &idx in ph {
-                            if notes[idx].instrument == Some(SoloInstrument::Guitar) {
-                                notes[idx].instrument = Some(tag);
-                            }
+                        for &idx in &leftover {
+                            notes[idx].instrument = Some(tag);
                         }
                     }
                     return;
@@ -3582,35 +3596,37 @@ fn split_multiple_guitars(
     };
     for (i, p) in gph.iter().enumerate() {
         let tag = if assign[i] == g1_cluster { SoloInstrument::Guitar1 } else { SoloInstrument::Guitar2 };
-        for &idx in &phrases[p.pi] {
+        for &idx in &p.indices {
             if notes[idx].instrument == Some(SoloInstrument::Guitar) {
                 notes[idx].instrument = Some(tag);
             }
         }
     }
-    // Fold any short (<3 note) leftover Guitar phrases into the nearest of Guitar1 / Guitar2.
+    // Fold any leftover Guitar notes (short phrases or tail sub-chunks) into the nearest of Guitar1 / Guitar2.
     for (ph, &inst) in phrases.iter().zip(phrase_inst) {
-        if inst != SoloInstrument::Guitar || ph.len() >= 3 {
+        if inst != SoloInstrument::Guitar {
+            continue;
+        }
+        let leftover: Vec<usize> = ph.iter().copied().filter(|&idx| notes[idx].instrument == Some(SoloInstrument::Guitar)).collect();
+        if leftover.is_empty() {
             continue;
         }
         let mut su = 0.0f32;
         let mut sm = 0.0f32;
         let mut ss = 0.0f32;
         let mut sp = 0.0f32;
-        for &idx in ph {
+        for &idx in &leftover {
             su += timbres[idx].upper_ratio.min(3.0);
             sm += timbres[idx].midi;
             ss += timbres[idx].sustain_db_s.clamp(-18.0, 2.0);
             sp += stereo_pans.get(idx).copied().unwrap_or(0.0);
         }
-        let n = ph.len() as f32;
+        let n = leftover.len() as f32;
         let f = [(su / n) / 0.25, (sm / n) / 12.0, (ss / n) / 5.0, (sp / n) * 3.0];
         let cl = if dist2(f, c1) < dist2(f, c0) { 1 } else { 0 };
         let tag = if cl == g1_cluster { SoloInstrument::Guitar1 } else { SoloInstrument::Guitar2 };
-        for &idx in ph {
-            if notes[idx].instrument == Some(SoloInstrument::Guitar) {
-                notes[idx].instrument = Some(tag);
-            }
+        for &idx in &leftover {
+            notes[idx].instrument = Some(tag);
         }
     }
 }
