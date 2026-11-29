@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.1 (2026-11-29)
+
+Optional **Practice speed range**: 50–100 % stays the default, 40–120 % (wide) can be chosen in Settings.
+
+- **Practice speed range (`settings_page.dart`, `settings_store.dart`, `model.dart`, `practice_page.dart`, `app.dart`, `translations/`):**
+  - New **Settings › Practice and export › Practice speed range** (`practice_speed_range`): **50–100 % (normal)**, the default, or **40–120 % (wide)** — slower for hard passages, faster to push yourself; the pitch stays the same. Translated in all 8 languages (474 keys).
+  - Practice's 5 % steps, presets (wide: 40/50/75/100/120 %, normal keeps 50/75/100 %), `[` `]` / `−` `+` keys and the BPM label follow the chosen range; **Default speed** offers the range's presets.
+  - Back to normal, a speed outside 50–100 % plays clamped into it; `practice.json` keeps the song's own speed (no needless rewrite), so widening the range again brings it back. A saved 40–120 % speed opens clamped the same way.
+- **Engine (`engine/src/player.rs`, `wsola.rs`, `engine.rs`):** `speed` accepts `factor` 0.4…1.2 (was 0.5…1.0). Every speed except 1.0 goes through WSOLA with the same frame, hop and search sizes (the source hop is 0.4–1.2 × half a frame, always overlapping). Output for 0.5…1.0 is sample-for-sample identical to 1.3.0 (checked over 12 speeds, mono and stereo, with and without an A–B loop).
+- **Core (`maprisma_chords_core`):** `PracticeState` keeps speeds 0.4…1.2 (`practiceSpeedMin`/`practiceSpeedMax`); `EngineClient.setSpeed` and `FakeEngine` check `engineSpeedMin`…`engineSpeedMax` (0.4…1.2).
+- **Tests:** engine 159, core 209, app 264.
+
 ## 1.3.0 (2026-11-29)
 
 **Export notes PDF** for a selected instrument, an **Ask AI** switch with a token hint, Practice speed in 5 % steps with count-in and loop keys, and a review pass over engine, core and app (fixes ported from its Python sibling *Chords* for Omarchy).

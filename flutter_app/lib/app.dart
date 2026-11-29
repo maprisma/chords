@@ -218,6 +218,10 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       if (key == 'note_capture' && value is String) {
         model.onNoteCaptureChanged(value);
       }
+      if (key == 'practice_speed_range') {
+        final open = model.practice;
+        if (open != null) unawaited(open.setSpeedRange(SpeedRange.of(value)));
+      }
     });
     if (key.startsWith('ai_')) model.aiSettingsChanged(key);
     if (key == 'appearance' || key == skinKey) _titlebar();

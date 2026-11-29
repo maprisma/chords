@@ -45,6 +45,15 @@ void main() {
       expect(engine.loopRange, isNull);
 
       expect(() => engine.setSpeed(0.25), throwsRangeError);
+      // the engine's range is 40–120 %
+      expect([engineSpeedMin, engineSpeedMax], [0.4, 1.2]);
+      await engine.setSpeed(0.4);
+      expect(engine.speed, 0.4);
+      await engine.setSpeed(1.2);
+      expect(engine.speed, 1.2);
+      expect(() => engine.setSpeed(0.39), throwsRangeError);
+      expect(() => engine.setSpeed(1.21), throwsRangeError);
+      await engine.setSpeed(0.75);
       expect(() => engine.setLoop(10.0, 5.0), throwsArgumentError);
 
       engine.nextError = EngineError('youtube_unavailable', 'Video private');
@@ -271,6 +280,13 @@ Future<void> main() async {
       expect(melody.soloSections.single.end, 4.0);
 
       await client.play();
+      await client.setSpeed(0.75);
+      // 40–120 %: both ends go to the engine, a step past them is refused before sending
+      await client.setSpeed(0.4);
+      await client.setSpeed(1.2);
+      expect(() => client.setSpeed(0.39), throwsRangeError);
+      expect(() => client.setSpeed(1.21), throwsRangeError);
+      expect(() => client.setSpeed(double.nan), throwsRangeError);
       await client.setSpeed(0.75);
       await client.setLoop(1.0, 3.0);
       await client.seek(1.5);

@@ -104,6 +104,21 @@ Future<void> main() async {
       expect([old.speed, old.loopStart, old.transpose, old.capo], [.5, 1.0, 0, null]);
     });
 
+    test('practice.json keeps speeds of 40–120 % and clamps anything beyond', () {
+      final lib = SongLibrary(p.join(tmp.path, 'library'));
+      final e = lib.add(title: 'W', source: SongSource(kind: SourceKind.paste));
+      for (final f in [.4, .45, 1.05, 1.2]) {
+        lib.writePractice(e.id, PracticeState(speed: f));
+        expect(lib.readPractice(e.id).speed, f);
+        expect(PracticeState.fromJson({'speed': f}).speed, f);
+      }
+      expect(PracticeState.fromJson({'speed': .2}).speed, practiceSpeedMin);
+      expect(PracticeState.fromJson({'speed': 3}).speed, practiceSpeedMax);
+      expect(const PracticeState().copyWith(speed: .39).speed, .4);
+      expect(const PracticeState().copyWith(speed: 1.5).speed, 1.2);
+      expect(const PracticeState().copyWith(speed: 1.1).speed, 1.1);
+    });
+
     test('practice.json keeps the Practice view per song (timeline by default)', () {
       final lib = SongLibrary(p.join(tmp.path, 'library'));
       final e = lib.add(title: 'V', source: SongSource(kind: SourceKind.paste));

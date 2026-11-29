@@ -242,6 +242,9 @@ final class EngineExitedEvent extends EngineEvent {
 }
 
 /// Default maximum song/video/capture import length (30 minutes).
+/// The engine's `speed` range (time-stretch that keeps the pitch): 40–120 %.
+const engineSpeedMin = 0.4, engineSpeedMax = 1.2;
+
 const defaultMaxImportMinutes = 30;
 
 /// Supported choices for Settings › Maximum import length (minutes).
@@ -430,7 +433,7 @@ abstract interface class EngineBackend {
   Future<void> pause();
   Future<void> seek(double positionSeconds);
 
-  /// Sets time-stretched playback speed (`factor` in `0.5..1.0`).
+  /// Sets time-stretched playback speed (`factor` in `0.4..1.2`, [engineSpeedMin]..[engineSpeedMax]).
   Future<void> setSpeed(double factor);
 
   /// Sets A–B playback loop (`0 <= a < b`) or clears the loop when both are `null`.
@@ -966,8 +969,8 @@ final class EngineClient implements EngineBackend {
 
   @override
   Future<void> setSpeed(double factor) async {
-    if (factor.isNaN || factor < 0.5 || factor > 1.0) {
-      throw RangeError('speed factor must be in 0.5..1.0, got $factor');
+    if (factor.isNaN || factor < engineSpeedMin || factor > engineSpeedMax) {
+      throw RangeError('speed factor must be in $engineSpeedMin..$engineSpeedMax, got $factor');
     }
     await _request('speed', {'factor': factor});
   }
@@ -1270,8 +1273,8 @@ final class FakeEngine implements EngineBackend {
 
   @override
   Future<void> setSpeed(double factor) async {
-    if (factor.isNaN || factor < 0.5 || factor > 1.0) {
-      throw RangeError('speed factor must be in 0.5..1.0, got $factor');
+    if (factor.isNaN || factor < engineSpeedMin || factor > engineSpeedMax) {
+      throw RangeError('speed factor must be in $engineSpeedMin..$engineSpeedMax, got $factor');
     }
     _check('speed', {'factor': factor});
     speed = factor;

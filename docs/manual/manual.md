@@ -130,8 +130,12 @@ At the bottom are the time line (click or drag to jump), **Restart**, **Chord ba
 **Play / Pause**, **Chord on**, the half/double time choice, the **speed** and **Loop A–B**:
 
 - **Speed**: **−** / **+** in 5 % steps from 50 % to 100 %, or the presets 50 %, 75 % and
-  100 %; slower keeps the pitch. The label shows the tempo you hear, for example
-  "75 % · 72 BPM".
+  100 %; the pitch stays the same. The label shows the tempo you hear, for example
+  "75 % · 72 BPM". With **Settings › Practice speed range** set to *40–120 % (wide)* the steps
+  go from 40 % to 120 % and the presets are 40 %, 50 %, 75 %, 100 % and 120 %: slower for
+  hard passages, faster to push yourself. Back on *50–100 % (normal)*, a faster or slower
+  speed plays at the nearest end of the range; the song keeps its own speed for when you
+  widen the range again.
 - **Count-in** (the clock button, or Settings › Count-in; off by default): one bar is counted
   in big numbers before playing starts. Space or Play during the count stops it.
 - **Loop A–B**: press it at the start of the part you want to repeat, **Set B** at its end;
@@ -169,7 +173,8 @@ When the sheet is transposed, the recording still sounds in its own key, and Pra
 | **F12 saves a screenshot** | a picture of the window goes to `~/Pictures/Maprisma Chords`, with an optional note about what is wrong |
 | **Left-handed diagrams** | the strings mirrored, the low E string on the right (the preview shows C, F and Bm) |
 | **Note names** | C D E F G A B, Do Re Mi Fa Sol La Si, or C D E F G A H (German) |
-| **Default speed** | where Practice starts for a song you haven't practised yet |
+| **Practice speed range** | 50–100 % (normal, the default) or 40–120 % (wide): the speeds Practice offers; the pitch stays the same |
+| **Default speed** | where Practice starts for a song you haven't practised yet (the presets of the range) |
 | **Count-in** | count one bar in before Practice plays (off by default) |
 | **Paper size** | A4 or Letter for the PDF |
 | **Maximum import length** | longest audio file, YouTube video or Listen recording to import (15, 30, 60 or 120 min; default 30 min) |

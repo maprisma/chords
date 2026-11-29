@@ -72,7 +72,7 @@ Events (no id): `{"event":"…", …fields}`.
 | `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs |
 | `pause` | – | `position` (s) |
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
-| `speed` | `factor` 0.5…1.0 | `factor`. Works without a track (kept for the next one) |
+| `speed` | `factor` 0.4…1.2 (40–120 %) | `factor`. Works without a track (kept for the next one) |
 | `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
 | `cancel` | – | `cancelled`: `true` when a load/analyse/melody/band was running, or a `capture_stop` was saving. The cancelled request then answers with error `cancelled` (a cancelled `capture_stop` leaves no `audio.wav`) |
 | `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
@@ -347,9 +347,13 @@ The player thread opens the default ALSA output on the first `play` of a track, 
 track's own rate when the device offers it (PipeWire does), otherwise at the device's
 default rate after resampling the track once with rubato. Formats f32, i16 or i32; mono
 tracks go to both channels, extra device channels get silence.
-Speed below 1.0 uses our own **WSOLA**: ~46 ms Hann frames (2048 at 44.1 kHz), 50 % overlap,
-±¼-frame search for the best waveform match (coarse step 4, then fine), so the pitch stays
-the same. Position reports follow the source position. The A–B loop is checked every 256
+Any speed other than 1.0 (0.4…1.2; 0.999…1.001 counts as 1.0 and plays the source as it is)
+uses our own **WSOLA**: ~46 ms Hann frames (2048 at 44.1 kHz), 50 % overlap, ±¼-frame search
+for the best waveform match (coarse step 4, then fine), so the pitch stays the same. The
+source advances `factor` × half a frame per output hop: 0.4 × to 1.2 × the hop, always less
+than a frame, so neighbouring segments still overlap and the frame, hop and search sizes stay
+the same for every factor (output for 0.5…1.0 is unchanged from the 0.5…1.0 engine, sample for
+sample). Position reports follow the source position. The A–B loop is checked every 256
 output frames.
 
 ## Layout

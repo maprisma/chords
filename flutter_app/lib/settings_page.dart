@@ -12,7 +12,7 @@ import 'skin.dart';
 import 'theme.dart';
 
 /// Settings: the family's Window section (Language, Appearance, Corners, App skin, F12), then
-/// chords (left-handed diagrams, note names), practice (default speed), export (paper), AI and
+/// chords (left-handed diagrams, note names), practice (speed range, default speed), export (paper), AI and
 /// About.
 class ChordsSettingsPage extends StatelessWidget {
   const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack, this.ai, this.model});
@@ -28,6 +28,7 @@ class ChordsSettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final left = settings['left_handed'] == true;
+    final speedRange = SpeedRange.of(settings['practice_speed_range']);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -119,12 +120,21 @@ class ChordsSettingsPage extends StatelessWidget {
               SettingsSection(
                 title: tr('Practice and export'),
                 children: [
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-speed-range'),
+                    title: tr('Practice speed range'),
+                    description: tr('Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.'),
+                    value: speedRange.id,
+                    choices: [('normal', tr('50–100 % (normal)')), ('wide', tr('40–120 % (wide)'))],
+                    onChanged: (v) => onSetting('practice_speed_range', v),
+                  ),
                   SettingsChoice<int>(
                     key: const ValueKey('settings-speed'),
                     title: tr('Default speed'),
                     description: tr('Where Practice starts for a song you haven’t practised yet; slower keeps the pitch.'),
-                    value: settings['default_speed'] as int? ?? 100,
-                    choices: const [(50, '50 %'), (75, '75 %'), (100, '100 %')],
+                    // the presets of the chosen range; a default outside it shows (and plays) clamped
+                    value: (speedRange.clamp((settings['default_speed'] as int? ?? 100) / 100) * 100).round(),
+                    choices: [for (final f in speedRange.presets) ((f * 100).round(), '${(f * 100).round()} %')],
                     onChanged: (v) => onSetting('default_speed', v),
                   ),
                   SettingsToggle(

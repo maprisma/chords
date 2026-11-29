@@ -250,7 +250,7 @@ impl Engine {
                 }
                 Ok(_) => self.out.reply(
                     &req.id,
-                    err(ErrorCode::BadRequest, "speed needs `factor` between 0.5 and 1.0"),
+                    err(ErrorCode::BadRequest, "speed needs `factor` between 0.4 and 1.2"),
                 ),
                 Err(e) => self.out.reply(&req.id, Err(e)),
             },
@@ -1286,6 +1286,15 @@ mod tests {
         assert_eq!(h.reply(4)["ok"], json!(true));
         h.send(r#"{"id":5,"cmd":"speed","factor":1.5}"#);
         assert_eq!(h.reply(5)["error"]["code"], json!("bad_request"));
+        // the range is 0.4 … 1.2 (40–120 %)
+        h.send(r#"{"id":51,"cmd":"speed","factor":0.4}"#);
+        assert_eq!(h.reply(51)["factor"], json!(0.4));
+        h.send(r#"{"id":52,"cmd":"speed","factor":1.2}"#);
+        assert_eq!(h.reply(52)["factor"], json!(1.2));
+        h.send(r#"{"id":53,"cmd":"speed","factor":0.39}"#);
+        assert_eq!(h.reply(53)["error"]["code"], json!("bad_request"));
+        h.send(r#"{"id":54,"cmd":"speed","factor":1.21}"#);
+        assert_eq!(h.reply(54)["error"]["code"], json!("bad_request"));
         h.send(r#"{"id":6,"cmd":"cancel"}"#);
         assert_eq!(h.reply(6)["cancelled"], json!(false));
         h.send(r#"{"id":7,"cmd":"seek"}"#);

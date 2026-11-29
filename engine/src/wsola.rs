@@ -215,7 +215,7 @@ mod tests {
     fn keeps_length_ratio_and_pitch() {
         let rate = 44100;
         let x = sine(440.0, 3.0, rate);
-        for speed in [0.5, 0.75, 1.0] {
+        for speed in [0.4, 0.5, 0.75, 1.0, 1.1, 1.2] {
             let y = stretch(&x, 1, rate, speed);
             let ratio = y.len() as f64 / x.len() as f64;
             assert!((ratio - 1.0 / speed).abs() < 0.03, "speed {speed}: ratio {ratio}");
@@ -250,6 +250,40 @@ mod tests {
         for b in y.chunks(blk).skip(2).take(y.len() / blk - 4) {
             let rms = (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
             assert!((rms / rms_in - 1.0).abs() < 0.25, "rms {rms}");
+        }
+    }
+
+    #[test]
+    fn faster_than_the_song_has_the_expected_length() {
+        // 120 %: 3 s of source become 2.5 s (frames rounded to whole synthesis hops).
+        let rate = 44100;
+        let x = sine(440.0, 3.0, rate);
+        let y = stretch(&x, 1, rate, 1.2);
+        let hs = Wsola::new(rate, 1).hs;
+        let expected = (x.len() as f64 / (hs as f64 * 1.2)).ceil() as usize * hs;
+        assert_eq!(y.len(), expected);
+        assert!((y.len() as f64 - x.len() as f64 / 1.2).abs() <= hs as f64);
+        // stereo at 120 % keeps both channels and the length
+        let r = sine(660.0, 3.0, rate);
+        let st: Vec<f32> = x.iter().zip(&r).flat_map(|(a, b)| [*a, *b]).collect();
+        let ys = stretch(&st, 2, rate, 1.2);
+        assert_eq!(ys.len(), 2 * expected);
+        let yr: Vec<f32> = ys.chunks(2).map(|f| f[1]).collect();
+        assert!((dominant_freq(&yr, rate) - 660.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn output_is_smooth_at_the_range_ends() {
+        let rate = 44100;
+        let x = sine(220.0, 2.0, rate);
+        let blk = rate as usize / 20;
+        let rms_in = (0.5f32 * 0.5 / 2.0).sqrt();
+        for speed in [0.4, 1.2] {
+            let y = stretch(&x, 1, rate, speed);
+            for b in y.chunks(blk).skip(2).take(y.len() / blk - 4) {
+                let rms = (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
+                assert!((rms / rms_in - 1.0).abs() < 0.25, "speed {speed}: rms {rms}");
+            }
         }
     }
 

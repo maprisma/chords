@@ -7,7 +7,8 @@
 //   on every change;
 // - the next chord small inside a countdown ring (beats until the change);
 // - the bar's beat dots (downbeat bigger) and the strum arrows of the pattern;
-// - speed 50–100 % in 5 % steps (presets 50 / 75 / 100 %) with the tempo heard, an optional
+// - speed 50–100 % in 5 % steps (presets 50 / 75 / 100 %; Settings › Practice speed range
+//   "wide": 40–120 %, presets 40 / 50 / 75 / 100 / 120 %) with the tempo heard, an optional
 //   count-in bar, A–B loop (L, or a drag across the chord lane), restart; Space = play/pause,
 //   ← / → = chord back / on, [ / ] = slower / faster, Home or R = restart.
 // Reduced motion (the desktop's setting): no pop or flash, only the highlight.
@@ -614,7 +615,8 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
           final bpm = p.effectiveBpm;
           final speedAndLoop = <Widget>[
             if (widget.model.base?.tempo != null) TempoChoice(model: widget.model),
-            // 5 % steps within the engine's 50–100 %, the presets as buttons, the tempo heard
+            // 5 % steps within the chosen range (50–100 % or 40–120 %), the presets as buttons,
+            // the tempo heard
             Tooltip(
               message: tr('Speed (the pitch stays)'),
               child: Row(
@@ -624,7 +626,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                     key: const ValueKey('practice-slower'),
                     tooltip: tr('Slower ([)'),
                     visualDensity: VisualDensity.compact,
-                    onPressed: p.speed > PracticeController.speedMin ? () => unawaited(p.stepSpeed(-1)) : null,
+                    onPressed: p.speed > p.speedMin ? () => unawaited(p.stepSpeed(-1)) : null,
                     icon: const Icon(Icons.remove, size: 18),
                   ),
                   Flexible(
@@ -644,7 +646,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                     key: const ValueKey('practice-faster'),
                     tooltip: tr('Faster (])'),
                     visualDensity: VisualDensity.compact,
-                    onPressed: p.speed < PracticeController.speedMax ? () => unawaited(p.stepSpeed(1)) : null,
+                    onPressed: p.speed < p.speedMax ? () => unawaited(p.stepSpeed(1)) : null,
                     icon: const Icon(Icons.add, size: 18),
                   ),
                 ],
@@ -656,9 +658,9 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
               emptySelectionAllowed: true,
               style: const ButtonStyle(visualDensity: VisualDensity.compact),
               segments: [
-                for (final f in const [.5, .75, 1.0]) ButtonSegment(value: f, label: Text('${(f * 100).round()} %')),
+                for (final f in p.range.presets) ButtonSegment(value: f, label: Text('${(f * 100).round()} %')),
               ],
-              selected: {if (const [.5, .75, 1.0].contains(p.speed)) p.speed},
+              selected: {if (p.range.presets.contains(p.speed)) p.speed},
               onSelectionChanged: (s) {
                 if (s.isNotEmpty) unawaited(p.setSpeed(s.first));
               },

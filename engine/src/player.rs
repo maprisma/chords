@@ -17,8 +17,14 @@ fn round3(x: f64) -> f64 {
 }
 
 pub const POSITION_INTERVAL: Duration = Duration::from_millis(30);
-pub const MIN_SPEED: f64 = 0.5;
-pub const MAX_SPEED: f64 = 1.0;
+/// The `speed` range: 40 % (slow practice) up to 120 % (pushing past the song's tempo).
+pub const MIN_SPEED: f64 = 0.4;
+pub const MAX_SPEED: f64 = 1.2;
+
+/// Speeds this close to 1.0 play the source as it is (no WSOLA).
+fn is_unit_speed(speed: f64) -> bool {
+    (0.999..=1.001).contains(&speed)
+}
 
 /// Audio handed to the player: interleaved, 1 or 2 channels.
 #[derive(Clone)]
@@ -158,7 +164,7 @@ impl PlayState {
                 break;
             }
             let limit = ab.map(|(_, b)| b).filter(|b| *b > pos).unwrap_or(total);
-            if self.speed >= 0.999 {
+            if is_unit_speed(self.speed) {
                 let n = (frames - done).min(limit - pos);
                 self.scratch[done * ch..(done + n) * ch]
                     .copy_from_slice(&self.pcm[pos * ch..(pos + n) * ch]);
@@ -643,6 +649,61 @@ mod tests {
             s.render(200);
             assert!(s.seconds() >= 1.0 - 1e-9 && s.seconds() <= 1.5 + 1e-9, "pos {}", s.seconds());
         }
+    }
+
+    #[test]
+    fn render_fast_speed_moves_faster_and_loops() {
+        let a = audio(6.0, 8000);
+        let mut s = PlayState::new(&a, MAX_SPEED);
+        s.playing = true;
+        for _ in 0..40 {
+            s.render(400);
+        }
+        // 16000 output frames at 120 % ≈ 19200 source frames (2.4 s).
+        assert!((s.seconds() - 2.4).abs() < 0.1, "pos {}", s.seconds());
+        // The A–B loop holds at 120 % too, and wraps more than once.
+        s.ab = Some((1.0, 1.5));
+        s.set_pos_seconds(1.0);
+        let mut wraps = 0;
+        let mut last = s.seconds();
+        for _ in 0..100 {
+            s.render(200);
+            let t = s.seconds();
+            assert!((1.0 - 1e-9..=1.5 + 1e-9).contains(&t), "pos {t}");
+            if t < last {
+                wraps += 1;
+            }
+            last = t;
+        }
+        // 20000 output frames at 1.2 ≈ 3 s of source ≈ 6 loops of 0.5 s.
+        assert!(wraps >= 4, "wraps {wraps}");
+        assert!(s.playing);
+    }
+
+    #[test]
+    fn render_slowest_speed_moves_slowest() {
+        let a = audio(4.0, 8000);
+        let mut s = PlayState::new(&a, MIN_SPEED);
+        s.playing = true;
+        for _ in 0..40 {
+            s.render(400);
+        }
+        // 16000 output frames at 40 % ≈ 6400 source frames (0.8 s).
+        assert!((s.seconds() - 0.8).abs() < 0.1, "pos {}", s.seconds());
+    }
+
+    #[test]
+    fn unit_speed_is_a_plain_copy_only_near_one() {
+        assert!(is_unit_speed(1.0) && is_unit_speed(0.999) && is_unit_speed(1.001));
+        assert!(!is_unit_speed(0.95) && !is_unit_speed(1.05) && !is_unit_speed(MAX_SPEED));
+        // 105 % goes through WSOLA: it is not a copy of the source.
+        let a = audio(1.0, 8000);
+        let mut s = PlayState::new(&a, 1.05);
+        s.playing = true;
+        s.render(2000);
+        s.render(2000);
+        assert_ne!(&s.scratch[..], &a.pcm[2 * 2000..2 * 4000]);
+        assert!(s.seconds() > 4000.0 / 8000.0);
     }
 
     #[test]

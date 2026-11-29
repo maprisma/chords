@@ -508,6 +508,10 @@ enum PracticeView {
 /// A strumming pattern: D, U, X, - and spaces (≤ 32), with at least one D or U stroke.
 bool validStrum(Object? v) => v is String && RegExp(r'^[DUXdux\- ]{1,32}$').hasMatch(v) && RegExp('[DUdu]').hasMatch(v);
 
+/// The practice speeds a song may keep (40–120 %, the engine's range; Settings › Practice speed
+/// range decides which part of it Practice offers).
+const practiceSpeedMin = 0.4, practiceSpeedMax = 1.2;
+
 /// Half time, as detected, double time.
 bool validTempoFactor(Object? v) => v is num && (v == 0.5 || v == 1 || v == 2);
 
@@ -570,7 +574,7 @@ final class PracticeState {
     bool? mainChords,
     PracticeView? view,
   }) => PracticeState(
-    speed: (speed ?? this.speed).clamp(0.5, 1.0),
+    speed: (speed ?? this.speed).clamp(practiceSpeedMin, practiceSpeedMax),
     loopStart: clearLoop ? null : (loopStart ?? this.loopStart),
     loopEnd: clearLoop ? null : (loopEnd ?? this.loopEnd),
     progress: (progress ?? this.progress).clamp(0.0, 1.0),
@@ -609,7 +613,7 @@ final class PracticeState {
     if (speedVal.isNaN || speedVal.isInfinite || progressVal.isNaN || progressVal.isInfinite) {
       throw FormatException('Non-finite PracticeState values: $json');
     }
-    final speed = speedVal.clamp(0.5, 1.0);
+    final speed = speedVal.clamp(practiceSpeedMin, practiceSpeedMax);
     final progress = progressVal.clamp(0.0, 1.0);
     double? loopStart;
     double? loopEnd;

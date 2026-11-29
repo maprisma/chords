@@ -269,7 +269,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketRight, character: ']');
       await tester.pump();
       expect(p.speed, .55);
-      expect(PracticeController.speedOnGrid(.731), .75);
+      expect(p.speedOnGrid(.731), .75);
       expect(tester.widget<Text>(find.byKey(const ValueKey('practice-speed-label'))).data, '55 %');
       await tester.tap(find.byKey(const ValueKey('practice-faster')));
       await tester.pump();

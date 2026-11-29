@@ -17,6 +17,8 @@ const settingDefaults = <String, Object?>{
   // letters (C D E), solfege (Do Re Mi), german (H for B)
   'note_names': 'letters',
   'default_speed': 100,
+  // Practice's speeds: normal 50–100 %, wide 40–120 % (the pitch stays the same)
+  'practice_speed_range': 'normal',
   'paper': 'a4',
   'keep_audio': true,
   'max_import_minutes': 30,
@@ -72,7 +74,9 @@ final class SettingsStore {
     'library_sort' => v is String && const {'added', 'title', 'lastPlayed'}.contains(v),
     'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
     'note_capture' => v is String && const {'standard', 'high', 'max'}.contains(v),
-    'default_speed' => v is int && const {50, 75, 100}.contains(v),
+    // the presets of the wide range; Practice clamps a default outside the normal one
+    'default_speed' => v is int && const {40, 50, 75, 100, 120}.contains(v),
+    'practice_speed_range' => v is String && const {'normal', 'wide'}.contains(v),
     'max_import_minutes' => v is int && v >= 1 && v <= 120,
     'timeline_seconds' => v is int && const {0, 2, 4, 8, 16}.contains(v),
     'screenshot_key' ||

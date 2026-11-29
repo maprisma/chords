@@ -1209,7 +1209,7 @@ class ChordsModel extends ChangeNotifier {
   void setPracticeView(PracticeView v) {
     if (v == practiceState.view) return;
     // the open player's speed goes with it (a first practice.json keeps the default speed)
-    _savePractice(practiceState.copyWith(view: v, speed: practice?.speed));
+    _savePractice(practiceState.copyWith(view: v, speed: practice?.savedSpeed));
     notifyListeners();
   }
 
@@ -1949,8 +1949,10 @@ class ChordsModel extends ChangeNotifier {
     final existing = practice;
     if (existing != null) return existing;
     final st = practiceState;
-    final speed = File(p.join(library.entryDir(currentId!), 'practice.json')).existsSync() ? st.speed : (services.settings.read()['default_speed'] as int) / 100;
-    final c = PracticeController(model: this, speed: speed, strum: strum);
+    final settings = services.settings.read();
+    final speed = File(p.join(library.entryDir(currentId!), 'practice.json')).existsSync() ? st.speed : (settings['default_speed'] as int) / 100;
+    // a saved speed outside Settings › Practice speed range plays clamped; the file keeps it
+    final c = PracticeController(model: this, speed: speed, strum: strum, range: SpeedRange.of(settings['practice_speed_range']));
     if (st.loopStart != null && st.loopEnd != null) {
       c.loopA = st.loopStart;
       c.loopB = st.loopEnd;
@@ -2068,15 +2070,57 @@ List<double> scaleBeats(List<double> beats, double factor) {
   return beats;
 }
 
+/// Settings › Practice speed range: the speeds Practice offers (`practice_speed_range`), within
+/// the engine's 40–120 %. Normal (the default) is 50–100 %, wide 40–120 %.
+final class SpeedRange {
+  const SpeedRange._(this.id, this.minPercent, this.maxPercent, this.presets);
+  final String id;
+  final int minPercent, maxPercent;
+
+  /// The preset buttons.
+  final List<double> presets;
+
+  static const normal = SpeedRange._('normal', 50, 100, [.5, .75, 1.0]);
+  static const wide = SpeedRange._('wide', 40, 120, [.4, .5, .75, 1.0, 1.2]);
+
+  /// The setting's value as a range (anything else: normal).
+  static SpeedRange of(Object? id) => id == 'wide' ? wide : normal;
+
+  double get min => minPercent / 100;
+  double get max => maxPercent / 100;
+
+  bool contains(double f) => f >= min && f <= max;
+
+  /// [f] within the range (a speed inside stays as it is).
+  double clamp(double f) => f.isFinite ? f.clamp(min, max).toDouble() : 1.0;
+
+  /// [f] on the 5 % grid within the range.
+  double onGrid(double f) => (((f.isFinite ? f : 1.0) * 20).round() * 5).clamp(minPercent, maxPercent) / 100;
+}
+
 /// The practice player: position, play/pause, speed, A–B loop, the chord timeline as played.
 /// With audio the engine plays and reports the position; without, a clock runs at the tempo.
 class PracticeController extends ChangeNotifier {
-  PracticeController({required this.model, required this.speed, required this.strum});
+  PracticeController({required this.model, required double speed, required this.strum, this.range = SpeedRange.normal})
+    : speed = range.clamp(speed),
+      _kept = range.contains(speed) || !speed.isFinite ? null : speed;
   final ChordsModel model;
 
   final position = ValueNotifier<double>(0);
   bool playing = false;
+
+  /// The speed played, always within [range].
   double speed;
+
+  /// Settings › Practice speed range.
+  SpeedRange range;
+
+  /// The song's saved speed while it lies outside [range]: played clamped, the file keeps it
+  /// (until the speed is changed here).
+  double? _kept;
+
+  /// The speed practice.json keeps for this song.
+  double get savedSpeed => _kept ?? speed;
   double? loopA, loopB;
   String strum;
   bool loading = false;
@@ -2649,16 +2693,39 @@ class PracticeController extends ChangeNotifier {
 
   Future<void> restart() => seek(loopA ?? 0);
 
-  /// The engine's range (time-stretch without changing the pitch) and the step of [ / ].
-  static const speedMin = .5, speedMax = 1.0, speedStep = .05;
+  /// The step of [ / ] (also − / +).
+  static const speedStep = .05;
 
-  /// [f] on the 5 % grid within the engine's range.
-  static double speedOnGrid(double f) => (((f.isFinite ? f : 1.0) * 20).round() * 5).clamp(50, 100) / 100;
+  /// The lowest and highest speed of [range] (time-stretch without changing the pitch).
+  double get speedMin => range.min;
+  double get speedMax => range.max;
+
+  /// [f] on the 5 % grid within [range].
+  double speedOnGrid(double f) => range.onGrid(f);
 
   /// [ / ] (also − / +): 5 % slower or faster.
   Future<void> stepSpeed(int by) {
     final next = speedOnGrid(speedOnGrid(speed) + by * speedStep);
     return next == speed ? Future.value() : setSpeed(next);
+  }
+
+  /// Settings › Practice speed range changed: a speed outside the new range is clamped into it
+  /// (played, not saved); a song's saved speed that fits again comes back.
+  Future<void> setSpeedRange(SpeedRange r) async {
+    if (_disposed) return;
+    range = r;
+    final want = _kept ?? speed;
+    final next = r.clamp(want);
+    _kept = next == want ? null : want;
+    if (next != speed) {
+      speed = next;
+      if (!hasAudio) {
+        if (playing) _startClock();
+      } else if (_engineHolds) {
+        await _guard(() => model.engine.setSpeed(next));
+      }
+    }
+    if (!_disposed) notifyListeners();
   }
 
   /// The tempo heard at this speed (null: the song's tempo is unknown).
@@ -2669,6 +2736,7 @@ class PracticeController extends ChangeNotifier {
     if (_disposed) return;
     f = speedOnGrid(f);
     speed = f;
+    _kept = null;
     model._savePracticeTiming(speed: f);
     if (!hasAudio) {
       if (playing) _startClock();
