@@ -1108,6 +1108,7 @@ final class SongLibrary {
     EngineBackend engine, {
     bool updateSheet = true,
     int beatsPerBar = 4,
+    int? maxSeconds,
   }) async {
     final entry = _require(id);
     final dir = entryDir(id);
@@ -1115,14 +1116,14 @@ final class SongLibrary {
 
     EngineLoadResult loaded;
     if (localAudio != null) {
-      loaded = await engine.loadFile(localAudio, destDir: dir);
+      loaded = await engine.loadFile(localAudio, destDir: dir, maxSeconds: maxSeconds);
     } else if (entry.source.kind == SourceKind.youtube && entry.source.url != null) {
-      loaded = await engine.loadUrl(entry.source.url!, destDir: dir);
+      loaded = await engine.loadUrl(entry.source.url!, destDir: dir, maxSeconds: maxSeconds);
     } else if (entry.source.kind == SourceKind.file &&
         entry.source.originalPath != null &&
         FileSystemEntity.typeSync(entry.source.originalPath!, followLinks: true) ==
             FileSystemEntityType.file) {
-      loaded = await engine.loadFile(entry.source.originalPath!, destDir: dir);
+      loaded = await engine.loadFile(entry.source.originalPath!, destDir: dir, maxSeconds: maxSeconds);
     } else {
       throw LibraryError('no_audio', 'Entry "$id" has no audio source to analyse');
     }

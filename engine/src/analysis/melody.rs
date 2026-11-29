@@ -159,7 +159,7 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub const MELODY_CLASSIFIER_VERSION: u8 = 6;
+pub const MELODY_CLASSIFIER_VERSION: u8 = 7;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Melody {
@@ -733,6 +733,19 @@ pub fn transcribe_with_context(
         fm,
         fsd,
         tag,
+        cancel,
+    );
+    recover_keys_accompaniment(
+        &mut notes,
+        &all_peaks,
+        &louds,
+        &fluxes,
+        tuning,
+        &table,
+        rate,
+        loud_ref,
+        fm,
+        fsd,
         cancel,
     );
 
@@ -2267,6 +2280,323 @@ fn recover_treble_voice(
     }
 }
 
+/// Companion mid-register accompaniment recovery pass for confirmed Keys (Piano) tracks when a
+/// louder lead solo instrument (e.g. Saxophone on *Take Five*, Flute/Guitar on *Stella by Starlight*)
+/// monopolizes the single-F0 primary pitch track. Subtracts the active lead note's fundamental and
+/// harmonics (`k = 1..=7`) from the pre-computed STFT peaks and tracks the residual piano comping
+/// voice in C3..E5 (`MIDI 48..=76`). Runs ONLY when `Keys` is already confirmed alongside another
+/// solo instrument, guaranteeing zero regression on guitar-only or violin/guitar tracks.
+#[allow(clippy::too_many_arguments)]
+fn recover_keys_accompaniment(
+    notes: &mut Vec<Note>,
+    all_peaks: &[Vec<Peak>],
+    louds: &[f32],
+    fluxes: &[f32],
+    tuning: f32,
+    table: &[f32; 65],
+    rate: u32,
+    loud_ref: f32,
+    fm: f32,
+    fsd: f32,
+    cancel: &AtomicBool,
+) {
+    if all_peaks.is_empty() || cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let keys_cnt = notes.iter().filter(|n| !n.speech && n.instrument == Some(SoloInstrument::Keys)).count();
+    let other_cnt = notes
+        .iter()
+        .filter(|n| !n.speech && !matches!(n.instrument, None | Some(SoloInstrument::Keys)))
+        .count();
+    if keys_cnt == 0 || other_cnt == 0 {
+        return;
+    }
+
+    let n_frames = all_peaks.len();
+    let frame_of = |t_s: f64| -> usize {
+        (((t_s * rate as f64) - (N as f64 * 0.5)) / HOP as f64)
+            .round()
+            .clamp(0.0, n_frames as f64) as usize
+    };
+    let time = |t: usize| (t * HOP + N / 2) as f64 / rate as f64;
+
+    let mut has_keys = vec![false; n_frames];
+    let mut is_speech_frame = vec![false; n_frames];
+    let mut lead_f0 = vec![0.0f32; n_frames];
+    for note in notes.iter() {
+        let a = frame_of(note.start).min(n_frames);
+        let b = frame_of(note.end).min(n_frames);
+        if note.speech {
+            for f in &mut is_speech_frame[a..b] {
+                *f = true;
+            }
+            continue;
+        }
+        if note.instrument == Some(SoloInstrument::Keys) {
+            for f in &mut has_keys[a..b] {
+                *f = true;
+            }
+        } else {
+            let f0 = 440.0 * 2.0f32.powf((note.midi as f32 + (note.cents as f32) / 100.0 + tuning - 69.0) / 12.0);
+            for slot in &mut lead_f0[a..b] {
+                if *slot == 0.0 {
+                    *slot = f0;
+                }
+            }
+        }
+    }
+
+    const KEYS_MIN_HZ: f32 = 130.0; // C3 (above double bass fundamentals)
+    const KEYS_MAX_HZ: f32 = 2400.0;
+    const KEYS_MIN_MIDI: f32 = 48.0; // C3
+    const KEYS_MAX_MIDI: f32 = 76.0; // E5
+
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    let chunk = n_frames.div_ceil(threads).max(1);
+    let parts: Vec<Vec<Frame>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = all_peaks
+            .chunks(chunk)
+            .enumerate()
+            .map(|(ci, ps)| {
+                let has_keys = &has_keys;
+                let is_speech_frame = &is_speech_frame;
+                let lead_f0 = &lead_f0;
+                sc.spawn(move || {
+                    let mut sal = vec![0.0f32; N_BINS];
+                    let mut residual = Vec::with_capacity(24);
+                    let mut out = Vec::with_capacity(ps.len());
+                    for (j, peaks) in ps.iter().enumerate() {
+                        let i = ci * chunk + j;
+                        if j % 256 == 0 && cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if has_keys[i] || is_speech_frame[i] || lead_f0[i] <= 0.0 {
+                            out.push(Frame { cands: Vec::new(), rival: 0.0, loud: louds[i], flux: fluxes[i] });
+                            continue;
+                        }
+                        let lf = lead_f0[i];
+                        residual.clear();
+                        for &pk in peaks {
+                            if pk.freq < KEYS_MIN_HZ || pk.freq > KEYS_MAX_HZ {
+                                continue;
+                            }
+                            let mut is_lead_partial = false;
+                            for k in 1..=7 {
+                                let target = lf * k as f32;
+                                if target > KEYS_MAX_HZ * 1.1 {
+                                    break;
+                                }
+                                if (pk.freq / target - 1.0).abs() <= 0.042 {
+                                    is_lead_partial = true;
+                                    break;
+                                }
+                            }
+                            if !is_lead_partial {
+                                residual.push(pk);
+                            }
+                        }
+                        if residual.is_empty() {
+                            out.push(Frame { cands: Vec::new(), rival: 0.0, loud: louds[i], flux: fluxes[i] });
+                            continue;
+                        }
+                        salience_band(&residual, KEYS_MIN_HZ, KEYS_MIN_MIDI, tuning, table, &mut sal);
+                        let mut c: Vec<(f32, f32)> = candidates(&sal)
+                            .into_iter()
+                            .filter(|&(m, _)| (KEYS_MIN_MIDI..=KEYS_MAX_MIDI).contains(&m))
+                            .collect();
+                        let rival = c
+                            .first()
+                            .map(|best| c.iter().skip(1).filter(|o| !related(o.0, best.0)).map(|o| o.1).fold(0.0, f32::max))
+                            .unwrap_or(0.0);
+                        c.truncate(CANDIDATES);
+                        out.push(Frame { cands: c, rival, loud: louds[i], flux: fluxes[i] });
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let k_frames: Vec<Frame> = parts.into_iter().flatten().collect();
+    if k_frames.len() != n_frames {
+        return;
+    }
+
+    let mut best_sals: Vec<f32> = k_frames.iter().filter_map(|f| f.cands.first().map(|c| c.1)).collect();
+    if best_sals.len() < MIN_RUN_FRAMES {
+        return;
+    }
+    let k_s_ref = percentile(&mut best_sals, 0.95).max(1e-9);
+
+    const KEYS_LOUD_MIN: f32 = 0.24;
+    const KEYS_PROM_ON: f32 = 1.22;
+    const KEYS_PROM_OFF: f32 = 1.08;
+    const KEYS_MIN_CONF: f32 = 0.14;
+
+    let k_prom = |f: &Frame| -> f32 {
+        let Some(b) = f.cands.first() else { return 0.0 };
+        if b.1 < KEYS_LOUD_MIN * k_s_ref || f.loud < LOUD_MIN * loud_ref {
+            return 0.0;
+        }
+        b.1 / f.rival.max(0.06 * k_s_ref)
+    };
+    let mut voiced = vec![false; n_frames];
+    let mut on = false;
+    for (t, f) in k_frames.iter().enumerate() {
+        let p = k_prom(f);
+        on = if on { p >= KEYS_PROM_OFF } else { p >= KEYS_PROM_ON };
+        voiced[t] = on;
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut t = 0;
+    while t < n_frames {
+        if voiced[t] {
+            let s = t;
+            while t < n_frames && voiced[t] {
+                t += 1;
+            }
+            if t - s >= MIN_RUN_FRAMES {
+                runs.push((s, t));
+            }
+        } else {
+            t += 1;
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+
+    let mut pitch = vec![f32::NAN; n_frames];
+    let mut psal = vec![0.0f32; n_frames];
+    for &(a, b) in &runs {
+        let mut cost: Vec<f32> = k_frames[a].cands.iter().map(|c| -(c.1 / k_frames[a].cands[0].1).ln()).collect();
+        let mut back: Vec<Vec<usize>> = vec![Vec::new(); b - a];
+        for t in a + 1..b {
+            let cur = &k_frames[t].cands;
+            let prevc = &k_frames[t - 1].cands;
+            let top = cur[0].1;
+            let mut next = vec![0.0f32; cur.len()];
+            back[t - a] = vec![0; cur.len()];
+            for (j, c) in cur.iter().enumerate() {
+                let em = -(c.1 / top).ln();
+                let (k, v) = prevc
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (k, cost[k] + JUMP_COST * (c.0 - p.0).abs().min(18.0)))
+                    .fold((0, f32::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc });
+                next[j] = v + em;
+                back[t - a][j] = k;
+            }
+            cost = next;
+        }
+        let mut j = cost.iter().enumerate().fold((0, f32::INFINITY), |acc, (i, v)| if *v < acc.1 { (i, *v) } else { acc }).0;
+        for t in (a..b).rev() {
+            pitch[t] = k_frames[t].cands[j].0;
+            psal[t] = k_frames[t].cands[j].1;
+            if t > a {
+                j = back[t - a][j];
+            }
+        }
+    }
+
+    struct KRaw {
+        a: usize,
+        b: usize,
+        attacked: bool,
+    }
+    let mut raws: Vec<KRaw> = Vec::new();
+    for &(a, b) in &runs {
+        let mut s = a;
+        let mut attacked = true;
+        let mut t = a + 1;
+        while t < b {
+            let len = t - s;
+            let lo = s.max(t.saturating_sub(frames_for(360)));
+            let mut win: Vec<f32> = pitch[lo..t].to_vec();
+            let refp = median(&mut win);
+            let moved = (t..(t + SPLIT_FRAMES).min(b)).all(|k| (pitch[k] - refp).abs() >= SPLIT_SEMITONES)
+                && t + SPLIT_FRAMES <= b;
+            let z = (k_frames[t].flux - fm) / fsd;
+            let onset = z > ONSET_Z
+                && k_frames[t].flux >= k_frames[t - 1].flux
+                && k_frames[t].flux >= k_frames.get(t + 1).map(|f| f.flux).unwrap_or(0.0)
+                && len >= MIN_NOTE_FRAMES;
+            if moved || onset {
+                raws.push(KRaw { a: s, b: t, attacked });
+                s = t;
+                attacked = onset;
+            }
+            t += 1;
+        }
+        raws.push(KRaw { a: s, b, attacked });
+    }
+
+    let overlap_s = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)).max(0.0);
+    let mut added: Vec<Note> = Vec::new();
+    let mut prev_loud = 0.0f32;
+    let mut prev_end = 0usize;
+    for rw in raws {
+        let peak = (rw.a..rw.b).map(|t| psal[t]).fold(0.0f32, f32::max);
+        let faded = !rw.attacked && rw.a == prev_end && peak < FADE_RATIO * prev_loud;
+        if !faded {
+            prev_loud = peak;
+        }
+        prev_end = rw.b;
+        if faded || rw.b - rw.a < MIN_NOTE_FRAMES {
+            continue;
+        }
+        let mut ps: Vec<f32> = pitch[rw.a..rw.b].to_vec();
+        let med = median(&mut ps);
+        let midi = med.round() as i32;
+        if midi < KEYS_MIN_MIDI as i32 || midi > KEYS_MAX_MIDI as i32 {
+            continue;
+        }
+        let conf = (rw.a..rw.b).map(|t| ((k_prom(&k_frames[t]) - 1.0) / 1.2).clamp(0.0, 1.0)).sum::<f32>()
+            / (rw.b - rw.a) as f32;
+        if conf < KEYS_MIN_CONF {
+            continue;
+        }
+        let start = r3(time(rw.a));
+        let end = r3(time(rw.b));
+        let dur = (end - start).max(1e-6);
+        // Reject notes that duplicate an existing Keys note or are pure unison/octave ghosts of the lead voice.
+        let skip = notes.iter().filter(|p| p.end > start && p.start < end).any(|p| {
+            let ov = overlap_s(start, end, p.start, p.end);
+            if ov <= 0.0 {
+                return false;
+            }
+            if p.speech || p.instrument == Some(SoloInstrument::Keys) {
+                return ov >= 0.35 * dur;
+            }
+            ov >= 0.50 * dur && (midi - p.midi).abs() % 12 == 0
+        });
+        if skip {
+            continue;
+        }
+        let vel = (rw.a..rw.b).map(|t| k_frames[t].loud).fold(0.0f32, f32::max) / loud_ref;
+        added.push(Note {
+            start,
+            end,
+            midi,
+            cents: ((med - midi as f32) * 100.0).round() as f64,
+            velocity: r3((vel * 0.85).clamp(0.15, 1.0) as f64),
+            confidence: r3(conf as f64),
+            instrument: Some(SoloInstrument::Keys),
+            speech: false,
+            base: pitch[rw.a].round() as i32,
+            bent: false,
+        });
+    }
+
+    if !added.is_empty() {
+        notes.extend(added);
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.midi.cmp(&b.midi)));
+    }
+}
+
 /// Splits Guitar phrases into `Guitar1` and `Guitar2` only when two cleanly separated guitar
 /// timbre or stereo-pan clusters exist (strict separation & size gates prevent splitting a single guitarist).
 fn split_multiple_guitars(
@@ -3226,5 +3556,48 @@ mod tests {
             "expected violin notes recovered over simultaneous guitar chords, got {duet_v:?} (all notes in duet: {:?})",
             tr.notes.iter().filter(|n| n.start >= 8.8).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn keys_accompaniment_is_recovered_under_simultaneous_lead_solo() {
+        // Verify that recover_keys_accompaniment strips a louder lead voice's partials and
+        // extracts simultaneous mid-register piano notes without duplicating existing Keys notes.
+        let rate = 22_050u32;
+        let n_frames = 350usize; // ~4.0 s
+        let table = spread_table();
+        let midi_hz = |m: f32| 440.0 * 2.0f32.powf((m - 69.0) / 12.0);
+        let mut all_peaks: Vec<Vec<Peak>> = Vec::with_capacity(n_frames);
+        let louds = vec![0.8f32; n_frames];
+        let fluxes = vec![0.1f32; n_frames];
+        for i in 0..n_frames {
+            let t = (i * HOP + N / 2) as f64 / rate as f64;
+            let mut pks = Vec::new();
+            if t >= 1.0 && t <= 3.4 {
+                // Loud Saxophone lead at F5 (MIDI 77)
+                let f_sax = midi_hz(77.0);
+                for k in 1..=5 {
+                    pks.push(Peak { freq: f_sax * k as f32, amp: 1.0 / k as f32 });
+                }
+                // Simultaneous Piano comping underneath: Bb3 (58) then Eb4 (63) then Bb3 (58)
+                let piano_m = if t < 1.8 { 58.0 } else if t < 2.6 { 63.0 } else { 58.0 };
+                let f_key = midi_hz(piano_m);
+                for k in 1..=5 {
+                    pks.push(Peak { freq: f_key * k as f32, amp: 0.55 / k as f32 });
+                }
+            }
+            all_peaks.push(pks);
+        }
+        // Seed primary notes: one Keys note at 0.2..0.9s + Saxophone lead over 1.0..3.4s.
+        let mut notes = vec![
+            Note { start: 0.2, end: 0.9, midi: 58, cents: 0.0, velocity: 0.8, confidence: 0.8, instrument: Some(SoloInstrument::Keys), speech: false, base: 58, bent: false },
+            Note { start: 1.0, end: 3.4, midi: 77, cents: 0.0, velocity: 0.9, confidence: 0.9, instrument: Some(SoloInstrument::Saxophone), speech: false, base: 77, bent: false },
+        ];
+        recover_keys_accompaniment(&mut notes, &all_peaks, &louds, &fluxes, 0.0, &table, rate, 0.8, 0.1, 1.0, &AtomicBool::new(false));
+        let rec_keys: Vec<i32> = notes
+            .iter()
+            .filter(|n| n.start >= 0.95 && n.instrument == Some(SoloInstrument::Keys))
+            .map(|n| n.midi)
+            .collect();
+        assert!(rec_keys.contains(&58) && rec_keys.contains(&63), "expected Bb3 (58) and Eb4 (63) Keys notes recovered under Saxophone solo, got {rec_keys:?}");
     }
 }

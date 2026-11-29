@@ -763,24 +763,29 @@ class SongRow extends StatelessWidget {
                     key: ValueKey('menu-${e.id}'),
                     tooltip: tr('More'),
                     onSelected: onAction,
-                    itemBuilder: (_) => [
-                      _item('open', Icons.article_outlined, tr('Open sheet')),
-                      _item('practice', Icons.play_circle_outline, tr('Practice')),
-                      if (hasVideoUrl) _item('open-video', Icons.smart_display_outlined, tr('Open original video')),
-                      const PopupMenuDivider(),
-                      _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
-                      _item('tags', Icons.sell_outlined, tr('Tags…')),
-                      _item('favourite', e.favourite ? Icons.star : Icons.star_outline, e.favourite ? tr('Remove from favourites') : tr('Add to favourites')),
-                      if (e.hasAudio) _item('reanalyse', Icons.refresh, tr('Find the chords again')),
-                      if (e.hasAudio) _item('remove-audio', Icons.music_off_outlined, tr('Remove audio, keep sheet')),
-                      _item('export', Icons.picture_as_pdf_outlined, tr('Export PDF and ChordPro')),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        key: const ValueKey('menu-delete'),
-                        value: 'delete',
-                        child: Row(children: [Icon(Icons.delete_outline, size: 18, color: scheme.error), const SizedBox(width: AppSpace.sm), Flexible(child: Text(tr('Delete'), style: TextStyle(color: scheme.error)))]),
-                      ),
-                    ],
+                    itemBuilder: (_) {
+                      final canReanalyse = e.hasAudio ||
+                          (e.source.kind == SourceKind.youtube && hasVideoUrl) ||
+                          (e.source.kind == SourceKind.file && (e.source.originalPath?.trim().isNotEmpty ?? false));
+                      return [
+                        _item('open', Icons.article_outlined, tr('Open sheet')),
+                        _item('practice', Icons.play_circle_outline, tr('Practice')),
+                        if (canReanalyse) _item('reanalyse', Icons.refresh, tr('Reanalyse')),
+                        if (hasVideoUrl) _item('open-video', Icons.smart_display_outlined, tr('Open original video')),
+                        const PopupMenuDivider(),
+                        _item('rename', Icons.drive_file_rename_outline, tr('Rename…')),
+                        _item('tags', Icons.sell_outlined, tr('Tags…')),
+                        _item('favourite', e.favourite ? Icons.star : Icons.star_outline, e.favourite ? tr('Remove from favourites') : tr('Add to favourites')),
+                        if (e.hasAudio) _item('remove-audio', Icons.music_off_outlined, tr('Remove audio, keep sheet')),
+                        _item('export', Icons.picture_as_pdf_outlined, tr('Export PDF and ChordPro')),
+                        const PopupMenuDivider(),
+                        PopupMenuItem(
+                          key: const ValueKey('menu-delete'),
+                          value: 'delete',
+                          child: Row(children: [Icon(Icons.delete_outline, size: 18, color: scheme.error), const SizedBox(width: AppSpace.sm), Flexible(child: Text(tr('Delete'), style: TextStyle(color: scheme.error)))]),
+                        ),
+                      ];
+                    },
                   ),
                 ],
               );

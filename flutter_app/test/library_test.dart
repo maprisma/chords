@@ -278,5 +278,18 @@ void main() {
       await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
       expect(w.engine.calls.first, 'load https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     });
+
+    testWidgets('Library entry menu offers Reanalyse and re-runs full engine analysis', (tester) async {
+      late String id;
+      final w = await openWindow(tester, before: (w) => id = addAudioSong(w, title: 'Take Five'));
+      await tester.tap(find.byKey(ValueKey('menu-$id')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('menu-reanalyse')), findsOneWidget);
+      expect(find.text('Reanalyse'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('menu-reanalyse')));
+      await tester.pumpAndSettle();
+      expect(w.engine.calls.where((c) => c == 'analyse').length, greaterThanOrEqualTo(1));
+      expect(find.text('Song reanalysed.'), findsOneWidget);
+    });
   });
 }

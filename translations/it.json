@@ -131,7 +131,6 @@
   "Export PDF and ChordPro": "Esporta PDF e ChordPro",
   "F12 saves a screenshot": "F12 salva uno screenshot",
   "Favourites": "Preferiti",
-  "Find the chords again": "Ritrova gli accordi",
   "Find the solo": "Trova l’assolo",
   "Finding the chords…": "Ricerca degli accordi…",
   "Finding the instruments…": "Rilevamento degli strumenti…",
@@ -344,7 +343,6 @@
   "The audio was removed; the sheet stays.": "L’audio è stato rimosso; il foglio resta.",
   "The browser could not be opened.": "Impossibile aprire il browser.",
   "The browser could not be opened. Start the song yourself.": "Non è stato possibile aprire il browser. Avvia il brano tu.",
-  "The chords were found again.": "Gli accordi sono stati ritrovati.",
   "The desktop’s sound can’t be recorded here.": "Qui l’audio del desktop non può essere registrato.",
   "The library keeps the file so Practice and “Find the chords again” work after the original is moved. YouTube audio is always kept.": "La libreria conserva il file così «Esercizio» e «Ritrova gli accordi» funzionano anche dopo che l’originale è stato spostato. L’audio di YouTube viene sempre conservato.",
   "The network is not reachable.": "La rete non è raggiungibile.",
@@ -436,5 +434,7 @@
   "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Cerca accordi, struttura del brano e video/stream importabili per titolo e artista (mai testi).",
   "Couldn’t reach YouTube. Check your connection and try again.": "Impossibile raggiungere YouTube. Controlla la connessione e riprova.",
   "Retry": "Riprova",
-  "Drag to reorder": "Trascina per riordinare"
+  "Drag to reorder": "Trascina per riordinare",
+  "Reanalyse": "Rianalizza",
+  "Song reanalysed.": "Brano rianalizzato."
 }

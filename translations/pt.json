@@ -131,7 +131,6 @@
   "Export PDF and ChordPro": "Exportar PDF e ChordPro",
   "F12 saves a screenshot": "F12 guarda uma captura de ecrã",
   "Favourites": "Favoritos",
-  "Find the chords again": "Procurar os acordes de novo",
   "Find the solo": "Procurar o solo",
   "Finding the chords…": "A procurar os acordes…",
   "Finding the instruments…": "Detetando os instrumentos…",
@@ -344,7 +343,6 @@
   "The audio was removed; the sheet stays.": "O áudio foi removido; a folha fica.",
   "The browser could not be opened.": "Não foi possível abrir o navegador.",
   "The browser could not be opened. Start the song yourself.": "Não foi possível abrir o navegador. Inicia a música tu mesmo.",
-  "The chords were found again.": "Os acordes foram encontrados de novo.",
   "The desktop’s sound can’t be recorded here.": "Aqui não é possível gravar o som do ambiente de trabalho.",
   "The library keeps the file so Practice and “Find the chords again” work after the original is moved. YouTube audio is always kept.": "A biblioteca guarda o ficheiro para que Praticar e “Procurar os acordes de novo” funcionem depois de o original ser movido. O áudio do YouTube é sempre guardado.",
   "The network is not reachable.": "A rede não está acessível.",
@@ -436,5 +434,7 @@
   "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Procure acordes, estrutura da música e vídeos/streams importáveis por título e artista (nunca letras).",
   "Couldn’t reach YouTube. Check your connection and try again.": "Não foi possível aceder ao YouTube. Verifica a tua ligação e tenta novamente.",
   "Retry": "Tentar novamente",
-  "Drag to reorder": "Arrasta para reordenar"
+  "Drag to reorder": "Arrasta para reordenar",
+  "Reanalyse": "Voltar a analisar",
+  "Song reanalysed.": "Música analisada novamente."
 }

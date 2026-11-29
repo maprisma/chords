@@ -413,20 +413,17 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
               onPressed: () => unawaited(p.step(-1)),
               icon: const Icon(Icons.skip_previous, size: 22),
             ),
-            FilledButton.icon(
+            IconButton.filled(
               key: const ValueKey('practice-play'),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              ),
+              tooltip: p.loading ? tr('Starting…') : (p.playing ? tr('Pause') : tr('Play')),
+              visualDensity: VisualDensity.compact,
               onPressed: () => unawaited(p.toggle()),
               icon: p.loading
                   ? SizedBox.square(
-                      dimension: 15,
+                      dimension: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onPrimary),
                     )
-                  : Icon(p.playing ? Icons.pause : Icons.play_arrow, size: 19),
-              label: Text(p.loading ? tr('Starting…') : (p.playing ? tr('Pause') : tr('Play'))),
+                  : Icon(p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 22),
             ),
             IconButton(
               key: const ValueKey('practice-next'),

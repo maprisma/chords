@@ -610,12 +610,18 @@ class ChordsModel extends ChangeNotifier {
       if (j.cancelled) return;
       _melodyTried.remove(id);
       final old = library.readSong(id);
-      await library.reanalyse(id, engine, updateSheet: old == null || !songHasLyrics(old));
+      await library.reanalyse(
+        id,
+        engine,
+        updateSheet: old == null || !songHasLyrics(old),
+        maxSeconds: maxImportSeconds,
+      );
       if (j.cancelled) return;
       _loaded = id;
       _endJob();
+      refresh();
       if (currentId == id) await open(id);
-      notice(tr('The chords were found again.'));
+      notice(tr('Song reanalysed.'));
     } on Object catch (e) {
       if (j.cancelled) return;
       _endJob();
@@ -890,7 +896,7 @@ class ChordsModel extends ChangeNotifier {
     // automatically without touching the chords or sheet.
     final needsMelody = analysis != null &&
         (analysis!.melody == null ||
-            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 6)));
+            (analysis!.melody!.notes.length >= 20 && (analysis!.melody!.instruments.isEmpty || analysis!.melody!.version < 7)));
     final needsBand = analysis != null && (analysis!.band == null || needsMelody);
     if (!busy && (needsMelody || needsBand) && library.audioFilePath(id) != null && _melodyTried.add(id)) {
       unawaited(findMelody(silent: true));

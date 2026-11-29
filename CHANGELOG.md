@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.2 (2026-11-29)
+
+Simultaneous Piano/Keys accompaniment recovery underneath lead solos and symbol-only Play/Pause transport controls.
+
+- **Simultaneous Keys (Piano) Accompaniment Recovery (`melody.rs` v7):**
+  - Added `recover_keys_accompaniment`, which subtracts the active lead voice's fundamental and harmonics (`k = 1..=7`) from the pre-computed STFT peaks and tracks the simultaneous mid-register piano comping voice (`C3–E5`) whenever a louder solo instrument (such as Saxophone on *Take Five* or Guitar/Flute on *Stella by Starlight*) plays on top.
+  - Verified on *Desmond: Take Five (Live in Belgium, 1964)*: Keys notes increased from `263` → `941` (`0` → `68` notes in the `1:25–1:45` saxophone solo window) so the **Keys (Tasten)** lane stays continuously populated while the piano plays; existing library entries auto-refresh to `v7` on open.
+- **Symbol-Only Play / Pause Button (`practice_page.dart`):**
+  - Replaced the wide text Play/Pause button on the fixed bottom play line with a compact filled `▶` / `⏸` icon button (with localized Play/Pause/Starting tooltip), giving extra horizontal room to the seek bar and matching the Restart/Prev/Next symbols.
+- **Reanalyse Menu Item in Piece Library (`library_page.dart`, `model.dart`, `library.dart`):**
+  - Placed a prominent **Reanalyse** action right near the top of every audio/YouTube/file piece's library menu, forwarding your configured maximum import length, running full chord + neural instrument + melody + band reanalysis, and refreshing the library entry immediately.
+
 ## 1.2.1 (2026-11-29)
 
 Whole-page timeline scrolling, Drums & Bass lanes open by default, and a unified fixed bottom play bar that notices never obscure.

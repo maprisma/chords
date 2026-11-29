@@ -131,7 +131,6 @@
   "Export PDF and ChordPro": "PDF en ChordPro exporteren",
   "F12 saves a screenshot": "F12 slaat een schermafbeelding op",
   "Favourites": "Favorieten",
-  "Find the chords again": "Akkoorden opnieuw zoeken",
   "Find the solo": "Solo zoeken",
   "Finding the chords…": "Akkoorden zoeken…",
   "Finding the instruments…": "Instrumenten worden herkend…",
@@ -344,7 +343,6 @@
   "The audio was removed; the sheet stays.": "De audio is verwijderd; het blad blijft.",
   "The browser could not be opened.": "De browser kon niet worden geopend.",
   "The browser could not be opened. Start the song yourself.": "De browser kon niet worden geopend. Start het nummer zelf.",
-  "The chords were found again.": "De akkoorden zijn opnieuw gevonden.",
   "The desktop’s sound can’t be recorded here.": "Het geluid van de desktop kan hier niet worden opgenomen.",
   "The library keeps the file so Practice and “Find the chords again” work after the original is moved. YouTube audio is always kept.": "De bibliotheek bewaart het bestand, zodat Oefenen en “Akkoorden opnieuw zoeken” werken nadat het origineel is verplaatst. YouTube-audio wordt altijd bewaard.",
   "The network is not reachable.": "Het netwerk is niet bereikbaar.",
@@ -436,5 +434,7 @@
   "Look up chords, song structure and importable videos/streams by title and artist (never lyrics).": "Zoek akkoorden, nummerstructuur en importeerbare video's/streams op titel en artiest (nooit songteksten).",
   "Couldn’t reach YouTube. Check your connection and try again.": "Kan YouTube niet bereiken. Controleer je verbinding en probeer het opnieuw.",
   "Retry": "Opnieuw proberen",
-  "Drag to reorder": "Sleep om te herschikken"
+  "Drag to reorder": "Sleep om te herschikken",
+  "Reanalyse": "Opnieuw analyseren",
+  "Song reanalysed.": "Nummer opnieuw geanalyseerd."
 }
