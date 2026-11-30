@@ -79,12 +79,18 @@ Everything stays on this computer, private to your user (folders 0700, files 060
 |---|---|
 | Settings | `~/.config/maprisma-chords/settings.json` |
 | Song library (audio, analysis, sheet, practice state per song; deleted songs in `.trash`) | `~/.local/share/maprisma-chords/library/` |
-| PDF and ChordPro exports | `~/Documents/Maprisma Chords/` |
+| Rhythm presets you save, extract or import (`<id>.json`, deleted ones in `.trash`) | `~/.local/share/maprisma-chords/rhythms/` |
+| PDF, ChordPro, notes PDF and rhythm (`.rhythm.json`) exports, each a new file (`name (2)…` when the name is taken) | `~/Documents/Maprisma Chords/` |
 | F12 screenshots and notes | `~/Pictures/Maprisma Chords/` |
 
-What leaves the computer: a YouTube link you paste is fetched from YouTube, and with Ask AI your
-request (title and artist, or the detected chords) goes to the AI helper you chose. Nothing else;
-no telemetry.
+What leaves the computer: a YouTube link you paste is fetched from YouTube; a rhythm-pack link you
+type into Rhythm › Web Packs & Import is downloaded (HTTPS only, public addresses only, 15 s and
+512 KiB at most; the four starter packs are built in); and with Ask AI your request (title and
+artist, or the detected chords) goes to the AI helper you chose. Nothing else; no telemetry.
+
+The Tuner uses the microphone only after you press **Listen (Mic)** (or Space) on the Tuner page,
+and stops when you press **Stop listening**, leave the page or hide the window. The pitch is worked
+out in memory; nothing is recorded or saved.
 
 ## Install
 

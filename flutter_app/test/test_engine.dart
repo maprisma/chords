@@ -84,6 +84,12 @@ class TestEngine implements EngineBackend {
   /// Tuner fake state.
   bool tuning = false;
   double tunerA4Hz = 440.0;
+  /// tuner_start opens the microphone but then answers with a `timeout` error.
+  bool tunerStartTimesOut = false;
+
+  /// stop_tone takes this long to answer.
+  Duration stopToneDelay = Duration.zero;
+
   String? failTunerStart;
   double? playingToneHz;
   String? playingToneInstrument;
@@ -373,6 +379,8 @@ class TestEngine implements EngineBackend {
     playing = false;
     tuning = true;
     tunerA4Hz = a4Hz;
+    // the engine opened the microphone, but the answer came too late for the app
+    if (tunerStartTimesOut) throw EngineError('timeout', 'tuner_start timed out');
   }
 
   @override
@@ -391,6 +399,7 @@ class TestEngine implements EngineBackend {
   @override
   Future<void> stopTone() async {
     calls.add('stop_tone');
+    if (stopToneDelay > Duration.zero) await Future<void>.delayed(stopToneDelay);
     playingToneHz = null;
     playingToneInstrument = null;
   }

@@ -2570,6 +2570,9 @@ class ChordsModel extends ChangeNotifier {
     try {
       await practice?.pause();
       if (_disposed || seq != _tunerSessionSeq) return;
+      // From here the engine may open the microphone, even when this request fails or times
+      // out on our side: stopTuner() then still sends tuner_stop.
+      _tunerMayRun = true;
       await engine.tunerStart(a4Hz: tunerA4Hz.toDouble());
       if (_disposed || seq != _tunerSessionSeq) {
         // Only send a fallback stop if no newer tuner session is active/starting; otherwise
@@ -2584,6 +2587,9 @@ class ChordsModel extends ChangeNotifier {
     } on EngineError catch (e) {
       if (_disposed || seq != _tunerSessionSeq) return;
       tunerListening = false;
+      // a timeout (or any other failure) may leave the microphone opening in the engine:
+      // the engine handles requests in order, so this stop closes it once the start is done
+      _sendTunerStopFallback();
       tunerError = switch (e.code) {
         'no_audio_device' => tr('No microphone was found (PipeWire is needed). You can still tune by ear with the reference tones.'),
         'busy' => tr('Another audio recording is running right now.'),
@@ -2592,6 +2598,7 @@ class ChordsModel extends ChangeNotifier {
     } on Object {
       if (_disposed || seq != _tunerSessionSeq) return;
       tunerListening = false;
+      _sendTunerStopFallback();
       tunerError = tr('Could not start the microphone tuner.');
     } finally {
       if (seq == _tunerSessionSeq) tunerBusy = false;
@@ -2599,14 +2606,25 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
+  /// True from sending tuner_start until a tuner_stop was sent: the microphone may be open.
+  bool _tunerMayRun = false;
+
+  void _sendTunerStopFallback() {
+    final e = _engine;
+    if (e == null) return;
+    _tunerMayRun = false;
+    unawaited(e.tunerStop().catchError((_) {}));
+  }
+
   Future<void> stopTuner() async {
     final wasActive = tunerListening || tunerBusy;
     _tunerSessionSeq++;
-    if (!wasActive) return;
+    if (!wasActive && !_tunerMayRun) return;
     tunerListening = false;
     tunerBusy = false;
     tunerEvent = null;
-    if (!_disposed) notifyListeners();
+    _tunerMayRun = false;
+    if (wasActive && !_disposed) notifyListeners();
     try {
       await _engine?.tunerStop();
     } on Object {
@@ -2670,8 +2688,11 @@ class ChordsModel extends ChangeNotifier {
 
   /// Stops microphone capture and any reference tone (e.g. when leaving the Tuner page or hiding the window).
   Future<void> stopTunerSession() async {
-    await stopTunerTone();
-    await stopTuner();
+    // the microphone first: stopTuner() ends the session and queues tuner_stop at once,
+    // not behind the tone's stop request
+    final mic = stopTuner();
+    final tone = stopTunerTone();
+    await Future.wait([mic, tone]);
   }
 
   // --- Rhythm Practice & Rhythm Presets Library --------------------------------------------------
@@ -3247,10 +3268,9 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
     try {
       final fetched = await fetchRhythmPresetsFromUrl(uri);
-      final saved = <RhythmPreset>[];
-      for (final p in fetched) {
-        saved.add(rhythms.save(p.copyWith(id: rhythms.generateId(), source: RhythmSource.web, sourceUrl: uri.toString())));
-      }
+      if (_disposed) return const [];
+      final saved = await rhythms.importInBackground(fetched, source: RhythmSource.web, sourceUrl: uri.toString());
+      if (_disposed) return saved;
       if (saved.isNotEmpty) {
         activeRhythm = saved.first;
         rhythmDirty = false;
@@ -3270,14 +3290,13 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  /// Imports one or more rhythm presets from a JSON string (file drop / file picker / paste).
-  List<RhythmPreset> importRhythmJson(String rawJson, {RhythmSource source = RhythmSource.file}) {
+  /// Imports one or more rhythm presets from a JSON string (file drop / file picker / paste);
+  /// the presets are written on a background isolate.
+  Future<List<RhythmPreset>> importRhythmJson(String rawJson, {RhythmSource source = RhythmSource.file}) async {
     try {
       final parsed = parseRhythmImportJson(rawJson, defaultSource: source);
-      final saved = <RhythmPreset>[];
-      for (final p in parsed) {
-        saved.add(rhythms.save(p.copyWith(id: rhythms.generateId(), source: source)));
-      }
+      final saved = await rhythms.importInBackground(parsed, source: source);
+      if (_disposed) return saved;
       if (saved.isNotEmpty) {
         activeRhythm = saved.first;
         rhythmDirty = false;
@@ -3291,14 +3310,11 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  /// Exports a rhythm preset to `~/Documents/Maprisma Chords/<name>.rhythm.json`.
+  /// Exports a rhythm preset to `~/Documents/Maprisma Chords/<name>.rhythm.json` (a new
+  /// private file, `<name> (2).rhythm.json` … when the name is taken; never over a file).
   String? exportRhythmPreset(RhythmPreset preset) {
     try {
-      final dir = Directory(services.exportDir);
-      if (!dir.existsSync()) dir.createSync(recursive: true);
-      final safe = preset.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
-      final file = p.join(dir.path, '${safe.isEmpty ? 'rhythm' : safe}.rhythm.json');
-      atomicPrivateWrite(file, '${exportPresetJson(preset)}\n');
+      final file = saveRhythmExport(services.exportDir, preset);
       notice(trf('Exported rhythm to {0}', [file]));
       return file;
     } on Object {

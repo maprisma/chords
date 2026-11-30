@@ -156,6 +156,44 @@ void main() {
     expect(engine.tuning, isFalse);
   });
 
+  testWidgets('review 1.6.3: a timed-out tuner_start still gets tuner_stop; the mic stops before a slow tone stop', (tester) async {
+    final engine = TestEngine()..tunerStartTimesOut = true;
+    final w = await openWindow(tester, engine: engine);
+    w.state(tester).home.currentState!.open(Section.tuner);
+    await tester.pumpAndSettle();
+
+    // the engine opened the microphone, the app saw a timeout: tuner_stop follows at once
+    await tester.tap(find.byKey(const ValueKey('tuner-listen-btn')));
+    await tester.pumpAndSettle();
+    expect(w.state(tester).model.tunerListening, isFalse);
+    expect(engine.calls.where((c) => c == 'tuner_stop'), isNotEmpty);
+    expect(engine.tuning, isFalse);
+
+    // and leaving the page after such a start still sends tuner_stop
+    engine.tuning = true; // as if the engine had opened it again
+    engine.calls.clear();
+    await w.state(tester).model.stopTuner();
+    expect(engine.calls, isEmpty); // nothing is pending any more: no needless stop
+    engine.tuning = false;
+
+    // M: leaving the page stops the microphone first, not behind a slow stop_tone
+    engine
+      ..tunerStartTimesOut = false
+      ..stopToneDelay = const Duration(seconds: 2);
+    await tester.tap(find.byKey(const ValueKey('tuner-listen-btn')));
+    await tester.pumpAndSettle();
+    expect(engine.tuning, isTrue);
+    await tester.tap(find.byKey(const ValueKey('tuner-string-2')));
+    await tester.pump();
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('nav-library')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(engine.tuning, isFalse); // closed while stop_tone is still pending
+    final calls = List<String>.of(engine.calls);
+    expect(calls.indexOf('tuner_stop'), lessThan(calls.indexOf('stop_tone')));
+    await tester.pumpAndSettle(const Duration(seconds: 3));
+  });
+
   testWidgets('M1 & M4: turning Repeat tone off still ends playing state; page keys work without hijacking focused buttons', (tester) async {
     final engine = TestEngine();
     final w = await openWindow(tester, engine: engine);

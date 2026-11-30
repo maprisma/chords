@@ -184,6 +184,22 @@ void main() {
       expect(w.library.list().single.title, 'a');
     });
 
+    testWidgets('dropping a .rhythm.json saves it off the UI isolate and opens Rhythm', (tester) async {
+      final w = await openWindow(tester);
+      final f = File('${w.dir.path}/groove.rhythm.json')
+        ..writeAsStringSync(exportPresetJson(builtInRhythmPresets.first.copyWith(id: 'tmp_drop', name: 'Dropped Groove')));
+      home(tester, w).dropped(drop([f.path]));
+      await tester.runAsync(() async {
+        for (var i = 0; i < 100 && !w.services.rhythms.list().any((p) => p.name == 'Dropped Groove'); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(w.services.rhythms.list().where((p) => p.name == 'Dropped Groove').single.source, RhythmSource.file);
+      expect(home(tester, w).section, Section.rhythm);
+      expect(w.library.list(), isEmpty); // not taken for an audio file
+    });
+
     testWidgets('dropping [picture, song]: the refusal is the message that stays', (tester) async {
       final w = await openWindow(tester);
       home(tester, w).dropped(drop(['${w.dir.path}/readme.png', '${w.dir.path}/song.mp3']));

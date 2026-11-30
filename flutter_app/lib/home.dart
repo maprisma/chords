@@ -382,6 +382,12 @@ class ChordsHomeState extends State<ChordsHome> {
     await model.importText(t);
   }
 
+  /// A dropped rhythm preset file: saved off the UI isolate, then the Rhythm page opens.
+  Future<void> _importDroppedRhythm(String raw) async {
+    final imported = await model.importRhythmJson(raw);
+    if (imported.isNotEmpty && mounted) open(Section.rhythm);
+  }
+
   /// A drop: files import (the first one), links dragged from a browser go the way of a paste.
   @visibleForTesting
   void dropped(DropDoneDetails d) {
@@ -405,15 +411,16 @@ class ChordsHomeState extends State<ChordsHome> {
       // Rhythm preset JSON files import directly into the Rhythm Library.
       final first = local.first;
       if (first.toLowerCase().endsWith('.rhythm.json') || first.toLowerCase().endsWith('.json')) {
+        String? raw;
         try {
-          final raw = readRegularNoFollow(first, maxBytes: 512 * 1024);
-          final imported = model.importRhythmJson(raw);
-          if (imported.isNotEmpty) {
-            open(Section.rhythm);
-            return;
-          }
+          raw = readRegularNoFollow(first, maxBytes: 512 * 1024);
+          if (parseRhythmImportJson(raw).isEmpty) raw = null;
         } on Object {
-          // fall through to normal file import
+          raw = null; // not a rhythm file: fall through to normal file import
+        }
+        if (raw != null) {
+          unawaited(_importDroppedRhythm(raw));
+          return;
         }
       }
       // the note first, so a refusal (not audio, busy) is the message that stays

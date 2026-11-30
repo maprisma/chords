@@ -272,8 +272,15 @@ void main() {
     // Export button writes .rhythm.json into exportDir.
     await tester.tap(find.byKey(const ValueKey('rhythm-export-btn')));
     await tester.pumpAndSettle();
-    final exported = File('${res.env.services.exportDir}/My_Studio_Groove.rhythm.json');
+    final exported = File('${res.env.services.exportDir}/My Studio Groove.rhythm.json');
     expect(exported.existsSync(), isTrue);
+    expect(exported.statSync().mode & 0x1ff, 0x180); // private
+    // a second export never replaces the first one
+    final first = exported.readAsStringSync();
+    await tester.tap(find.byKey(const ValueKey('rhythm-export-btn')));
+    await tester.pumpAndSettle();
+    expect(File('${res.env.services.exportDir}/My Studio Groove (2).rhythm.json').existsSync(), isTrue);
+    expect(exported.readAsStringSync(), first);
 
     // Ask AI button triggers callback.
     await tester.tap(find.byKey(const ValueKey('rhythm-ask-ai')));
@@ -448,6 +455,14 @@ void main() {
 
     expect(m.allRhythmPresets.length, initialCount + pack.previewPresets.length);
     expect(m.rhythms.list().any((p) => p.name == 'Blue Rondo 9/8' && p.source == RhythmSource.web), isTrue);
+
+    // An oversized paste into the URL field is cut to the URL limit.
+    await tester.ensureVisible(find.byKey(const ValueKey('web-pack-url-field')));
+    await tester.enterText(find.byKey(const ValueKey('web-pack-url-field')), 'https://example.com/${'x' * 5000}');
+    await tester.pump();
+    final urlField = tester.widget<TextField>(find.byKey(const ValueKey('web-pack-url-field')));
+    expect(urlField.controller!.text.length, maxRhythmUrlChars);
+    urlField.controller!.clear();
 
     // Import a .rhythm.json file via the fake file chooser.
     final sampleFile = File('${res.env.dir.path}/custom_import.rhythm.json')

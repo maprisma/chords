@@ -1523,7 +1523,7 @@ class _WebRhythmPacksDialogState extends State<_WebRhythmPacksDialog> {
         return;
       }
       if (!mounted) return;
-      m.importRhythmJson(raw);
+      await m.importRhythmJson(raw);
     } on FileSystemException catch (e) {
       if (mounted) {
         m.notice(
@@ -1609,8 +1609,12 @@ class _WebRhythmPacksDialogState extends State<_WebRhythmPacksDialog> {
                             child: TextField(
                               key: const ValueKey('web-pack-url-field'),
                               controller: _urlCtrl,
+                              // a pasted text longer than a URL may be is cut, never kept
+                              maxLength: maxRhythmUrlChars,
+                              maxLengthEnforcement: MaxLengthEnforcement.enforced,
                               decoration: const InputDecoration(
                                 hintText: 'https://maprisma.com/chords/rhythms/pack.json',
+                                counterText: '',
                               ),
                               onSubmitted: (_) => unawaited(_importFromUrl()),
                             ),

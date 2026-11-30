@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.6.3 (2026-11-30)
+
+Review fixes for the Rhythm and Tuner features (the same review as the Chords plugin for Omarchy 1.3.0).
+
+- **Rhythm-pack download (`packages/maprisma_chords_core/lib/src/rhythm.dart` → `fetchRhythmPresetsFromUrl`):**
+  - The connection goes to the address that was checked (`HttpClient.connectionFactory` with the
+    looked-up address, TLS with the URL's host name), on the first URL and every redirect: a second
+    DNS answer can no longer point it at this computer or the local network.
+  - Only global addresses pass: IPv6 must be global unicast `2000::/3`, so NAT64 `64:ff9b::/96`,
+    `64:ff9b:1::/48`, IPv4-compatible addresses and the rest are refused, as are 6to4 `2002::/16`,
+    Teredo / `2001::/23`, documentation (`2001:db8::/32`, `3fff::/20`, `198.51.100.0/24`,
+    `203.0.113.0/24`) and `192.88.99.0/24`.
+  - At most 2048 printable ASCII characters for the URL and every redirect target; a non-ASCII host,
+    spaces or control characters are refused. Any other failure becomes a clear error (no exception
+    escapes). The 15 s deadline already covered headers and body; headers stay capped by `dart:io`.
+  - A stored `source_url` with spaces or control characters is dropped.
+- **Rhythm exports (`saveRhythmExport`):** a new private file (`0600`, folder `0700` when it is made)
+  named after the preset with spaces kept, `name (2).rhythm.json` … when the name is taken; never over
+  an existing file, never through a symlink, no leading dots.
+- **Tuner (`model.dart`):** leaving the page or hiding the window stops the microphone first (no
+  longer behind the reference tone's stop), and a `tuner_start` that fails or times out still sends
+  `tuner_stop`, so the microphone cannot stay open.
+- **Imports off the UI:** dropped, chosen and downloaded rhythm files are saved on a background isolate
+  (`RhythmLibrary.importInBackground`, up to 100 presets).
+- **Smaller bounds:** the rhythm URL field takes at most 2048 characters; a duplicated preset's name
+  stays within 80 characters; an Ask AI rhythm preset reads at most 192 strum steps.
+- **README:** the rhythm folder, rhythm exports, the rhythm-pack download and the Tuner's microphone use
+  are listed under *Privacy and data*.
+
 ## 1.6.2 (2026-11-30)
 
 - **10 selectable percussion instrument sound kits on Rhythm Practice (`engine/src/rhythm.rs`, `packages/maprisma_chords_core/lib/src/rhythm.dart`, `flutter_app/lib/rhythm_page.dart`, `model.dart`):**

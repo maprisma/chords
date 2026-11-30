@@ -6,6 +6,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
@@ -16,7 +17,8 @@ import 'package:maprisma_core_kit/files.dart'
         makePrivateFolder,
         readRegularNoFollow,
         requirePrivateFolder,
-        withFileLock;
+        withFileLock,
+        writeNewPrivate;
 import 'package:path/path.dart' as p;
 
 import 'ai/sanitize.dart' show clipLine;
@@ -2468,6 +2470,19 @@ final class RhythmLibrary {
     return normalized;
   });
 
+  /// Saves imported [presets] as new library presets (fresh ids, [source], and [sourceUrl]
+  /// when given) in one locked batch on a background isolate, so up to
+  /// [maxRhythmImportPresets] fsync'ed writes never block the caller's (UI) isolate.
+  Future<List<RhythmPreset>> importInBackground(
+    List<RhythmPreset> presets, {
+    required RhythmSource source,
+    String? sourceUrl,
+  }) {
+    final root = rootDir;
+    final batch = presets.take(maxRhythmImportPresets).toList(growable: false);
+    return Isolate.run(() => _importPresetsSync(root, batch, source, sourceUrl));
+  }
+
   String _allocateUniqueTrashPath(String id) {
     for (var n = 2; n < 10000; n++) {
       final suffix = '_$n';
@@ -2584,6 +2599,64 @@ final class RhythmLibrary {
 String exportPresetJson(RhythmPreset preset) =>
     '${const JsonEncoder.withIndent('  ').convert(preset.toJson())}\n';
 
+List<RhythmPreset> _importPresetsSync(
+  String root,
+  List<RhythmPreset> presets,
+  RhythmSource source,
+  String? sourceUrl,
+) {
+  final lib = RhythmLibrary(root);
+  return lib.lock(
+    () => [
+      for (final p in presets)
+        lib.save(
+          sourceUrl == null
+              ? p.copyWith(id: lib.generateId(), source: source)
+              : p.copyWith(id: lib.generateId(), source: source, sourceUrl: sourceUrl),
+        ),
+    ],
+  );
+}
+
+/// Bytes of the file-name stem of a rhythm export (before ` (999).rhythm.json`).
+const int rhythmExportNameBytes = 100;
+
+/// A rhythm export's file-name stem: no path or control characters, no leading dots,
+/// at most 80 characters and [rhythmExportNameBytes] bytes; `rhythm` when nothing is left.
+String rhythmExportStem(String name) {
+  var t = name.replaceAll(RegExp(r'[/\\\x00-\x1f\x7f-\x9f]'), ' ').trim().replaceAll(RegExp(r'\s+'), ' ');
+  t = t.replaceFirst(RegExp(r'^[.\s]+'), '');
+  final runes = t.runes.toList();
+  if (runes.length > 80) t = String.fromCharCodes(runes.take(80));
+  while (utf8.encode(t).length > rhythmExportNameBytes) {
+    final r = t.runes.toList();
+    t = String.fromCharCodes(r.take(r.length - 1));
+  }
+  t = t.trimRight();
+  return t.isEmpty ? 'rhythm' : t;
+}
+
+/// Writes [preset] as a new private (`0600`) `<name>.rhythm.json` in [folder] (made
+/// private `0700` when missing), else `<name> (2).rhythm.json` …: never over an existing
+/// file, never through a symlink. Returns the path written.
+String saveRhythmExport(String folder, RhythmPreset preset) {
+  makePrivateFolder(folder);
+  final stem = p.join(folder, rhythmExportStem(preset.name));
+  final data = utf8.encode(exportPresetJson(preset));
+  for (var n = 1; n < 1000; n++) {
+    final path = n == 1 ? '$stem.rhythm.json' : '$stem ($n).rhythm.json';
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) continue;
+    try {
+      writeNewPrivate(path, data);
+      return path;
+    } on FileSystemException catch (e) {
+      if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
+      rethrow;
+    }
+  }
+  throw FileSystemException('too many files with this name', '$stem.rhythm.json');
+}
+
 /// Pretty-printed JSON export of a named pack of [presets].
 String exportPackJson(
   String packName,
@@ -2607,15 +2680,29 @@ String _freshImportId(String name) {
   return _truncateId('imp_${prefix}_$rand');
 }
 
+/// The longest rhythm-pack URL accepted (typed, imported or redirected to).
+const int maxRhythmUrlChars = 2048;
+
+/// True when [s] is printable ASCII without spaces (`!`..`~`): no control characters,
+/// whitespace, DEL, C1 controls or non-ASCII text can hide in a stored or requested URL.
+bool _isCleanUrlText(String s) {
+  for (final c in s.codeUnits) {
+    if (c < 0x21 || c > 0x7e) return false;
+  }
+  return true;
+}
+
 String? _sanitizeHttpsUrl(Object? raw) {
   if (raw is! String) return null;
   final trimmed = raw.trim();
-  if (trimmed.isEmpty || trimmed.length > 2048) return null;
+  if (trimmed.isEmpty || trimmed.length > maxRhythmUrlChars || !_isCleanUrlText(trimmed)) return null;
   final uri = Uri.tryParse(trimmed);
   if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
     return null;
   }
-  return uri.toString();
+  final out = uri.toString();
+  if (out.length > maxRhythmUrlChars || !_isCleanUrlText(out)) return null;
+  return out;
 }
 
 /// Parses either a single [RhythmPreset] JSON object OR a pack object
@@ -2986,53 +3073,74 @@ bool _isBlockedIpv4Bytes(List<int> b) {
   if (a == 169 && c == 254) return true; // 169.254.0.0/16 link-local / cloud metadata
   if (a == 172 && c >= 16 && c <= 31) return true; // 172.16.0.0/12 private
   if (a == 192 && c == 0 && (d == 0 || d == 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
+  if (a == 192 && c == 88 && d == 99) return true; // 192.88.99.0/24 6to4 relay anycast
   if (a == 192 && c == 168) return true; // 192.168.0.0/16 private
   if (a == 198 && (c == 18 || c == 19)) return true; // 198.18.0.0/15 benchmarking
+  if (a == 198 && c == 51 && d == 100) return true; // 198.51.100.0/24 documentation
+  if (a == 203 && c == 0 && d == 113) return true; // 203.0.113.0/24 documentation
   if (a >= 224) return true; // multicast & reserved/broadcast
   return false;
 }
 
+/// True for every address a rhythm-pack download must not reach.
+///
+/// IPv4: private, loopback, link-local, CGNAT, documentation, benchmarking, multicast and
+/// reserved ranges. IPv6 is an allow-list: only global unicast `2000::/3` passes (so NAT64
+/// `64:ff9b::/96` and `64:ff9b:1::/48`, ULA, link-local, multicast, `::`, `::1` and
+/// IPv4-compatible addresses are refused), minus the special `2001::/23` block (Teredo
+/// `2001::/32`, benchmarking, ORCHID), documentation `2001:db8::/32` and `3fff::/20`, and
+/// 6to4 `2002::/16` (which tunnels to an IPv4 address). An IPv4-mapped `::ffff:a.b.c.d`
+/// is judged by its IPv4 address. Anything that is not an IPv4/IPv6 address is refused.
 bool _isBlockedAddress(InternetAddress addr) {
-  if (addr.isLoopback || addr.isLinkLocal || addr.isMulticast) return true;
   final raw = addr.rawAddress;
   if (addr.type == InternetAddressType.IPv4) {
     return _isBlockedIpv4Bytes(raw);
   }
-  if (addr.type == InternetAddressType.IPv6 && raw.length == 16) {
-    // Unspecified ::
-    if (raw.every((x) => x == 0)) return true;
-    // Loopback ::1
-    var allZeroPrefix = true;
-    for (var i = 0; i < 15; i++) {
-      if (raw[i] != 0) {
-        allZeroPrefix = false;
-        break;
-      }
+  if (addr.type != InternetAddressType.IPv6 || raw.length != 16) return true;
+  // IPv4-mapped ::ffff:a.b.c.d → the IPv4 rules
+  var v4Mapped = true;
+  for (var i = 0; i < 10; i++) {
+    if (raw[i] != 0) {
+      v4Mapped = false;
+      break;
     }
-    if (allZeroPrefix && raw[15] == 1) return true;
-    // IPv4-mapped ::ffff:a.b.c.d
-    var v4Mapped = true;
-    for (var i = 0; i < 10; i++) {
-      if (raw[i] != 0) {
-        v4Mapped = false;
-        break;
-      }
-    }
-    if (v4Mapped && raw[10] == 0xff && raw[11] == 0xff) {
-      return _isBlockedIpv4Bytes(raw.sublist(12, 16));
-    }
-    // ULA fc00::/7
-    if ((raw[0] & 0xfe) == 0xfc) return true;
-    // Link-local fe80::/10 & site-local fec0::/10
-    if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return true;
-    if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0xc0) return true;
-    // Multicast ff00::/8
-    if (raw[0] == 0xff) return true;
   }
+  if (v4Mapped && raw[10] == 0xff && raw[11] == 0xff) {
+    return _isBlockedIpv4Bytes(raw.sublist(12, 16));
+  }
+  // only global unicast 2000::/3
+  if ((raw[0] & 0xe0) != 0x20) return true;
+  // 2001::/23 IETF special-purpose block (Teredo 2001::/32, benchmarking, ORCHID …)
+  if (raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x00 && (raw[3] & 0xfe) == 0x00) return true;
+  // 2001:db8::/32 documentation
+  if (raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x0d && raw[3] == 0xb8) return true;
+  // 2002::/16 6to4
+  if (raw[0] == 0x20 && raw[1] == 0x02) return true;
+  // 3fff::/20 documentation
+  if (raw[0] == 0x3f && raw[1] == 0xff && (raw[2] & 0xf0) == 0x00) return true;
   return false;
 }
 
-Future<void> _validateDownloadUri(Uri uri, {required bool allowLoopbackForTest}) async {
+/// Exposed for tests: whether a rhythm-pack download would refuse [addr].
+bool debugIsBlockedRhythmAddress(InternetAddress addr) => _isBlockedAddress(addr);
+
+final _asciiHostname = RegExp(r'^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.?$');
+
+/// Validates [uri] and resolves its host once; returns the single address the download
+/// connects to (pinned, so a second DNS answer cannot point the connection elsewhere).
+Future<InternetAddress> _validateDownloadUri(Uri uri, {required bool allowLoopbackForTest}) async {
+  final String text;
+  try {
+    text = uri.toString();
+  } on Object {
+    throw RhythmError('invalid_url', 'Invalid URL');
+  }
+  if (text.length > maxRhythmUrlChars) {
+    throw RhythmError('invalid_url', 'URL is longer than $maxRhythmUrlChars characters');
+  }
+  if (!_isCleanUrlText(text)) {
+    throw RhythmError('invalid_url', 'URL contains spaces, control or non-ASCII characters');
+  }
   final scheme = uri.scheme.toLowerCase();
   final host = uri.host.toLowerCase();
   if (uri.userInfo.isNotEmpty) {
@@ -3057,6 +3165,9 @@ Future<void> _validateDownloadUri(Uri uri, {required bool allowLoopbackForTest})
   }
 
   final literal = InternetAddress.tryParse(host);
+  if (literal == null && !_asciiHostname.hasMatch(host)) {
+    throw RhythmError('invalid_url', 'Invalid host name "$host"');
+  }
   final List<InternetAddress> addrs;
   if (literal != null) {
     addrs = [literal];
@@ -3067,6 +3178,8 @@ Future<void> _validateDownloadUri(Uri uri, {required bool allowLoopbackForTest})
       throw RhythmError('network', 'Could not resolve "$host": ${e.message}');
     } on TimeoutException {
       throw RhythmError('timeout', 'DNS lookup timed out for "$host"');
+    } on ArgumentError {
+      throw RhythmError('invalid_url', 'Invalid host name "$host"');
     }
   }
   if (addrs.isEmpty) {
@@ -3082,15 +3195,30 @@ Future<void> _validateDownloadUri(Uri uri, {required bool allowLoopbackForTest})
   if (allowLoopbackForTest && scheme == 'http' && !addrs.every((a) => a.isLoopback)) {
     throw RhythmError('invalid_url', 'Plain HTTP is only allowed for loopback addresses in tests');
   }
+  return addrs.first;
+}
+
+/// Opens the connection to the [pinned] address checked by [_validateDownloadUri]; for
+/// HTTPS the TLS handshake (SNI and certificate check) uses the URL's host name.
+Future<ConnectionTask<Socket>> _pinnedConnection(Uri uri, InternetAddress pinned) async {
+  final https = uri.scheme.toLowerCase() == 'https';
+  final port = uri.hasPort ? uri.port : (https ? 443 : 80);
+  final task = await Socket.startConnect(pinned, port);
+  if (!https) return task;
+  final secured = task.socket.then((s) => SecureSocket.secure(s, host: uri.host));
+  return ConnectionTask.fromSocket(secured, task.cancel);
 }
 
 /// Safely downloads and parses a rhythm preset or pack JSON from [url].
 ///
 /// Enforces:
 /// - HTTPS only (rejects `http://`, `file://`, and embedded URL userinfo).
-/// - DNS/IP validation rejecting private, loopback, link-local, and multicast addresses
-///   (unless [allowLoopbackForTest] is explicitly enabled for local test servers).
-/// - Strict [timeout] (default 15 s) and at most [maxRedirects] (default 3) validated hops.
+/// - At most [maxRhythmUrlChars] printable ASCII characters (initial URL and every redirect).
+/// - DNS/IP validation rejecting every non-global address (see [_isBlockedAddress]; unless
+///   [allowLoopbackForTest] is explicitly enabled for local test servers), on the initial URL
+///   and every redirect, and the connection goes to the checked address (no DNS rebinding).
+/// - One overall [timeout] (default 15 s) for connect, TLS, headers and body, at most
+///   [maxRedirects] (default 3) validated hops; headers are capped by `dart:io` (1 MiB).
 /// - Hard streaming byte cap [maxBytes] (default 512 KiB) that aborts immediately if exceeded.
 /// - Full schema validation via [parseRhythmImportJson].
 Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
@@ -3110,6 +3238,16 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
   if (ownsClient) {
     httpClient.connectionTimeout = timeout;
   }
+  // Direct connections only, always to the address checked for that host.
+  final pinned = <String, InternetAddress>{};
+  httpClient.findProxy = (_) => 'DIRECT';
+  httpClient.connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
+    final addr = pinned[uri.host.toLowerCase()];
+    if (addr == null || proxyHost != null) {
+      return Future.error(RhythmError('blocked_host', 'Connection to an unchecked host refused'));
+    }
+    return _pinnedConnection(uri, addr);
+  };
 
   final stopwatch = Stopwatch()..start();
   Duration remaining() {
@@ -3125,7 +3263,9 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
     HttpClientResponse? response;
 
     for (var hop = 0; hop <= maxRedirects; hop++) {
-      await _validateDownloadUri(currentUri, allowLoopbackForTest: allowLoopbackForTest);
+      final addr = await _validateDownloadUri(currentUri, allowLoopbackForTest: allowLoopbackForTest)
+          .timeout(remaining());
+      pinned[currentUri.host.toLowerCase()] = addr;
 
       final HttpClientRequest request;
       try {
@@ -3166,7 +3306,15 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
         if (hop == maxRedirects) {
           throw RhythmError('too_many_redirects', 'Exceeded maximum redirects ($maxRedirects)');
         }
-        currentUri = currentUri.resolve(location.trim());
+        final target = location.trim();
+        if (target.length > maxRhythmUrlChars || !_isCleanUrlText(target)) {
+          throw RhythmError('invalid_url', 'Redirect target is not a valid URL');
+        }
+        try {
+          currentUri = currentUri.resolve(target);
+        } on FormatException {
+          throw RhythmError('invalid_url', 'Redirect target is not a valid URL');
+        }
         continue;
       }
 
@@ -3245,6 +3393,22 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
     } on FormatException catch (e) {
       throw RhythmError('invalid_payload', 'Invalid rhythm JSON: ${e.message}');
     }
+  } on RhythmError {
+    rethrow;
+  } on TimeoutException {
+    throw RhythmError('timeout', 'Download timed out after ${timeout.inSeconds}s');
+  } on SocketException catch (e) {
+    throw RhythmError('network', 'Network error: ${e.message}');
+  } on HandshakeException catch (e) {
+    throw RhythmError('network', 'TLS error: ${e.message}');
+  } on HttpException catch (e) {
+    throw RhythmError('network', 'HTTP error: ${e.message}');
+  } on ArgumentError {
+    throw RhythmError('invalid_url', 'Invalid URL');
+  } on FormatException {
+    throw RhythmError('invalid_url', 'Invalid URL');
+  } on Object catch (e) {
+    throw RhythmError('network', 'Download failed: ${e.runtimeType}');
   } finally {
     if (ownsClient) {
       httpClient.close(force: true);

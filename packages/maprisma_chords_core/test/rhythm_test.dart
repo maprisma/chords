@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -854,6 +855,154 @@ void main() {
         ),
         throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'http_error')),
       );
+    });
+  });
+
+  group('review 1.6.3 hostile inputs', () {
+    test('only global addresses pass: NAT64, 6to4, Teredo, documentation, ULA, mapped private are blocked', () {
+      bool blocked(String a) => debugIsBlockedRhythmAddress(InternetAddress(a));
+      for (final a in [
+        '64:ff9b::7f00:1', '64:ff9b::a9fe:a9fe', '64:ff9b:1::1', '2001::1', '2001:0:4136:e378::1',
+        '2002:7f00:1::1', '2001:db8::1', '3fff::1', '::7f00:1', '::', '::1', 'fc00::1', 'fe80::1',
+        'ff02::1', '100::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1', '198.51.100.7', '203.0.113.9',
+        '192.88.99.1', '192.0.2.1', '240.0.0.1', '0.1.2.3',
+      ]) {
+        expect(blocked(a), isTrue, reason: a);
+      }
+      for (final a in ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '2a00:1450:4001::1', '::ffff:8.8.8.8']) {
+        expect(blocked(a), isFalse, reason: a);
+      }
+    });
+
+    test('NAT64, over-long and non-ASCII URLs are refused before any connection', () async {
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('https://[64:ff9b::7f00:1]/pack.json')),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'blocked_host')),
+      );
+      final long = 'https://example.com/${'a' * 2100}.json';
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse(long)),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'invalid_url')),
+      );
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('https://bücher.example/pack.json')),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'invalid_url')),
+      );
+    });
+
+    test('a slow-drip server cannot stretch the overall deadline; huge redirects are refused', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      final timers = <Timer>[];
+      addTearDown(() {
+        for (final t in timers) {
+          t.cancel();
+        }
+      });
+      server.listen((sock) {
+        // the client closes the connection when it gives up: the server's late writes fail
+        sock.done.catchError((_) {}).ignore();
+        sock.listen((data) {
+          final req = utf8.decode(data, allowMalformed: true);
+          if (req.contains('GET /long-redirect')) {
+            sock.write('HTTP/1.1 302 Found\r\nLocation: /${'x' * 3000}\r\nContent-Length: 0\r\n\r\n');
+            return;
+          }
+          // one header byte every 200 ms: every read makes progress, the request never ends
+          sock.write('HTTP/1.1 200 OK\r\n');
+          var n = 0;
+          timers.add(Timer.periodic(const Duration(milliseconds: 200), (_) {
+            try {
+              sock.write((n++).isEven ? 'X' : '-');
+            } on Object {
+              // client gone
+            }
+          }));
+        }, onError: (_) {});
+      });
+      final base = 'http://${server.address.address}:${server.port}';
+      final sw = Stopwatch()..start();
+      await expectLater(
+        fetchRhythmPresetsFromUrl(
+          Uri.parse('$base/drip'),
+          allowLoopbackForTest: true,
+          timeout: const Duration(seconds: 1),
+        ),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'timeout')),
+      );
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('$base/long-redirect'), allowLoopbackForTest: true),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'invalid_url')),
+      );
+    });
+
+    test('source_url with control characters or spaces is dropped', () {
+      for (final bad in ['https://example.com/a\u0007b.json', 'https://example.com/a b.json', 'https://example.com/\u0085x']) {
+        final raw = jsonEncode({...builtInRhythmPresets.first.toJson(), 'source_url': bad});
+        final parsed = parseRhythmImportJson(raw);
+        expect(parsed.single.sourceUrl, isNull, reason: bad);
+      }
+      final ok = jsonEncode({...builtInRhythmPresets.first.toJson(), 'source_url': 'https://maprisma.com/chords/rhythms/funk-soul.json'});
+      expect(parseRhythmImportJson(ok).single.sourceUrl, 'https://maprisma.com/chords/rhythms/funk-soul.json');
+    });
+
+    test('rhythm exports never overwrite, never follow links, are private and drop leading dots', () {
+      final dir = Directory.systemTemp.createTempSync('rhythm-export');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final folder = p.join(dir.path, 'Exports');
+      final preset = builtInRhythmPresets.first.copyWith(name: '../..hidden/Groove');
+      final first = saveRhythmExport(folder, preset);
+      expect(p.dirname(first), folder);
+      expect(p.basename(first), isNot(startsWith('.')));
+      expect(File(first).statSync().mode & 0x1ff, 0x180);
+      expect(Directory(folder).statSync().mode & 0x1ff, 0x1c0);
+      final before = File(first).readAsStringSync();
+      // the same name again: a new file, the first one untouched
+      final second = saveRhythmExport(folder, preset);
+      expect(second, isNot(first));
+      expect(second, endsWith(' (2).rhythm.json'));
+      expect(File(first).readAsStringSync(), before);
+      // a symlink and a FIFO at the next names are skipped, never written through
+      final victim = File(p.join(dir.path, 'victim.txt'))..writeAsStringSync('keep');
+      final stem = second.substring(0, second.length - ' (2).rhythm.json'.length);
+      Link('$stem (3).rhythm.json').createSync(victim.path);
+      Process.runSync('mkfifo', ['$stem (4).rhythm.json']);
+      final third = saveRhythmExport(folder, preset);
+      expect(third, '$stem (5).rhythm.json');
+      expect(victim.readAsStringSync(), 'keep');
+      expect(rhythmExportStem('...'), 'rhythm');
+      expect(rhythmExportStem('a\u0000b\nc'), 'a b c');
+    });
+
+    test('importInBackground saves fresh private presets on another isolate', () async {
+      final dir = Directory.systemTemp.createTempSync('rhythm-import');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final lib = RhythmLibrary(p.join(dir.path, 'rhythms'));
+      final many = List.generate(120, (i) => builtInRhythmPresets[i % builtInRhythmPresets.length]);
+      final saved = await lib.importInBackground(many, source: RhythmSource.web, sourceUrl: 'https://maprisma.com/chords/rhythms/x.json');
+      expect(saved.length, maxRhythmImportPresets);
+      expect(saved.map((e) => e.id).toSet().length, saved.length);
+      expect(saved.every((e) => e.source == RhythmSource.web && !e.isBuiltIn), isTrue);
+      expect(saved.first.sourceUrl, 'https://maprisma.com/chords/rhythms/x.json');
+      expect(lib.list().where((e) => !e.isBuiltIn).length, maxRhythmImportPresets);
+    });
+
+    test('an AI rhythm preset with an endless strum string stays within 4 bars', () {
+      final answer = jsonEncode({
+        'answer': 'Try this.',
+        'tips': <String>[],
+        'preset': {
+          'name': 'Long',
+          'bpm': 100,
+          'beats_per_bar': 4,
+          'subdivision': 2,
+          'strum': List.filled(15000, 'D').join(' '),
+        },
+      });
+      final r = parseGuitarCoachAnswer(answer);
+      expect(r.rhythmPreset, isNotNull);
+      expect(r.rhythmPreset!.steps.length, lessThanOrEqualTo(192));
     });
   });
 }

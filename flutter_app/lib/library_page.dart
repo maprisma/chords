@@ -793,7 +793,7 @@ class _LibraryPageState extends State<LibraryPage> {
               model.saveRhythmPreset(
                 preset.copyWith(
                   id: model.rhythms.generateId(),
-                  name: '${preset.name} (Copy)',
+                  name: '${clipLine(preset.name, maxRhythmNameChars - 7)} (Copy)',
                   source: RhythmSource.custom,
                   addedAt: DateTime.now().toUtc(),
                 ),

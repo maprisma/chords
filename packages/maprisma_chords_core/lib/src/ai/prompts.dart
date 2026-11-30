@@ -727,15 +727,17 @@ RhythmPreset? _parseAiRhythmPreset(Object? raw) {
     final strumTokens = <StrumStroke>[];
     final rawStrum = map['strum'];
     if (rawStrum is String && rawStrum.trim().isNotEmpty) {
-      final parts = rawStrum.trim().split(RegExp(r'\s+'));
+      // at most 192 steps (4 bars × 12 beats × 4): longer text is cut before it is split
+      final strumText = rawStrum.trim();
+      final parts = (strumText.length > 1024 ? strumText.substring(0, 1024) : strumText).split(RegExp(r'\s+'));
       final tokens = parts.length == 1 && parts[0].length > 1
           ? [for (var i = 0; i < parts[0].length; i++) parts[0][i]]
           : parts;
-      for (final tok in tokens) {
+      for (final tok in tokens.take(192)) {
         strumTokens.add(StrumStroke.tryParse(tok) ?? StrumStroke.rest);
       }
     } else if (rawStrum is List) {
-      for (final tok in rawStrum) {
+      for (final tok in rawStrum.take(192)) {
         strumTokens.add(StrumStroke.tryParse(tok) ?? StrumStroke.rest);
       }
     }
