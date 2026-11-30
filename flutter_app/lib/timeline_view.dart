@@ -285,6 +285,25 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
       selected: {m.timelineSplit},
       onSelectionChanged: (v) => m.setTimelineSplit(v.first),
     );
+    final showSidebar = m.timelineSidebar;
+    final sidebarToggle = Tooltip(
+      message: tr(showSidebar ? 'Hide sidebar' : 'Show sidebar'),
+      child: IconButton(
+        key: const ValueKey('timeline-sidebar-toggle'),
+        isSelected: showSidebar,
+        visualDensity: VisualDensity.compact,
+        style: IconButton.styleFrom(
+          backgroundColor: showSidebar ? scheme.primary.withValues(alpha: .14) : scheme.surfaceContainerLow,
+          foregroundColor: showSidebar ? accentText(context) : scheme.onSurfaceVariant,
+          side: BorderSide(color: showSidebar ? scheme.primary.withValues(alpha: .45) : scheme.outlineVariant),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
+          minimumSize: const Size(34, 32),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        ),
+        icon: Icon(showSidebar ? Icons.view_sidebar : Icons.view_sidebar_outlined, size: 17),
+        onPressed: m.toggleTimelineSidebar,
+      ),
+    );
     final zoomTextStyle = text.labelSmall?.copyWith(
       fontSize: 11.5,
       fontWeight: FontWeight.w600,
@@ -357,12 +376,12 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
         final controlsH = controlsHeight(scaler);
         final availH = max(0.0, innerH - controlsH - AppSpace.sm);
         final wide = innerW >= 620 * scaler.scale(1);
-        final wideDock = innerW >= 760 * scaler.scale(1) && availH >= 240;
+        final wideDock = showSidebar && innerW >= 760 * scaler.scale(1) && availH >= 240;
         final dockW = wideDock ? (innerW * .21).clamp(184.0, 224.0) : 0.0;
         final lanesW = wideDock ? max(220.0, innerW - dockW - AppSpace.sm - 10) : max(200.0, innerW - 10);
-        final compactDockH = wideDock ? 0.0 : (availH * .26).clamp(92.0, 118.0);
-        final compactFilterH = (!wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
-        final lanesAvailH = wideDock ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
+        final compactDockH = (!showSidebar || wideDock) ? 0.0 : (availH * .26).clamp(92.0, 118.0);
+        final compactFilterH = (showSidebar && !wideDock && p.audioChannels.length > 1) ? max(34.0, scaler.scale(12) * 2.5) : 0.0;
+        final lanesAvailH = (!showSidebar || wideDock) ? availH : max(0.0, availH - compactDockH - AppSpace.sm - (compactFilterH > 0 ? compactFilterH + AppSpace.xs : 0));
         final bandBadge = Container(
           key: const ValueKey('band-badge'),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -403,7 +422,17 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                               ),
                             ),
                             const SizedBox(width: AppSpace.sm),
-                            FittedBox(fit: BoxFit.scaleDown, child: layoutToggle),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  layoutToggle,
+                                  const SizedBox(width: 6),
+                                  sidebarToggle,
+                                ],
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -439,6 +468,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               layoutToggle,
+                              const SizedBox(width: 6),
+                              sidebarToggle,
                               const SizedBox(width: AppSpace.sm),
                               SizedBox(width: 216, child: zoom),
                             ],
@@ -450,14 +481,6 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                 ),
         );
         final (lanes, _) = _lanes(context, lanesW, lanesAvailH, seconds, names, muted, radius, fontFamily);
-        final dock = _GuitarChordDock(
-          key: const ValueKey('timeline-guitar-dock'),
-          clock: clock,
-          model: m,
-          noteNames: widget.noteNames,
-          leftHanded: widget.leftHanded,
-          vertical: wideDock,
-        );
         final scrollableLanes = Scrollbar(
           controller: _lanesScroll,
           thumbVisibility: true,
@@ -469,6 +492,27 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             padding: const EdgeInsets.only(right: 10),
             child: lanes,
           ),
+        );
+        if (!showSidebar) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                controls,
+                const SizedBox(height: AppSpace.sm),
+                Expanded(child: scrollableLanes),
+              ],
+            ),
+          );
+        }
+        final dock = _GuitarChordDock(
+          key: const ValueKey('timeline-guitar-dock'),
+          clock: clock,
+          model: m,
+          noteNames: widget.noteNames,
+          leftHanded: widget.leftHanded,
+          vertical: wideDock,
         );
         if (wideDock) {
           // Keep top controls and right sidebar pinned; the lane section itself scrolls smoothly whenever lanes overflow.

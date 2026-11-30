@@ -35,6 +35,7 @@ const settingDefaults = <String, Object?>{
   'timeline_drums': true,
   'timeline_beat': true,
   'timeline_split': false,
+  'timeline_sidebar': true,
   'timeline_tooltips': true,
   'timeline_seconds': 8,
   // Tuner defaults: Guitar, A4 = 440 Hz
@@ -111,6 +112,7 @@ final class SettingsStore {
         'timeline_drums' ||
         'timeline_beat' ||
         'timeline_split' ||
+        'timeline_sidebar' ||
         'timeline_tooltips' ||
         'sheet_diagrams' ||
         'sheet_chords' ||

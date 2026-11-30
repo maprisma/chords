@@ -116,6 +116,13 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
         painter: (t) => _CapoDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
       _FeatureCardData(
+        keyId: 'help-rhythm',
+        icon: Icons.graphic_eq_outlined,
+        title: tr('Practise rhythms, grooves and strumming'),
+        body: tr('Train timing with built-in grooves (3/4, 4/4, 5/4, 6/8, 7/8), extract rhythms from songs, generate patterns with Ask AI, import web packs, or build your own in the 5-lane sequencer with Tap Tempo and Speed Trainer.'),
+        painter: (t) => _RhythmDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
+      ),
+      _FeatureCardData(
         keyId: 'help-export',
         icon: Icons.picture_as_pdf_outlined,
         title: tr('Edit, check with AI and export'),
@@ -238,6 +245,7 @@ List<(String, String)> helpShortcuts() => [
   ('L', tr('Set loop start A, then end B, then clear it')),
   (tr('Shift+L'), tr('Clear the loop')),
   ('${tr('Home')} / R', tr('Restart (from A when a loop is set)')),
+  ('T', tr('Tap tempo (on the Rhythm page)')),
   (tr('Shift+drag'), tr('Loop the chords dragged over (on a Timeline lane)')),
   (tr('Ctrl+O'), tr('Open an audio file or chord sheet')),
   (tr('Ctrl+V'), tr('Paste a YouTube link, audio path or chord sheet')),
@@ -661,4 +669,117 @@ class _SheetAiDemoPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_SheetAiDemoPainter old) => old.t != t || old.scheme != scheme || old.fontFamily != fontFamily;
+}
+
+/// 6. Rhythm Practice preview: animated circular Groove Wheel (5/4) beside a live D/U/X strumming bar.
+class _RhythmDemoPainter extends CustomPainter {
+  _RhythmDemoPainter({required this.t, required this.scheme, this.fontFamily});
+  final double t;
+  final ColorScheme scheme;
+  final String? fontFamily;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cy = size.height * .50;
+    final wheelCx = size.width * .28;
+    final wheelR = min(size.height * .38, size.width * .19);
+    const beats = 5;
+    final phase = (t * 2) % 1.0;
+    final activeBeat = (phase * beats).floor() % beats;
+
+    // Radar ring
+    canvas.drawCircle(
+      Offset(wheelCx, cy),
+      wheelR,
+      Paint()
+        ..color = scheme.outlineVariant.withValues(alpha: .55)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+    canvas.drawCircle(
+      Offset(wheelCx, cy),
+      wheelR * .52,
+      Paint()..color = scheme.surfaceContainerHigh,
+    );
+
+    // Rotating sweep hand
+    final handAngle = -pi / 2 + phase * 2 * pi;
+    canvas.drawLine(
+      Offset(wheelCx + cos(handAngle) * (wheelR * .52), cy + sin(handAngle) * (wheelR * .52)),
+      Offset(wheelCx + cos(handAngle) * (wheelR - 2), cy + sin(handAngle) * (wheelR - 2)),
+      Paint()
+        ..color = scheme.primary
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Beat nodes around wheel (Beat 1 highlighted diamond/accent)
+    for (var b = 0; b < beats; b++) {
+      final a = -pi / 2 + (b / beats) * 2 * pi;
+      final pos = Offset(wheelCx + cos(a) * wheelR, cy + sin(a) * wheelR);
+      final on = b == activeBeat;
+      final isOne = b == 0;
+      final r = isOne ? (on ? 10.0 : 8.5) : (on ? 9.0 : 7.2);
+      final fill = on
+          ? (isOne ? scheme.tertiary : scheme.primary)
+          : (isOne ? scheme.tertiary.withValues(alpha: .28) : scheme.surfaceContainerHighest);
+      canvas.drawCircle(pos, r, Paint()..color = fill);
+      if (on) {
+        canvas.drawCircle(pos, r + 4, Paint()..color = fill.withValues(alpha: .25));
+      }
+      _paintText(
+        canvas,
+        '${b + 1}',
+        pos,
+        on ? scheme.onPrimary : scheme.onSurface,
+        size: 9.5,
+        fontFamily: fontFamily,
+      );
+    }
+    _paintText(canvas, '5/4', Offset(wheelCx, cy), scheme.onSurface, size: 11, fontFamily: fontFamily);
+
+    // Right side: 5-step strum & groove strip
+    final rightLeft = size.width * .50;
+    final rightW = size.width - rightLeft - 18;
+    const strokes = ['D', 'U', 'X', 'D', 'U'];
+    final cellW = (rightW - 16) / strokes.length;
+    for (var i = 0; i < strokes.length; i++) {
+      final x = rightLeft + i * (cellW + 4);
+      final on = i == activeBeat;
+      final rect = RRect.fromRectAndRadius(Rect.fromLTWH(x, size.height * .22, cellW, 34), const Radius.circular(7));
+      canvas.drawRRect(
+        rect,
+        Paint()..color = on ? scheme.primary : scheme.surfaceContainerHighest,
+      );
+      if (!on) {
+        canvas.drawRRect(rect, Paint()..color = scheme.outlineVariant..style = PaintingStyle.stroke);
+      }
+      _paintText(
+        canvas,
+        strokes[i],
+        rect.center,
+        on ? scheme.onPrimary : scheme.onSurface,
+        size: 12,
+        fontFamily: fontFamily,
+      );
+
+      // Mini drum pips below (kick / snare / hat)
+      final pipY = size.height * .68;
+      final hasKick = i == 0 || i == 3;
+      final hasSnare = i == 2 || i == 4;
+      canvas.drawCircle(
+        Offset(rect.center.dx, pipY),
+        hasKick ? 4.5 : 2.8,
+        Paint()..color = hasKick ? (on ? scheme.tertiary : scheme.primary.withValues(alpha: .7)) : scheme.outlineVariant.withValues(alpha: .4),
+      );
+      canvas.drawCircle(
+        Offset(rect.center.dx, pipY + 14),
+        hasSnare ? 4.0 : 2.4,
+        Paint()..color = hasSnare ? (on ? scheme.primary : scheme.tertiary.withValues(alpha: .7)) : scheme.outlineVariant.withValues(alpha: .35),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RhythmDemoPainter old) => old.t != t || old.scheme != scheme || old.fontFamily != fontFamily;
 }

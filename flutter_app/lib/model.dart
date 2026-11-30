@@ -203,6 +203,7 @@ class ChordsModel extends ChangeNotifier {
     final rawA4 = s['tuner_a4_hz'];
     tunerA4Hz = rawA4 is int && rawA4 >= 430 && rawA4 <= 450 ? rawA4 : 440;
     timelineSplit = s['timeline_split'] == true;
+    timelineSidebar = s['timeline_sidebar'] != false;
     final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 8.0;
     timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 8.0;
     final rawOrder = s['timeline_lane_order'];
@@ -1622,7 +1623,14 @@ class ChordsModel extends ChangeNotifier {
   double get effectiveTimelineSeconds => timelineSeconds <= 0 ? liveWindowSeconds : timelineSeconds;
 
   /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).
-  late bool showChordsLane, showSoloLane, showNotationLane, showBassLane, showDrumsLane, showBeatLane, timelineSplit;
+  late bool showChordsLane,
+      showSoloLane,
+      showNotationLane,
+      showBassLane,
+      showDrumsLane,
+      showBeatLane,
+      timelineSplit,
+      timelineSidebar;
 
   /// Which collapsible Sheet sections are expanded (persisted).
   late bool showSheetDiagrams, showSheetChords, showSheetSolo;
@@ -1719,6 +1727,15 @@ class ChordsModel extends ChangeNotifier {
     _save('timeline_split', split);
     notifyListeners();
   }
+
+  void setTimelineSidebar(bool show) {
+    if (show == timelineSidebar) return;
+    timelineSidebar = show;
+    _save('timeline_sidebar', show);
+    notifyListeners();
+  }
+
+  void toggleTimelineSidebar() => setTimelineSidebar(!timelineSidebar);
 
   /// User-defined drag-and-drop order of timeline lane card IDs (e.g. `'chords'`, `'inst-keys'`, `'notation'`, `'bass'`, `'drums'`).
   List<String> laneOrder = const [];

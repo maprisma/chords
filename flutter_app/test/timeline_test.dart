@@ -1038,6 +1038,34 @@ void main() {
     expect(zoomRect.right, closeTo(dockRect.right, 0.5));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('right sidebar toggles cleanly, expands timelines, and persists setting', (tester) async {
+    late String id;
+    final w = await openWindow(
+      tester,
+      size: const Size(1280, 860),
+      before: (w) => id = addAudioSong(w, title: 'Sidebar Toggle', analysis: melodyAnalysis()),
+    );
+    await openTimeline(tester, w, id);
+
+    expect(find.byKey(const ValueKey('timeline-guitar-dock')), findsOneWidget);
+    final widthWithSidebar = tester.getRect(find.byKey(const ValueKey('card-chords'))).width;
+
+    await tester.tap(find.byKey(const ValueKey('timeline-sidebar-toggle')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('timeline-guitar-dock')), findsNothing);
+    final widthHidden = tester.getRect(find.byKey(const ValueKey('card-chords'))).width;
+    expect(widthHidden, greaterThan(widthWithSidebar + 120));
+    expect(w.services.settings.read()['timeline_sidebar'], isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('timeline-sidebar-toggle')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('timeline-guitar-dock')), findsOneWidget);
+    expect(w.services.settings.read()['timeline_sidebar'], isTrue);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// An engine whose play() sends no position (the lanes run on by themselves).

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 (2026-11-30)
+
+- **Hideable Practice timeline sidebar (`timeline_view.dart`, `model.dart`, `settings_store.dart`):**
+  - Added a sidebar toggle button (`Hide sidebar` / `Show sidebar`) next to the Stack/Split layout toggle in the Practice timeline controls bar so you can collapse the right chord/controls dock to give the timelines full width (persisted in `timeline_sidebar`, default on).
+- **Rhythm Practice in Help (`help_page.dart`):**
+  - Added an animated Rhythm Practice & Grooves preview card (5/4 Groove Wheel + `D / U / X` strum strip) and the `T` Tap Tempo shortcut to the Help page across all 8 languages.
+
 ## 1.6.0 (2026-11-30)
 
 Adds real **time signature detection** (fixing 5/4 songs like *Take Five*, 3/4 waltzes, 6/8 folk, 7/4 & 7/8 grooves), makes the **Beat timeline open and second by default** (right beneath Chords), and introduces a dedicated **Rhythm Practice** page (`Rhythm` / `Rhythmus`, `Ctrl+5`) plus **Rhythm Preset management in Library** and **Ask AI**.
