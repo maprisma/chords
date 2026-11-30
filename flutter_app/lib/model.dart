@@ -2445,6 +2445,7 @@ class ChordsModel extends ChangeNotifier {
       for (var n = 1; n < 1000; n++) {
         final stem = n == 1 ? name : '$name ($n)';
         if (folder.taken('$stem.pdf') || (cho != null && folder.taken('$stem.cho'))) continue;
+        final pdfPath = p.join(folder.path, '$stem.pdf');
         try {
           folder.writeNew('$stem.pdf', pdf);
         } on FileSystemException catch (e) {
@@ -2452,15 +2453,12 @@ class ChordsModel extends ChangeNotifier {
           rethrow;
         }
         if (cho != null) {
+          final made = fileIdentity(pdfPath);
           try {
             folder.writeNew('$stem.cho', utf8.encode(cho));
           } on FileSystemException catch (e) {
             // our own new PDF goes again, so no half pair is left
-            try {
-              File(p.join(folder.path, '$stem.pdf')).deleteSync();
-            } on FileSystemException {
-              // already gone
-            }
+            _removeOwnExport(pdfPath, made);
             if (e.osError?.errorCode == 17) continue;
             rethrow;
           }
@@ -2470,6 +2468,21 @@ class ChordsModel extends ChangeNotifier {
       throw FileSystemException('too many files with this name', p.join(folder.path, '$name.pdf'));
     } finally {
       folder.close();
+    }
+  }
+
+  /// Removes the export [path] only while it is still the regular file [made] (same inode and
+  /// device, not followed). `PrivateFolder` (maprisma_core_kit, shared by all Maprisma apps)
+  /// has no `unlinkat`; the folder was checked to be this user's own and not writable by
+  /// others, so only this user could swap the entry between this check and the unlink.
+  static void _removeOwnExport(String path, ({int uid, int links, int mode, int inode, int device, int size})? made) {
+    if (made == null) return;
+    final now = fileIdentity(path);
+    if (now == null || now.mode & 0xf000 != 0x8000 || now.inode != made.inode || now.device != made.device) return;
+    try {
+      File(path).deleteSync();
+    } on FileSystemException {
+      // already gone
     }
   }
 

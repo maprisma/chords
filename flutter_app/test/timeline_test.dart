@@ -357,6 +357,21 @@ void main() {
     expect(File(first).readAsBytesSync(), [37, 80, 68, 70]);
   });
 
+  testWidgets('1.6.4: a ChordPro that cannot be written takes its new PDF with it', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    final m = w.state(tester).model;
+    await m.open(id);
+    debugFailWriteAfter = 16; // the 4-byte PDF fits, the ChordPro fails (disk full)
+    try {
+      expect(() => m.export([37, 80, 68, 70]), throwsA(isA<FileSystemException>()));
+    } finally {
+      debugFailWriteAfter = null;
+    }
+    final left = Directory(m.services.exportDir).listSync().map((e) => e.path.split('/').last).toList();
+    expect(left.where((n) => n.endsWith('.pdf') || n.endsWith('.cho')), isEmpty);
+  });
+
   testWidgets('--song <id> opens a library song (with --page practice: Practice), at its saved loop', (tester) async {
     late String id;
     final w = await openWindow(

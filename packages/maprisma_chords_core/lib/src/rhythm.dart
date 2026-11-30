@@ -3257,7 +3257,8 @@ Future<ConnectionTask<Socket>> _pinnedConnection(Uri uri, InternetAddress pinned
 ///   and every redirect, and the connection goes to the checked address (no DNS rebinding).
 /// - One overall [timeout] (default 15 s) for connect, TLS, headers and body, at most
 ///   [maxRedirects] (default 3) validated hops; headers are capped by `dart:io` (1 MiB).
-/// - Hard streaming byte cap [maxBytes] (default 512 KiB) that aborts immediately if exceeded.
+/// - Hard streaming byte cap [maxBytes] (default 512 KiB) that aborts immediately if exceeded;
+///   asks for and accepts only uncompressed bodies (`Accept-Encoding: identity`, no auto-gzip).
 /// - Full schema validation via [parseRhythmImportJson].
 Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
   Uri url, {
@@ -3280,6 +3281,9 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
   // Direct connections only, always to the address checked for that host.
   final pinned = <String, InternetAddress>{};
   httpClient.findProxy = (_) => 'DIRECT';
+  // No transparent gzip: the byte cap counts what arrives, and a compressed bomb is refused
+  // instead of being inflated in bursts on the caller's isolate.
+  httpClient.autoUncompress = false;
   httpClient.connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) {
     final addr = pinned[uri.host.toLowerCase()];
     if (addr == null || proxyHost != null) {
@@ -3322,6 +3326,7 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
 
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       request.headers.set(HttpHeaders.userAgentHeader, 'MaprismaChords/1.0');
 
       final HttpClientResponse res;
@@ -3371,6 +3376,12 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
     if (response.statusCode != HttpStatus.ok) {
       await response.listen((_) {}).cancel().catchError((_) {});
       throw RhythmError('http_error', 'Server returned HTTP ${response.statusCode}');
+    }
+
+    final encoding = response.headers.value(HttpHeaders.contentEncodingHeader)?.trim().toLowerCase();
+    if (encoding != null && encoding.isNotEmpty && encoding != 'identity') {
+      await response.listen((_) {}).cancel().catchError((_) {});
+      throw RhythmError('invalid_payload', 'Unexpected Content-Encoding "${clipLine(encoding, 32)}"');
     }
 
     if (response.contentLength > maxBytes) {

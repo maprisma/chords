@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.4 (2026-11-30)
+
+The remaining Lows of the 1.6.3 review.
+
+- **Rhythm-pack download (`rhythm.dart` → `fetchRhythmPresetsFromUrl`):** asks for an uncompressed
+  body (`Accept-Encoding: identity`, `HttpClient.autoUncompress` off) and refuses an answer with any
+  other `Content-Encoding`, so the 512 KiB cap counts what arrives and a gzip bomb is never inflated.
+- **Notes PDF export (`notes_pdf.dart` → `saveNotesPdf`):** written through the checked, pinned export
+  folder like the song and rhythm exports (refused when the folder is not yours or others can write to
+  it); invisible and bidi characters are dropped from its file name.
+- **Song export (`ChordsModel.export`):** when the ChordPro cannot be written, the new PDF is removed
+  only while it is still the very file just written (same inode, not followed). `PrivateFolder` in the
+  shared `maprisma_core_kit` has no `unlink`; it is left unchanged for the other Maprisma apps.
+- **Engine test:** `progress_is_fine_grained_and_monotonic` no longer depends on the machine's speed: an
+  optimised build analyses a longer song, the report count is checked whenever the run lasts long
+  enough, and the gap and order checks hold at any speed (`cargo test --release` passes).
+
 ## 1.6.3 (2026-11-30)
 
 Review fixes for the Rhythm and Tuner features (the same review as the Chords plugin for Omarchy 1.3.0).

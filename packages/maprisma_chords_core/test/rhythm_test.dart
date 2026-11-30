@@ -858,6 +858,40 @@ void main() {
     });
   });
 
+  group('1.6.4 lows', () {
+    test('a compressed answer is refused, never inflated; identity is asked for', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      String? askedEncoding;
+      final pack = utf8.encode(exportPackJson('Zip', builtInRhythmPresets.take(1).toList()));
+      server.autoCompress = false;
+      server.listen((req) async {
+        askedEncoding = req.headers.value(HttpHeaders.acceptEncodingHeader);
+        if (req.uri.path == '/gzip') {
+          // a small body that would inflate to many MiB
+          final bomb = gzip.encode(List<int>.filled(32 * 1024 * 1024, 0x20));
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
+            ..add(bomb);
+        } else {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..add(pack);
+        }
+        await req.response.close();
+      });
+      final base = 'http://${server.address.address}:${server.port}';
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('$base/gzip'), allowLoopbackForTest: true),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'invalid_payload')),
+      );
+      expect(askedEncoding, 'identity');
+      final ok = await fetchRhythmPresetsFromUrl(Uri.parse('$base/plain'), allowLoopbackForTest: true);
+      expect(ok.single.name, builtInRhythmPresets.first.name);
+    });
+  });
+
   group('review 1.6.3 round 2', () {
     test('local names with a root dot are refused before any lookup', () async {
       for (final u in ['https://localhost./a.json', 'https://foo.localhost./a.json', 'https://printer.local./a.json', 'https://meta.internal./a.json']) {

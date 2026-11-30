@@ -177,6 +177,23 @@ void main() {
       expect(long.split(' – ').first.codeUnits.isNotEmpty, isTrue);
       expect(notesFileName('x' * 120, 'Keys').split(' – ').first.length, 80);
     });
+
+    test('1.6.4: invisible characters go; a folder others can write to is refused; no overwrite', () {
+      expect(notesFileName('Song\u202e\u200bfdp.exe', 'Guitar'), 'Songfdp.exe – Guitar');
+      final dir = Directory.systemTemp.createTempSync('notes-export');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final shared = Directory('${dir.path}/shared')..createSync();
+      Process.runSync('chmod', ['0777', shared.path]);
+      expect(() => saveNotesPdf(shared.path, 'A – Guitar', [37, 80]), throwsA(isA<FileSystemException>()));
+      final folder = '${dir.path}/Exports';
+      final first = saveNotesPdf(folder, 'A – Guitar', [37, 80]);
+      expect(File(first).statSync().mode & 0x1ff, 0x180);
+      expect(Directory(folder).statSync().mode & 0x1ff, 0x1c0);
+      final victim = File('${dir.path}/victim.txt')..writeAsStringSync('keep');
+      Link('$folder/A – Guitar (2).pdf').createSync(victim.path);
+      expect(saveNotesPdf(folder, 'A – Guitar', [37, 80]), '$folder/A – Guitar (3).pdf');
+      expect(victim.readAsStringSync(), 'keep');
+    });
   });
 
   group('the open song', () {

@@ -707,21 +707,35 @@ mod tests {
     /// 0.3, 0.5, 0.9 and 1.0 only, so a long track looked stalled.
     #[test]
     fn progress_is_fine_grained_and_monotonic() {
-        let x = song(6);
+        // Reports come every TICK while a stage runs, so their number follows the run's
+        // length, not the song's: an optimised build analyses 6 s of audio in about 0.1 s.
+        // It gets a longer song, so the run is long enough for the count checks there too.
+        let x = song(if cfg!(debug_assertions) { 6 } else { 45 });
         let t0 = std::time::Instant::now();
         let mut ev: Vec<(f64, f64)> = Vec::new();
         analyse(&x, RATE, &AtomicBool::new(false), &mut |f| ev.push((t0.elapsed().as_secs_f64(), f))).unwrap();
-        assert!(ev.len() > 10, "{} reports", ev.len());
+        let run = t0.elapsed().as_secs_f64();
         assert_eq!(ev.first().unwrap().1, 0.0);
         assert_eq!(ev.last().unwrap().1, 1.0);
         for w in ev.windows(2) {
             assert!(w[1].1 >= w[0].1, "{ev:?}");
             assert!(w[1].0 - w[0].0 <= 0.25, "gap of {:.3} s", w[1].0 - w[0].0);
         }
+        // A run of at least half a second (25 ticks) reports more than 10 times; a shorter
+        // one (a much faster machine) is held to the gap check above, which holds at any speed.
+        if run >= 0.5 {
+            assert!(ev.len() > 10, "{} reports in {run:.2} s", ev.len());
+        }
         // The single-stage entries tick too.
+        let t1 = std::time::Instant::now();
         let mut n = 0;
         analyse_melody(&x, RATE, None, None, &AtomicBool::new(false), &mut |_| n += 1).unwrap();
-        assert!(n > 5, "{n} melody reports");
+        let melody = t1.elapsed().as_secs_f64();
+        if melody >= 0.25 {
+            assert!(n > 5, "{n} melody reports in {melody:.2} s");
+        } else {
+            assert!(n >= 1, "no melody report");
+        }
     }
 
     /// `bars` bars of the drum pattern `bar` (one entry per beat), one chord

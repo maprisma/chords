@@ -1031,7 +1031,7 @@ Future<Uint8List> buildNotesPdf(NotesSource source, {String paper = 'a4', PdfFon
 const notesSafeNameBytes = 100;
 
 String _safe(String s) {
-  var t = s.replaceAll(RegExp(r'[/\\\x00-\x1f\x7f]'), ' ').trim().replaceAll(RegExp(r'\s+'), ' ');
+  var t = dropInvisible(s).replaceAll(RegExp(r'[/\\\x00-\x1f\x7f-\x9f]'), ' ').trim().replaceAll(RegExp(r'\s+'), ' ');
   if (t.isEmpty || t.startsWith('.')) return '';
   final runes = t.runes.toList();
   if (runes.length > 80) t = String.fromCharCodes(runes.take(80));
@@ -1046,22 +1046,26 @@ String _safe(String s) {
 String notesFileName(String title, String instrumentName) => '${_safe(title).isEmpty ? 'song' : _safe(title)} – ${_safe(instrumentName).isEmpty ? 'notes' : _safe(instrumentName)}';
 
 /// Writes [data] as a new private file in [folder]: `<name>.pdf`, else `<name> (2).pdf` …,
-/// never over a file.
+/// never over a file. Like the song and rhythm exports, the folder must be this user's own
+/// and not writable by others (made `0700` when missing), and is pinned by its descriptor.
 String saveNotesPdf(String folder, String name, List<int> data) {
-  makePrivateFolder(folder);
-  final stem = p.join(folder, name);
-  for (var n = 1; n < 1000; n++) {
-    final path = n == 1 ? '$stem.pdf' : '$stem ($n).pdf';
-    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) continue;
-    try {
-      writeNewPrivate(path, data);
-      return path;
-    } on FileSystemException catch (e) {
-      if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
-      rethrow;
+  final dir = PrivateFolder.open(folder);
+  try {
+    for (var n = 1; n < 1000; n++) {
+      final file = n == 1 ? '$name.pdf' : '$name ($n).pdf';
+      if (dir.taken(file)) continue;
+      try {
+        dir.writeNew(file, data);
+        return p.join(dir.path, file);
+      } on FileSystemException catch (e) {
+        if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
+        rethrow;
+      }
     }
+    throw FileSystemException('too many files with this name', p.join(dir.path, '$name.pdf'));
+  } finally {
+    dir.close();
   }
-  throw FileSystemException('too many files with this name', '$stem.pdf');
 }
 
 /// Builds the Notes PDF of [instrument] (an id of [notesInstruments]) for the open song, saves
