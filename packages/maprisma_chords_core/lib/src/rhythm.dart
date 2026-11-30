@@ -3247,6 +3247,9 @@ Future<ConnectionTask<Socket>> _pinnedConnection(Uri uri, InternetAddress pinned
   });
 }
 
+/// Tests only: the gzip filter a rhythm-pack download inflates with (null: zlib's).
+RawZLibFilter Function()? debugRhythmGzipFilter;
+
 /// Safely downloads and parses a rhythm preset or pack JSON from [url].
 ///
 /// Enforces:
@@ -3389,7 +3392,7 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
     // A host that sends gzip anyway is inflated here, one bounded block at a time: both the
     // compressed input and the inflated output are held to [maxBytes], and the download
     // stops as soon as either is exceeded (a gzip bomb never grows past the cap).
-    final inflater = gzipped ? RawZLibFilter.inflateFilter(gzip: true) : null;
+    final inflater = gzipped ? (debugRhythmGzipFilter?.call() ?? RawZLibFilter.inflateFilter(gzip: true)) : null;
 
     if (response.contentLength > maxBytes) {
       await response.listen((_) {}).cancel().catchError((_) {});
@@ -3435,7 +3438,11 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
           return;
         }
         try {
-          inflater.process(chunk, 0, chunk.length);
+          try {
+            inflater.process(chunk, 0, chunk.length);
+          } on Object {
+            throw RhythmError('invalid_payload', 'The gzip body is damaged');
+          }
           if (!drain()) tooLarge();
         } on RhythmError catch (e) {
           sub.cancel();

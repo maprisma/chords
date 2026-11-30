@@ -12,8 +12,13 @@ The three Lows left by the 1.6.4 review.
   v0.2.0's MicButton level ring).
 - **Export folder others can change:** a folder made by hand with umask 0002 (group-writable) or
   not owned by you is still refused, but the song, notes PDF and rhythm exports now say what to do:
-  "Nothing was saved: the folder … can be changed by other users or is not yours. Run chmod 700 …"
-  (8 languages).
+  "Nothing was saved: the folder ~/… can be changed by other users or is not yours. Run chmod 700
+  '/home/…' (in a terminal) and try again." The folder is shown short, the command has the full
+  path single-quoted for any POSIX shell (no `~`, `$` or backtick expansion). The case is recognised
+  from the folder itself (not ours, or group/others can write), not from the message text, which
+  is translated (8 languages; the kit's "not a private folder of yours" is now translated too).
+- **Rhythm-pack download:** a gzip filter error on a chunk ends the download at once with
+  `invalid_payload` (it no longer waits for the deadline).
 - **Rhythm-pack download:** a host that sends `Content-Encoding: gzip` anyway works again. The body is
   inflated one bounded block at a time (`RawZLibFilter`): the compressed input and the inflated
   output are each held to the 512 KiB cap, and the download stops as soon as either is exceeded, so a

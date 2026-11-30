@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/home.dart';
 import 'package:maprisma_chords/model.dart';
+import 'package:maprisma_chords/notes_pdf.dart';
 import 'package:maprisma_chords/pdf_export.dart';
 import 'package:maprisma_chords/timeline_view.dart';
 
@@ -397,6 +398,38 @@ void main() {
     expect(dir.listSync(), isEmpty); // nothing was written there
     Process.runSync('chmod', ['0700', dir.path]);
     expect(m.exportRhythmPreset(builtInRhythmPresets.first), isNotNull); // fixed: it works
+  });
+
+  test('1.6.5 r: the chmod hint shows ~ but gives a command with the full, single-quoted path', () {
+    final home = Platform.environment['HOME']!;
+    final under = '$home/Documents/It\'s \$HOME `x`';
+    final msg = exportFolderProblem(FileSystemException('not a private folder of yours', under, const OSError('Permission denied', 13)), under)!;
+    expect(msg, contains("~/Documents/It's \$HOME `x`")); // shown short
+    final quoted = shellQuote(under);
+    expect(quoted, "'$home/Documents/It'\\''s \$HOME `x`'");
+    expect(msg, contains('chmod 700 $quoted'));
+    // the command as given reaches exactly that path in a real shell: no ~, $ or ` expansion
+    final echoed = Process.runSync('sh', ['-c', 'printf %s $quoted']).stdout as String;
+    expect(echoed, under);
+  });
+
+  test('1.6.5 r: a group-writable folder is recognised without the English message text; chmod fixes it', () {
+    final root = Directory.systemTemp.createTempSync('chords-export');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final dir = Directory('${root.path}/Mike\'s \$exports')..createSync();
+    Process.runSync('chmod', ['0775', dir.path]);
+    // the kit's message as a German window shows it
+    final e = FileSystemException('kein privater Ordner von dir', dir.path, const OSError('Permission denied', 13));
+    final msg = exportFolderProblem(e, dir.path)!;
+    expect(msg, contains('chmod 700 ${shellQuote(dir.path)}'));
+    // other permission errors in a private folder are not this case
+    Process.runSync('chmod', ['0700', dir.path]);
+    expect(exportFolderProblem(e, dir.path), isNull);
+    Process.runSync('chmod', ['0775', dir.path]);
+    // running the suggested command fixes the folder
+    expect(Process.runSync('sh', ['-c', 'chmod 700 ${shellQuote(dir.path)}']).exitCode, 0);
+    expect(dir.statSync().mode & 0x1ff, 0x1c0);
+    expect(saveNotesPdf(dir.path, 'A – Guitar', [37]), endsWith('.pdf'));
   });
 
   testWidgets('--song <id> opens a library song (with --page practice: Practice), at its saved loop', (tester) async {

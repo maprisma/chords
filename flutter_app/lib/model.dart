@@ -4244,10 +4244,24 @@ class PracticeController extends ChangeNotifier {
 
 /// The notice for an export refused because the export folder is not a private folder of this
 /// user (someone else can change it, e.g. made by hand with umask 0002, or it is not ours):
-/// what to do about it. Null for any other failure.
+/// what to do about it, with a command that can be pasted into any POSIX shell. Null for any
+/// other failure.
+///
+/// The condition is recognised from the folder itself (a directory that is not ours or that
+/// group/others can write to, after a permission error), not from the kit's message text,
+/// which is translated.
 String? exportFolderProblem(Object e, String folder) {
-  if (e is! FileSystemException || e.osError?.errorCode != 13 || !e.message.contains('not a private folder')) {
-    return null;
-  }
-  return trf('Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 "{0}" (in a terminal) and try again.', [homeShort(folder)]);
+  if (e is! FileSystemException || e.osError?.errorCode != 13) return null;
+  final info = fileIdentity(folder);
+  final notPrivate = info != null && info.mode & 0xf000 == 0x4000 && (info.uid != fileOwnerUid || info.mode & 0x12 != 0);
+  final saysSo = e.message == tr('not a private folder of yours') || e.message.contains('not a private folder');
+  if (!notPrivate && !saysSo) return null;
+  return trf(
+    'Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 {1} (in a terminal) and try again.',
+    [homeShort(folder), shellQuote(folder)],
+  );
 }
+
+/// [s] as one POSIX shell word: single-quoted, a `'` inside written as `'\''`, so nothing in
+/// it (`~`, `$`, backticks, spaces) is expanded by sh, bash, zsh or dash.
+String shellQuote(String s) => "'${s.replaceAll("'", r"'\''")}'";

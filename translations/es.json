@@ -758,5 +758,6 @@
   "“{0}” could not be imported": "No se pudo importar «{0}»",
   "“{0}” is ready": "«{0}» está listo",
   "“{0}” was deleted.": "«{0}» se eliminó.",
-  "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 \"{0}\" (in a terminal) and try again.": "No se guardó nada: otros usuarios pueden cambiar la carpeta {0} o no es tuya. Ejecuta chmod 700 \"{0}\" (en una terminal) y vuelve a intentarlo."
+  "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 {1} (in a terminal) and try again.": "No se guardó nada: otros usuarios pueden cambiar la carpeta {0} o no es tuya. Ejecuta chmod 700 {1} (en una terminal) y vuelve a intentarlo.",
+  "not a private folder of yours": "no es una carpeta privada tuya"
 }

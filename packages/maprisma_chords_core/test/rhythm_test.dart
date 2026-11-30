@@ -860,6 +860,27 @@ void main() {
   });
 
   group('1.6.4 lows', () {
+    test('a gzip filter that throws ends the download with invalid_payload at once', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.autoCompress = false;
+      server.listen((req) async {
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
+          ..add(gzip.encode(utf8.encode('{}')));
+        await req.response.close();
+      });
+      debugRhythmGzipFilter = _ThrowingFilter.new;
+      addTearDown(() => debugRhythmGzipFilter = null);
+      final sw = Stopwatch()..start();
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('http://127.0.0.1:${server.port}/x'), allowLoopbackForTest: true),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'invalid_payload')),
+      );
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3))); // not the 15 s deadline
+    });
+
     test('gzip from a host is inflated with a cap; a gzip bomb stops at the cap; other encodings refused', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
@@ -1145,4 +1166,13 @@ void main() {
       expect(r.rhythmPreset!.steps.length, lessThanOrEqualTo(192));
     });
   });
+}
+
+/// A gzip filter whose input step fails (as a damaged stream or a bad chunk can make zlib do).
+class _ThrowingFilter implements RawZLibFilter {
+  @override
+  void process(List<int> data, int start, int end) => throw StateError('bad chunk');
+
+  @override
+  List<int>? processed({bool flush = true, bool end = false}) => null;
 }
