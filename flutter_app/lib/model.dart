@@ -2445,20 +2445,20 @@ class ChordsModel extends ChangeNotifier {
       for (var n = 1; n < 1000; n++) {
         final stem = n == 1 ? name : '$name ($n)';
         if (folder.taken('$stem.pdf') || (cho != null && folder.taken('$stem.cho'))) continue;
-        final pdfPath = p.join(folder.path, '$stem.pdf');
+        final FileIdentity? made;
         try {
-          folder.writeNew('$stem.pdf', pdf);
+          made = folder.writeNew('$stem.pdf', pdf);
         } on FileSystemException catch (e) {
           if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
           rethrow;
         }
         if (cho != null) {
-          final made = fileIdentity(pdfPath);
           try {
             folder.writeNew('$stem.cho', utf8.encode(cho));
           } on FileSystemException catch (e) {
-            // our own new PDF goes again, so no half pair is left
-            _removeOwnExport(pdfPath, made);
+            // our own new PDF goes again (unlinkat in the pinned folder, and only while it is
+            // still the file just written), so no half pair is left
+            folder.removeIfSame('$stem.pdf', made);
             if (e.osError?.errorCode == 17) continue;
             rethrow;
           }
@@ -2468,21 +2468,6 @@ class ChordsModel extends ChangeNotifier {
       throw FileSystemException('too many files with this name', p.join(folder.path, '$name.pdf'));
     } finally {
       folder.close();
-    }
-  }
-
-  /// Removes the export [path] only while it is still the regular file [made] (same inode and
-  /// device, not followed). `PrivateFolder` (maprisma_core_kit, shared by all Maprisma apps)
-  /// has no `unlinkat`; the folder was checked to be this user's own and not writable by
-  /// others, so only this user could swap the entry between this check and the unlink.
-  static void _removeOwnExport(String path, ({int uid, int links, int mode, int inode, int device, int size})? made) {
-    if (made == null) return;
-    final now = fileIdentity(path);
-    if (now == null || now.mode & 0xf000 != 0x8000 || now.inode != made.inode || now.device != made.device) return;
-    try {
-      File(path).deleteSync();
-    } on FileSystemException {
-      // already gone
     }
   }
 
@@ -3375,8 +3360,8 @@ class ChordsModel extends ChangeNotifier {
       final file = saveRhythmExport(services.exportDir, preset);
       notice(trf('Exported rhythm to {0}', [file]));
       return file;
-    } on Object {
-      notice(tr('Could not export the rhythm preset.'));
+    } on Object catch (e) {
+      notice(exportFolderProblem(e, services.exportDir) ?? tr('Could not export the rhythm preset.'));
       return null;
     }
   }
@@ -4255,4 +4240,14 @@ class PracticeController extends ChangeNotifier {
     position.dispose();
     super.dispose();
   }
+}
+
+/// The notice for an export refused because the export folder is not a private folder of this
+/// user (someone else can change it, e.g. made by hand with umask 0002, or it is not ours):
+/// what to do about it. Null for any other failure.
+String? exportFolderProblem(Object e, String folder) {
+  if (e is! FileSystemException || e.osError?.errorCode != 13 || !e.message.contains('not a private folder')) {
+    return null;
+  }
+  return trf('Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 "{0}" (in a terminal) and try again.', [homeShort(folder)]);
 }

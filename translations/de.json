@@ -757,5 +757,6 @@
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (auch so erkannt)",
   "“{0}” could not be imported": "„{0}“ konnte nicht importiert werden",
   "“{0}” is ready": "„{0}“ ist fertig",
-  "“{0}” was deleted.": "„{0}“ wurde gelöscht."
+  "“{0}” was deleted.": "„{0}“ wurde gelöscht.",
+  "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 \"{0}\" (in a terminal) and try again.": "Nichts wurde gespeichert: Der Ordner {0} kann von anderen Benutzern geändert werden oder gehört dir nicht. Führe chmod 700 \"{0}\" (in einem Terminal) aus und versuche es erneut."
 }

@@ -1082,7 +1082,7 @@ Future<String?> exportNotesPdf(ChordsModel m, String instrument, Map<String, dyn
     m.notice(trf('Saved as {0}', [homeShort(path)]));
     return path;
   } on Object catch (e) {
-    m.notice(trf('The PDF could not be saved: {0}', ['$e']));
+    m.notice(exportFolderProblem(e, m.services.exportDir) ?? trf('The PDF could not be saved: {0}', ['$e']));
     return null;
   }
 }

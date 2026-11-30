@@ -757,5 +757,6 @@
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (ook zo herkend)",
   "“{0}” could not be imported": "“{0}” kon niet worden geïmporteerd",
   "“{0}” is ready": "“{0}” is klaar",
-  "“{0}” was deleted.": "“{0}” is verwijderd."
+  "“{0}” was deleted.": "“{0}” is verwijderd.",
+  "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 \"{0}\" (in a terminal) and try again.": "Er is niets opgeslagen: de map {0} kan door andere gebruikers worden gewijzigd of is niet van jou. Voer chmod 700 \"{0}\" uit (in een terminal) en probeer het opnieuw."
 }

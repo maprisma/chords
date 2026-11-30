@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.5 (2026-11-30)
+
+The three Lows left by the 1.6.4 review.
+
+- **Song export rollback (`ChordsModel.export`):** when the ChordPro cannot be written, the new PDF is
+  removed with `unlinkat` on the pinned export folder, and only while it is still the file just
+  written (`PrivateFolder.writeNew` now returns its identity; `PrivateFolder.removeIfSame`). Needs
+  maprisma-kit v0.3.0 (additive: `FileIdentity`, `PrivateFolder.identity` / `unlink` /
+  `removeIfSame`); the kit pin moves from v0.1.0 (`39c68c8`) to v0.3.0 (`1e78329`, also bringing
+  v0.2.0's MicButton level ring).
+- **Export folder others can change:** a folder made by hand with umask 0002 (group-writable) or
+  not owned by you is still refused, but the song, notes PDF and rhythm exports now say what to do:
+  "Nothing was saved: the folder … can be changed by other users or is not yours. Run chmod 700 …"
+  (8 languages).
+- **Rhythm-pack download:** a host that sends `Content-Encoding: gzip` anyway works again. The body is
+  inflated one bounded block at a time (`RawZLibFilter`): the compressed input and the inflated
+  output are each held to the 512 KiB cap, and the download stops as soon as either is exceeded, so a
+  gzip bomb never grows past it. Any other encoding is still refused; the request still asks for
+  `identity`.
+
 ## 1.6.4 (2026-11-30)
 
 The remaining Lows of the 1.6.3 review.

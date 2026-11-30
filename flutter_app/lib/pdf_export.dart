@@ -325,7 +325,7 @@ Future<String?> exportSheet(BuildContext context, ChordsModel model, Map<String,
       ..showSnackBar(SnackBar(key: const ValueKey('export-done'), content: SelectableText(trf('Saved as {0} (and the .cho next to it)', [homeShort(path)]))));
     return path;
   } on Object catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text(trf('The PDF could not be saved: {0}', ['$e']))));
+    messenger.showSnackBar(SnackBar(content: Text(exportFolderProblem(e, model.services.exportDir) ?? trf('The PDF could not be saved: {0}', ['$e']))));
     return null;
   }
 }

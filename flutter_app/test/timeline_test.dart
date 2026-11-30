@@ -372,6 +372,33 @@ void main() {
     expect(left.where((n) => n.endsWith('.pdf') || n.endsWith('.cho')), isEmpty);
   });
 
+  testWidgets('1.6.5: an export folder others can change is refused with what to do', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    final m = w.state(tester).model;
+    await m.open(id);
+    final dir = Directory(m.services.exportDir)..createSync(recursive: true);
+    Process.runSync('chmod', ['0775', dir.path]); // made by hand with umask 0002
+    final notices = <String>[];
+    final sub = m.notices.listen((n) => notices.add(n.text));
+    addTearDown(sub.cancel);
+    Object? error;
+    try {
+      m.export([37, 80, 68, 70]);
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(error, isA<FileSystemException>());
+    expect(exportFolderProblem(error!, dir.path), contains('chmod 700'));
+    expect(exportFolderProblem(const FileSystemException('write', '/x', OSError('No space left on device', 28)), dir.path), isNull);
+    m.exportRhythmPreset(builtInRhythmPresets.first);
+    await tester.pump();
+    expect(notices.last, contains('chmod 700'));
+    expect(dir.listSync(), isEmpty); // nothing was written there
+    Process.runSync('chmod', ['0700', dir.path]);
+    expect(m.exportRhythmPreset(builtInRhythmPresets.first), isNotNull); // fixed: it works
+  });
+
   testWidgets('--song <id> opens a library song (with --page practice: Practice), at its saved loop', (tester) async {
     late String id;
     final w = await openWindow(

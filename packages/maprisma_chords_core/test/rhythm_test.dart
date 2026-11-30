@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:maprisma_chords_core/maprisma_chords_core.dart';
 import 'package:path/path.dart' as p;
@@ -859,36 +860,68 @@ void main() {
   });
 
   group('1.6.4 lows', () {
-    test('a compressed answer is refused, never inflated; identity is asked for', () async {
+    test('gzip from a host is inflated with a cap; a gzip bomb stops at the cap; other encodings refused', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       String? askedEncoding;
       final pack = utf8.encode(exportPackJson('Zip', builtInRhythmPresets.take(1).toList()));
+      // 256 MiB of spaces, compressed in a streaming way (about 250 KiB, under the input cap)
+      final bombOut = BytesBuilder(copy: false);
+      final enc = gzip.encoder.startChunkedConversion(
+        ByteConversionSink.withCallback((bytes) => bombOut.add(bytes)),
+      );
+      final mib = List<int>.filled(1024 * 1024, 0x20);
+      for (var i = 0; i < 256; i++) {
+        enc.add(mib);
+      }
+      enc.close();
+      final bomb = bombOut.takeBytes();
+      expect(bomb.length, lessThan(maxRhythmDownloadBytes));
       server.autoCompress = false;
       server.listen((req) async {
         askedEncoding = req.headers.value(HttpHeaders.acceptEncodingHeader);
-        if (req.uri.path == '/gzip') {
-          // a small body that would inflate to many MiB
-          final bomb = gzip.encode(List<int>.filled(32 * 1024 * 1024, 0x20));
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
-            ..add(bomb);
-        } else {
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..add(pack);
+        final res = req.response..statusCode = HttpStatus.ok;
+        switch (req.uri.path) {
+          case '/bomb':
+            res.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+            res.add(bomb);
+          case '/gzip':
+            res.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+            res.add(gzip.encode(pack));
+          case '/broken':
+            res.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+            res.add([0x1f, 0x8b, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+          case '/br':
+            res.headers.set(HttpHeaders.contentEncodingHeader, 'br');
+            res.add(pack);
+          default:
+            res.add(pack);
         }
-        await req.response.close();
+        await res.close();
       });
       final base = 'http://${server.address.address}:${server.port}';
+      final rssBefore = ProcessInfo.currentRss;
+      final sw = Stopwatch()..start();
       await expectLater(
-        fetchRhythmPresetsFromUrl(Uri.parse('$base/gzip'), allowLoopbackForTest: true),
+        fetchRhythmPresetsFromUrl(Uri.parse('$base/bomb'), allowLoopbackForTest: true),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'response_too_large')),
+      );
+      expect(sw.elapsed, lessThan(const Duration(seconds: 2)));
+      // stopped at 512 KiB of output: far from the 256 MiB the bomb would inflate to
+      expect(ProcessInfo.currentRss - rssBefore, lessThan(64 * 1024 * 1024));
+      expect(askedEncoding, 'identity');
+      final zipped = await fetchRhythmPresetsFromUrl(Uri.parse('$base/gzip'), allowLoopbackForTest: true);
+      expect(zipped.single.name, builtInRhythmPresets.first.name);
+      final plain = await fetchRhythmPresetsFromUrl(Uri.parse('$base/plain'), allowLoopbackForTest: true);
+      expect(plain.single.name, builtInRhythmPresets.first.name);
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('$base/br'), allowLoopbackForTest: true),
         throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'invalid_payload')),
       );
-      expect(askedEncoding, 'identity');
-      final ok = await fetchRhythmPresetsFromUrl(Uri.parse('$base/plain'), allowLoopbackForTest: true);
-      expect(ok.single.name, builtInRhythmPresets.first.name);
+      await expectLater(
+        fetchRhythmPresetsFromUrl(Uri.parse('$base/broken'), allowLoopbackForTest: true),
+        throwsA(isA<RhythmError>()),
+      );
     });
   });
 

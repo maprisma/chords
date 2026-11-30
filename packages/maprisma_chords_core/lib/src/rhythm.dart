@@ -3258,7 +3258,9 @@ Future<ConnectionTask<Socket>> _pinnedConnection(Uri uri, InternetAddress pinned
 /// - One overall [timeout] (default 15 s) for connect, TLS, headers and body, at most
 ///   [maxRedirects] (default 3) validated hops; headers are capped by `dart:io` (1 MiB).
 /// - Hard streaming byte cap [maxBytes] (default 512 KiB) that aborts immediately if exceeded;
-///   asks for and accepts only uncompressed bodies (`Accept-Encoding: identity`, no auto-gzip).
+///   asks for an uncompressed body (`Accept-Encoding: identity`, no auto-gzip); a gzip body a
+///   host sends anyway is inflated block by block with the same cap on input and output; any
+///   other `Content-Encoding` is refused.
 /// - Full schema validation via [parseRhythmImportJson].
 Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
   Uri url, {
@@ -3378,11 +3380,16 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
       throw RhythmError('http_error', 'Server returned HTTP ${response.statusCode}');
     }
 
-    final encoding = response.headers.value(HttpHeaders.contentEncodingHeader)?.trim().toLowerCase();
-    if (encoding != null && encoding.isNotEmpty && encoding != 'identity') {
+    final encoding = response.headers.value(HttpHeaders.contentEncodingHeader)?.trim().toLowerCase() ?? '';
+    final gzipped = encoding == 'gzip' || encoding == 'x-gzip';
+    if (encoding.isNotEmpty && encoding != 'identity' && !gzipped) {
       await response.listen((_) {}).cancel().catchError((_) {});
       throw RhythmError('invalid_payload', 'Unexpected Content-Encoding "${clipLine(encoding, 32)}"');
     }
+    // A host that sends gzip anyway is inflated here, one bounded block at a time: both the
+    // compressed input and the inflated output are held to [maxBytes], and the download
+    // stops as soon as either is exceeded (a gzip bomb never grows past the cap).
+    final inflater = gzipped ? RawZLibFilter.inflateFilter(gzip: true) : null;
 
     if (response.contentLength > maxBytes) {
       await response.listen((_) {}).cancel().catchError((_) {});
@@ -3390,21 +3397,50 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
     }
 
     final buffer = BytesBuilder(copy: false);
-    var total = 0;
+    var total = 0; // bytes received
+    var inflated = 0; // bytes after gzip
     final completer = Completer<List<int>>();
     late final StreamSubscription<List<int>> sub;
+    void tooLarge() {
+      sub.cancel();
+      completer.completeError(RhythmError('response_too_large', 'Response exceeded $maxBytes bytes'));
+    }
+
+    /// Moves the inflater's output into [buffer]; false once the cap is exceeded.
+    bool drain({bool end = false}) {
+      while (true) {
+        final List<int>? out;
+        try {
+          out = inflater!.processed(flush: end, end: end);
+        } on Object {
+          throw RhythmError('invalid_payload', 'The gzip body is damaged');
+        }
+        if (out == null) return true;
+        inflated += out.length;
+        if (inflated > maxBytes) return false;
+        buffer.add(out);
+      }
+    }
+
     sub = response.listen(
       (chunk) {
         if (completer.isCompleted) return;
         total += chunk.length;
         if (total > maxBytes) {
-          sub.cancel();
-          completer.completeError(
-            RhythmError('response_too_large', 'Response exceeded $maxBytes bytes'),
-          );
+          tooLarge();
           return;
         }
-        buffer.add(chunk);
+        if (inflater == null) {
+          buffer.add(chunk);
+          return;
+        }
+        try {
+          inflater.process(chunk, 0, chunk.length);
+          if (!drain()) tooLarge();
+        } on RhythmError catch (e) {
+          sub.cancel();
+          completer.completeError(e);
+        }
       },
       onError: (Object err, StackTrace st) {
         if (!completer.isCompleted) {
@@ -3412,7 +3448,19 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
         }
       },
       onDone: () {
-        if (!completer.isCompleted) completer.complete(buffer.takeBytes());
+        if (completer.isCompleted) return;
+        if (inflater != null) {
+          try {
+            if (!drain(end: true)) {
+              completer.completeError(RhythmError('response_too_large', 'Response exceeded $maxBytes bytes'));
+              return;
+            }
+          } on RhythmError catch (e) {
+            completer.completeError(e);
+            return;
+          }
+        }
+        completer.complete(buffer.takeBytes());
       },
       cancelOnError: true,
     );

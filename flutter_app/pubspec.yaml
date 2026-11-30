@@ -1,7 +1,7 @@
 name: maprisma_chords
 description: "Maprisma Chords: turn any song into a synced multi-instrument chord, solo, and notation sheet."
 publish_to: 'none'
-version: 1.6.4+31
+version: 1.6.5+32
 
 environment:
   sdk: ^3.13.5
@@ -15,14 +15,14 @@ dependencies:
   maprisma_core_kit:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: 39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e # v0.1.0
+      ref: 1e783299ddd5642ef5c1047d1355f77490dd9819 # v0.3.0
       path: packages/maprisma_core_kit
   maprisma_chords_core:
     path: ../packages/maprisma_chords_core
   maprisma_ui:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: 39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e # v0.1.0
+      ref: 1e783299ddd5642ef5c1047d1355f77490dd9819 # v0.3.0
       path: packages/maprisma_ui
   dbus: ^0.7.11
   path: ^1.9.1

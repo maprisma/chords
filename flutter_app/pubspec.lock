@@ -203,25 +203,25 @@ packages:
       path: "../packages/maprisma_chords_core"
       relative: true
     source: path
-    version: "1.6.4"
+    version: "1.6.5"
   maprisma_core_kit:
     dependency: "direct main"
     description:
       path: "packages/maprisma_core_kit"
-      ref: "39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e"
-      resolved-ref: "39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e"
+      ref: "1e783299ddd5642ef5c1047d1355f77490dd9819"
+      resolved-ref: "1e783299ddd5642ef5c1047d1355f77490dd9819"
       url: "https://github.com/maprisma/maprisma-kit.git"
     source: git
-    version: "0.1.0"
+    version: "0.3.0"
   maprisma_ui:
     dependency: "direct main"
     description:
       path: "packages/maprisma_ui"
-      ref: "39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e"
-      resolved-ref: "39c68c8b9dba8d0cc1aa7b3703832ce8f67dc85e"
+      ref: "1e783299ddd5642ef5c1047d1355f77490dd9819"
+      resolved-ref: "1e783299ddd5642ef5c1047d1355f77490dd9819"
       url: "https://github.com/maprisma/maprisma-kit.git"
     source: git
-    version: "0.1.0"
+    version: "0.3.0"
   matcher:
     dependency: transitive
     description:
