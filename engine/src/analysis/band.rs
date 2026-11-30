@@ -628,6 +628,7 @@ fn chord_root_pc(label: &str) -> Option<i32> {
 
 impl BandRaw {
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn finalize(
         self,
         beats: &[f64],

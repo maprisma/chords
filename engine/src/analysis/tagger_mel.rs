@@ -1,6 +1,8 @@
 //! Exact 128-bin Kaldi mel filterbank (32 kHz, 1024-pt FFT, 0..15 kHz) matching EfficientAT `mn10_as`.
 //!
 //! Stored as `(start_fft_bin, &[weights])` per mel band (948 nonzeros total).
+// Generated table: the digits are kept as exported.
+#![allow(clippy::excessive_precision)]
 
 pub const MEL_WEIGHTS: &[f32] = &[
     1.8859525e-01, 8.1140476e-01, 4.5299947e-01, 5.4700053e-01, 7.8713024e-01, 2.1286976e-01,

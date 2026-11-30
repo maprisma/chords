@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.5.0 (2026-11-30)
+
+Adds an optional **Beat timeline lane** in Practice (with bar starts, beat numbers, off-beat `&` markers, and a plain-language "What is a beat?" guide) and a new **Tuner** (`Stimmen`) category page with bespoke animated instrument tuning stages for **Guitar**, **Violin**, and **Bass** backed by live PipeWire microphone pitch detection and synthesized reference tones.
+
+- **Optional Beat timeline lane (`beat_lane.dart`, `timeline_view.dart`, `settings_page.dart`, `song.dart`):**
+  - New optional `Beat` lane (`timeline_beat`, default off), toggleable from the Practice Timelines dock (`Beat` pill), the lane card header, or **Settings › Beat timeline**.
+  - Aligns Beat 1 (bar start) to real detected downbeats via `downbeatPhase`, showing bar numbers, glowing Beat 1 downbeat diamonds/pillars, Beats 2–4 pulse nodes, `&` off-beat midpoint markers, and a play-line beat bloom ring (respecting reduced motion).
+  - Includes a compact built-in beginner legend strip (`1 Bar start · 2 3 4 Beat · & Off-beat`), a live BPM badge + 4-dot beat meter in the card header, and a **`?` ("What is a beat?")** info button and dialog.
+  - All timeline grids (`paintTimelineGrid`) now align bar lines to real detected downbeats.
+- **Animated Tuner category page (`tuner_page.dart`, `tuner_painter.dart`, `home.dart`, `model.dart`, `packages/maprisma_chords_core/lib/src/tuner.dart`):**
+  - New top-level sidebar category **Tuner** (`--page tuner`, always enabled without needing a song open). Leaving Tuner or hiding the window stops microphone capture and any reference tone automatically.
+  - Note: inserting **Tuner** after Practice shifts `Ctrl+4` to Tuner (`Ask AI` → `Ctrl+5`, `Help` → `Ctrl+6`, `Settings` → `Ctrl+7`; updated in Help › Keyboard shortcuts).
+  - Bespoke studio-lit animated `CustomPainter` stages for each instrument:
+    - **Guitar**: 3+3 headstock, truss-rod bell, nut/frets, 6 progressive strings, and 6 interactive animated tuning pegs with directional `↑ Tighten` / `↓ Loosen` arcs.
+    - **Violin**: carved spiral volute scroll, ebony pegbox, 4 tapered wooden pegs with ivory pips, fretless fingerboard, and a glowing rosined bow-stroke shimmer across the active string.
+    - **Bass**: asymmetric 4-in-line (and 4+1 for 5-string `B0–G2`) headstock with chrome cloverleaf tuning keys, coiled heavy strings, and wide-amplitude standing waves.
+  - Smooth spring-damped cents arc gauge (`−50¢ .. +50¢`), emerald harmonic lock-in orb & ripple after a 350 ms hold, per-string `Tuned ✓` progress, built-in tuning presets (Standard, Drop D, Half-step down, Open G, DADGAD, Cross A, GDAD, 4- & 5-string Bass), concert pitch `A4` (`430–450 Hz` with `432 / 440 / 442` quick presets), Auto/Manual string lock, Repeat reference tone, keyboard shortcuts (`1`–`6`, `Space`, `R`), and full `C D E` / German `H` / Solfège note naming support.
+- **Audio engine (`engine/src/tuner.rs`, `engine/src/tone.rs`, `engine/src/capture.rs`, `engine/src/engine.rs`):**
+  - Pure-Rust YIN pitch detector over PipeWire default microphone capture (`tuner_start` / `tuner_stop`, emitting `tuner` events every ~45 ms from Bass `B0` 30.9 Hz up to Violin `E5+`, no external programs).
+  - Pure-Rust instrument-authentic reference tone synthesis (`play_tone` / `stop_tone` via `cpal` — Karplus–Strong guitar, 8-harmonic bowed violin with subtle vibrato, warm deep bass) with click-free 10 ms crossfades.
+- **Translations:** 51 new UI strings across all 8 languages (`594 keys, 0 problems`).
+- **Tests:** engine 200 (0 clippy warnings), bar 15, core 243 (+9 tuner & `downbeatPhase` tests), app 297 (+9 beat lane & tuner widget tests).
+
 ## 1.4.1 (2026-11-29)
 
 - **Practice bottom play line (`home.dart`, `practice_page.dart`, `theme.dart`):**

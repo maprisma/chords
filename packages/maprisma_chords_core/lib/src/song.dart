@@ -812,3 +812,35 @@ final class Song {
     timeline == null ? null : Object.hashAll(timeline!),
   );
 }
+
+/// Finds the beat-index phase (`0 .. beatsPerBar - 1`) in [beats] that best matches
+/// [downbeats] (within [toleranceSeconds], default 60 ms). Returns `0` when either list
+/// is empty or no downbeat aligns with a beat.
+int downbeatPhase(
+  List<double> beats,
+  List<double> downbeats, {
+  int beatsPerBar = 4,
+  double toleranceSeconds = 0.06,
+}) {
+  if (beats.isEmpty || downbeats.isEmpty || beatsPerBar <= 1) return 0;
+  final votes = List<int>.filled(beatsPerBar, 0);
+  var j = 0;
+  for (final db in downbeats) {
+    if (!db.isFinite) continue;
+    while (j + 1 < beats.length && (beats[j + 1] - db).abs() <= (beats[j] - db).abs()) {
+      j++;
+    }
+    if ((beats[j] - db).abs() <= toleranceSeconds) {
+      votes[j % beatsPerBar]++;
+    }
+  }
+  var bestPhase = 0;
+  var bestVotes = 0;
+  for (var p = 0; p < beatsPerBar; p++) {
+    if (votes[p] > bestVotes) {
+      bestVotes = votes[p];
+      bestPhase = p;
+    }
+  }
+  return bestPhase;
+}

@@ -71,12 +71,30 @@ class TestEngine implements EngineBackend {
     _clock?.cancel();
     capturing = false;
     playing = false;
+    tuning = false;
+    playingToneHz = null;
     _emit(EngineExitedEvent(code));
   }
 
   /// No capture events at all (PipeWire delivers nothing while the sink is idle).
   bool silentCapture = false;
   bool capturing = false;
+
+  /// Tuner fake state.
+  bool tuning = false;
+  double tunerA4Hz = 440.0;
+  String? failTunerStart;
+  double? playingToneHz;
+  String? playingToneInstrument;
+
+  void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.94, double rms = 0.14}) {
+    _emit(TunerEvent(hz: hz, midi: midi, cents: cents, clarity: clarity, rms: rms));
+  }
+
+  void emitTunerStopped({String reason = 'source_ended'}) {
+    tuning = false;
+    _emit(TunerStoppedEvent(reason: reason));
+  }
 
   /// Levels reported while listening (cycled).
   List<double> levels = const [.2, .5, .35, .7, .1];
@@ -106,6 +124,8 @@ class TestEngine implements EngineBackend {
   Stream<ProgressEvent> get progressEvents => events.where((e) => e is ProgressEvent).cast<ProgressEvent>();
   @override
   Stream<PositionEvent> get positionEvents => events.where((e) => e is PositionEvent).cast<PositionEvent>();
+  @override
+  Stream<TunerEvent> get tunerEvents => events.where((e) => e is TunerEvent).cast<TunerEvent>();
 
   @override
   Future<EngineHello> hello() async => EngineHello(version: 'test', formats: const ['wav', 'mp3'], youtube: true);
@@ -303,6 +323,36 @@ class TestEngine implements EngineBackend {
     if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
     if (failSearch) throw EngineError('network', 'offline');
     return searchResults.take(limit).toList();
+  }
+
+  @override
+  Future<void> tunerStart({double a4Hz = 440.0}) async {
+    calls.add('tuner_start $a4Hz');
+    if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
+    if (failTunerStart != null) throw EngineError(failTunerStart!, 'tuner unavailable');
+    playing = false;
+    tuning = true;
+    tunerA4Hz = a4Hz;
+  }
+
+  @override
+  Future<void> tunerStop() async {
+    calls.add('tuner_stop');
+    tuning = false;
+  }
+
+  @override
+  Future<void> playTone({required double hz, String instrument = 'guitar', double duration = 2.2}) async {
+    calls.add('play_tone $instrument ${hz.toStringAsFixed(1)}');
+    playingToneHz = hz;
+    playingToneInstrument = instrument;
+  }
+
+  @override
+  Future<void> stopTone() async {
+    calls.add('stop_tone');
+    playingToneHz = null;
+    playingToneInstrument = null;
   }
 
   @override

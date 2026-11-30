@@ -28,3 +28,4 @@ export 'src/song.dart';
 export 'src/styles.dart';
 export 'src/tab.dart';
 export 'src/theory.dart';
+export 'src/tuner.dart';

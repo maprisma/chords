@@ -3,7 +3,8 @@
 Audio engine of Maprisma Chords. A long-running child process of the window. It speaks
 JSON lines on stdin and stdout, decodes audio files, fetches YouTube audio, records what the
 desktop plays ("Listen"), finds chords, beats, tempo and key, and plays the song with
-slow-down (pitch kept) and an A–B loop.
+slow-down (pitch kept) and an A–B loop. For the tuner it reads the pitch from the
+microphone and plays synthesized reference tones (guitar, violin, bass).
 
 No external programs are used. Everything is Rust crates linked into the binary. The
 system libraries are `libasound`, `libpipewire-0.3` and `libc`.
@@ -15,6 +16,7 @@ system libraries are `libasound`, `libpipewire-0.3` and `libc`.
 | FFT | `rustfft` 6 | |
 | Playback | `cpal` 0.18 (ALSA) | PipeWire through its ALSA plugin (`pipewire-alsa`), which is the default device |
 | Listen (capture) | `pipewire` 0.10 (libpipewire) | monitor of the default sink |
+| Tuner | `pipewire` 0.10 (microphone), `rustfft` (YIN), `cpal` (reference tones) | own code: `src/tuner.rs`, `src/tone.rs` |
 | YouTube | `reqwest` 0.12 (`rustls`, webpki roots) + `tokio` | our own minimal Innertube client, see *YouTube* |
 | JSON | `serde`, `serde_json` | |
 | Process | `libc` | `prctl(PR_SET_PDEATHSIG)` |
@@ -39,6 +41,8 @@ Build needs the ALSA and PipeWire headers (`alsa-lib`, `libpipewire`) and clang
 - Exits on stdin EOF, on `quit`, and when the parent dies (`PR_SET_PDEATHSIG` = `SIGTERM`;
   checked again right after setting it). A broken stdout pipe also ends the process.
   On EOF, `quit` and a broken pipe, half-written temporary files are removed first.
+  On EOF and `quit` the tuner's microphone stream and the reference-tone output are
+  closed and their threads joined first (`quit` answers after that).
 - Job threads (load/analyse) are panic-guarded: a panic answers `internal` and frees the
   job slot. `cancel` and the job's final commit are atomic: once `cancel` answered
   `cancelled: true`, the job answers `cancelled` (also when it fails afterwards, e.g.
@@ -47,6 +51,8 @@ Build needs the ALSA and PipeWire headers (`alsa-lib`, `libpipewire`) and clang
   `{"id":null,"ok":false,"error":{"code":"bad_request",…}}`.
 - The stdin loop never blocks. `load` and `analyse` run on a job thread (one job at a time),
   playback commands go to the player thread, which owns the audio stream and answers them.
+  `play_tone` / `stop_tone` go to the tone thread the same way. Only `tuner_stop` (and
+  `quit`) wait briefly, until the microphone stream is closed.
 - Replies may arrive out of order (a `seek` reply can come before an earlier `load` reply).
   Match them by `id`.
 
@@ -69,15 +75,19 @@ Events (no id): `{"event":"…", …fields}`.
 | `analyse` (also `analyze`) | – (current track) | see *Analysis result*; cached per track, a second call answers at once (but `busy` while a load runs) |
 | `melody` | optional `beats` (s[]), `key` (`{root, mode}`) | `notes`, `sections` (see *Melody*): re-runs only the melody step (uses the given `beats`/`key` or the cached ones when `analyse` ran) and updates the cached analysis; progress stage `melody`; `busy` / `no_track` like `analyse` |
 | `band` | optional `beats` (s[]), `chords`, `sections`, `tuning_cents` | `is_band`, `instruments`, `bass`, `drums` (see *Band*): re-runs only the band/instrument separation step (uses the given `beats` or the cached ones) and updates the cached analysis; progress stage `band`; `busy` / `no_track` like `analyse` |
-| `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs |
+| `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs. Stops a playing reference tone |
 | `pause` | – | `position` (s) |
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
 | `speed` | `factor` 0.4…1.2 (40–120 %) | `factor`. Works without a track (kept for the next one) |
 | `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
 | `cancel` | – | `cancelled`: `true` when a load/analyse/melody/band was running, or a `capture_stop` was saving. The cancelled request then answers with error `cancelled` (a cancelled `capture_stop` leaves no `audio.wav`) |
-| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first |
+| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first. `busy` while the tuner runs |
 | `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"`. Saving holds the job slot; a `cancel` meanwhile answers it with `cancelled`, and `audio.wav` appears only when the save is committed |
 | `capture_cancel` | – | `cancelled: true`; nothing is saved |
+| `tuner_start` | optional `a4_hz` (415…466, default 440) | `rate` (48000), `a4_hz`. Pauses the song, opens the default microphone, then sends `tuner` events. `busy` while a capture or the tuner runs; `no_audio_device` without PipeWire |
+| `tuner_stop` | – | `stopped`: `true` if the tuner ran (the microphone is closed when this answers), `false` otherwise |
+| `play_tone` | `hz` (25…2000, required), optional `instrument` (`"guitar"` \| `"violin"` \| `"bass"`, default `"guitar"`), `duration` (s, 0.2…5, default 2.2) | `hz`, `instrument`, `duration`. Works with or without a track and while the tuner runs; replaces a playing tone (10 ms fade). `busy` while a capture runs; `no_audio_device` without an output |
+| `stop_tone` | – | `stopped`: `true` if a tone was playing (it fades out in 10 ms), `false` otherwise |
 | `quit` | – | `{}`, then the process exits |
 
 The `beats`, `chords` and `sections` lists of `melody` / `band` hold at most 40 000 entries
@@ -106,6 +116,8 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `playback_error` | `error`: `{code:"no_audio_device", message}` | the audio stream failed while playing (device gone); playback stopped |
 | `capture` | `seconds` (recorded so far), `level_rms` (0…1), `silent` (bool, RMS < 0.001 = −60 dBFS) | every 200 ms (≈5/s) while recording |
 | `capture_stopped` | `reason` (`max_seconds` \| `silence` \| `source_ended`), `seconds` | the recording stopped by itself; send `capture_stop` to save and load it (or `capture_cancel`) |
+| `tuner` | `hz` (2 decimals or `null`), `midi` (int or `null`), `cents` (−50…+50, 1 decimal, or `null`), `clarity` (0…1, 3 decimals), `rms` (0…1, 3 decimals) | every 45 ms of microphone audio (≈22/s) while the tuner runs; `hz`/`midi`/`cents` are `null` for silence or an unclear pitch |
+| `tuner_stopped` | `reason` (`source_ended` \| `error`) | the microphone stream ended by itself (not after `tuner_stop`); the tuner is free again |
 
 ### Analysis result
 
@@ -148,12 +160,12 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `youtube_unavailable` | video private, deleted, live, no m4a stream, or YouTube cut the download (see below) |
 | `network` | connection, timeout, HTTP error |
 | `too_long` | longer than `max_seconds` (default 30 minutes, up to 120 minutes), or a YouTube download over 250 MB |
-| `no_audio_device` | no output device / stream could not be opened or started; for `capture_start`: PipeWire not running or no capture stream |
+| `no_audio_device` | no output device / stream could not be opened or started (`play`, `play_tone`); for `capture_start` / `tuner_start`: PipeWire not running or no capture stream |
 | `cancelled` | the job was cancelled |
 | `bad_request` | invalid JSON, missing/wrong parameter, `http://` or non-YouTube URL, line too long |
 | `unknown_cmd` | unknown `cmd` |
 | `no_track` | `analyse`, `melody`, `band`, `play`, `pause`, `seek`, `loop` before a successful `load` |
-| `busy` | `load`/`analyse`/`melody`/`band` while another job is running (send `cancel` first); `capture_start` while recording; `play` while recording |
+| `busy` | `load`/`analyse`/`melody`/`band` while another job is running (send `cancel` first); `capture_start` while recording or tuning; `play` / `play_tone` while recording; `tuner_start` while recording or tuning |
 | `not_capturing` | `capture_stop` / `capture_cancel` without a running capture |
 | `nothing_captured` | `capture_stop` but the desktop played no sound (all silent) |
 | `io` | file not found / not readable / cannot write `dest_dir` |
@@ -202,6 +214,37 @@ silence that follows sound (silence before the first sound never stops it). `cap
 trims leading silence (keeping 0.5 s) and trailing silence (keeping 1 s), writes 16-bit WAV
 `dest_dir/audio.wav` (see *File safety*), and loads it as the current track. Without PipeWire
 `capture_start` answers `no_audio_device` (there is no ALSA/Pulse fallback).
+
+## Tuner (`src/tuner.rs`, `src/tone.rs`)
+
+`tuner_start` opens a PipeWire capture stream **without** `stream.capture.sink`, so it links
+to the default source (the microphone): F32LE, 48000 Hz, mono, node
+`maprisma-chords-tuner`. The song is paused first. Blocks go through a bounded queue to a
+tuner thread (dropped rather than blocking PipeWire), which keeps the last 4096 samples
+(85.3 ms) and every 45 ms of audio runs a **YIN** pitch detector (de Cheveigné & Kawahara
+2002): the difference function (energy terms from prefix sums, the cross term by FFT), its
+cumulative mean normalized difference (CMND), the first dip below 0.15 (else the global
+minimum) between the periods of 1400 Hz and 28 Hz (violin E5 and above down to 5-string
+bass B0 = 30.87 Hz), and parabolic interpolation of the difference function. Silence
+(RMS < 0.002) and unclear pitch (clarity = 1 − CMND minimum < 0.72) give `hz`, `midi`
+and `cents` = `null`. `midi_float = 69 + 12·log2(hz / a4_hz)`, `midi` is it rounded,
+`cents = (midi_float − midi)·100` clamped to −50…+50. Synthetic sines, Karplus–Strong
+strings and the reference tones read within ±2.5 cents from B0 to E5.
+
+`play_tone` synthesizes the note at the output's rate on the tone thread:
+
+- `guitar`: Karplus–Strong plucked string, tuned exactly with a first-order allpass
+  fractional delay; a triangle pluck plus noise low-passed relative to the note,
+  two-point loop filter (3.5 s decay), 5 ms attack, 30 ms fade-out;
+- `violin`: 8 bowed-string harmonics (sawtooth-like weights), 120 ms bow swell, 5.5 Hz
+  ±4 cent vibrato easing in after 250 ms, 120 ms release;
+- `bass`: Karplus–Strong with a mellow 3-tap loop filter plus a reinforced fundamental and
+  2nd harmonic.
+
+Peak −6 dBFS. The tone has its own cpal output (default device, like the player), opened
+on the first `play_tone` and closed after 1 s of silence, so it never touches the song's
+stream. A new tone or `stop_tone` fades the old one out over 10 ms (no click). `play`
+stops the tone; `quit` / EOF close the output and join the thread.
 
 ## Chord detection (own code, `src/analysis/`)
 
@@ -364,7 +407,10 @@ src/protocol.rs       request parsing, replies, events, error codes, bounded lin
 src/engine.rs         command dispatch, job threads (load/analyse), cancel
 src/decode.rs         symphonia decoding, rubato resampling
 src/youtube.rs        URL parsing, Innertube player request, ranged download
-src/capture.rs        Listen: recorder state machine, PipeWire backend, WAV output, session
+src/capture.rs        Listen: recorder state machine, PipeWire backend (also the tuner's
+                      microphone stream), WAV output, session
+src/tuner.rs          tuner: YIN pitch detector, 45 ms readings, microphone session
+src/tone.rs           reference tones: guitar/violin/bass synthesis, cpal tone output thread
 src/fsutil.rs         safe file writing (no symlinks, O_EXCL temp + rename, cleanup on exit)
 src/player.rs         cpal output, play/pause/seek/speed/loop, position events
 src/wsola.rs          WSOLA time stretch

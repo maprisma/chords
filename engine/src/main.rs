@@ -12,6 +12,8 @@ mod fsutil;
 mod mixer;
 mod player;
 mod protocol;
+mod tone;
+mod tuner;
 mod wsola;
 mod youtube;
 
@@ -56,6 +58,8 @@ fn main() {
             Ok(Line::Eof) | Err(_) => break,
         }
     }
+    // Release the microphone (tuner) and the reference-tone output.
+    engine.shutdown();
     // Remove half-written downloads / recordings before leaving.
     fsutil::cleanup_all();
     std::process::exit(0);

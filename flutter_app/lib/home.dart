@@ -19,10 +19,11 @@ import 'practice_page.dart';
 import 'settings_page.dart';
 import 'sheet_page.dart';
 import 'theme.dart';
+import 'tuner_page.dart';
 import 'window.dart';
 
 /// The window's pages, in the sidebar's order.
-enum Section { library, sheet, practice, askAi, help, settings }
+enum Section { library, sheet, practice, tuner, askAi, help, settings }
 
 /// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
 /// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
@@ -69,6 +70,7 @@ class ChordsHomeState extends State<ChordsHome> {
       return;
     }
     if (section == Section.practice) unawaited(model.practice?.pause());
+    if (section == Section.tuner) unawaited(model.stopTunerSession());
     section = section == Section.practice && model.hasSong ? Section.sheet : Section.library;
   });
 
@@ -77,6 +79,7 @@ class ChordsHomeState extends State<ChordsHome> {
     // an open editor saves its text now (the window may end before another frame)
     if (model.editing) model.setEditing(false);
     unawaited(model.practice?.hold());
+    unawaited(model.stopTunerSession());
   }
 
   /// A page; Sheet and Practice only with a song open (`--page sheet` without one stays put).
@@ -85,11 +88,12 @@ class ChordsHomeState extends State<ChordsHome> {
     if (s == Section.help) _helpShortcuts = 0;
     setState(() {
       if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
+      if (section == Section.tuner && s != Section.tuner) unawaited(model.stopTunerSession());
       section = s;
     });
   }
 
-  /// Ctrl+1 … Ctrl+6: the pages in the sidebar's order; Sheet and Practice say why they wait.
+  /// Ctrl+1 … Ctrl+7: the pages in the sidebar's order; Sheet and Practice say why they wait.
   void openByKey(Section s) {
     if ((s == Section.sheet || s == Section.practice) && !model.hasSong) {
       model.notice(tr('Open a song from the Library first.'));
@@ -438,6 +442,11 @@ class ChordsHomeState extends State<ChordsHome> {
       onSetting: widget.onSetting,
       onBack: back,
     ),
+    Section.tuner => TunerPage(
+      key: const ValueKey('tuner-page'),
+      model: model,
+      noteNames: widget.settings['note_names'] as String? ?? 'letters',
+    ),
     Section.askAi => AskAiPage(
       key: const ValueKey('ask-ai-page-view'),
       model: model,
@@ -621,6 +630,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.library => on ? Icons.library_music : Icons.library_music_outlined,
     Section.sheet => on ? Icons.article : Icons.article_outlined,
     Section.practice => on ? Icons.play_circle : Icons.play_circle_outline,
+    Section.tuner => on ? Icons.tune : Icons.tune_outlined,
     Section.askAi => on ? Icons.auto_awesome : Icons.auto_awesome_outlined,
     Section.help => on ? Icons.help : Icons.help_outline,
     Section.settings => on ? Icons.settings : Icons.settings_outlined,
@@ -630,6 +640,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.library => tr('Library'),
     Section.sheet => tr('Sheet'),
     Section.practice => tr('Practice'),
+    Section.tuner => tr('Tuner'),
     Section.askAi => tr('Ask AI'),
     Section.help => tr('Help'),
     Section.settings => tr('Settings'),
@@ -677,6 +688,7 @@ class ChordsSidebar extends StatelessWidget {
                   nav(Section.library, busy: busy ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)) : null),
                   nav(Section.sheet, enabled: hasSong, detail: hasSong ? songTitle : null),
                   nav(Section.practice, enabled: hasSong),
+                  nav(Section.tuner),
                   nav(Section.askAi),
                 ],
               ),

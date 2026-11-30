@@ -240,6 +240,71 @@ const maxEngineListEntries = 40000;
 
 const captureStopReasons = {'max_seconds', 'silence', 'source_ended'};
 
+/// Live microphone pitch update emitted every ~45 ms while the tuner is running.
+final class TunerEvent extends EngineEvent {
+  const TunerEvent({
+    required this.hz,
+    required this.midi,
+    required this.cents,
+    required this.clarity,
+    required this.rms,
+  });
+
+  /// Detected fundamental frequency in Hz, or `null` when silent/unvoiced.
+  final double? hz;
+
+  /// Nearest MIDI note relative to the active A4 reference, or `null` when unvoiced.
+  final int? midi;
+
+  /// Signed cents offset from [midi] (`-50..+50`), or `null` when unvoiced.
+  final double? cents;
+
+  /// Pitch periodicity clarity (`0..1`).
+  final double clarity;
+
+  /// Input RMS level (`0..1`).
+  final double rms;
+
+  bool get voiced => hz != null && midi != null && cents != null;
+
+  @override
+  String toString() => 'TunerEvent(hz: $hz, midi: $midi, cents: $cents, clarity: $clarity, rms: $rms)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is TunerEvent &&
+      hz == other.hz &&
+      midi == other.midi &&
+      cents == other.cents &&
+      clarity == other.clarity &&
+      rms == other.rms;
+
+  @override
+  int get hashCode => Object.hash(hz, midi, cents, clarity, rms);
+}
+
+/// Emitted when the microphone tuner stream ends unexpectedly (`source_ended` or `error`).
+final class TunerStoppedEvent extends EngineEvent {
+  const TunerStoppedEvent({required this.reason});
+
+  final String reason;
+
+  @override
+  String toString() => 'TunerStoppedEvent($reason)';
+
+  @override
+  bool operator ==(Object other) => other is TunerStoppedEvent && reason == other.reason;
+
+  @override
+  int get hashCode => reason.hashCode;
+}
+
+const tunerStopReasons = {'source_ended', 'error'};
+const double tunerA4Min = 415.0, tunerA4Max = 466.0;
+const double toneHzMin = 25.0, toneHzMax = 2000.0;
+const double toneDurationMin = 0.2, toneDurationMax = 5.0;
+const toneInstruments = {'guitar', 'violin', 'bass'};
+
 /// The engine process ended without being asked to (a crash, PipeWire gone, killed). The next
 /// request starts a new one.
 final class EngineExitedEvent extends EngineEvent {
@@ -423,6 +488,9 @@ abstract interface class EngineBackend {
   /// Filtered stream of [PositionEvent]s.
   Stream<PositionEvent> get positionEvents;
 
+  /// Filtered stream of live microphone [TunerEvent]s.
+  Stream<TunerEvent> get tunerEvents;
+
   Future<EngineHello> hello();
 
   /// Loads a local audio file into the engine, storing artifacts in [destDir].
@@ -476,6 +544,18 @@ abstract interface class EngineBackend {
 
   /// Throws the recording away.
   Future<void> captureCancel();
+
+  /// Starts live microphone pitch detection (PipeWire default mic source) relative to [a4Hz].
+  Future<void> tunerStart({double a4Hz = 440.0});
+
+  /// Stops live microphone pitch detection (idempotent).
+  Future<void> tunerStop();
+
+  /// Plays a synthesized reference tone at [hz] for [instrument] (`'guitar'`, `'violin'`, `'bass'`).
+  Future<void> playTone({required double hz, String instrument = 'guitar', double duration = 2.2});
+
+  /// Stops any currently playing synthesized reference tone (idempotent).
+  Future<void> stopTone();
 
   /// Requests graceful exit of the engine process.
   Future<void> quit();
@@ -563,6 +643,10 @@ final class EngineClient implements EngineBackend {
   @override
   Stream<PositionEvent> get positionEvents =>
       _events.stream.where((e) => e is PositionEvent).cast<PositionEvent>();
+
+  @override
+  Stream<TunerEvent> get tunerEvents =>
+      _events.stream.where((e) => e is TunerEvent).cast<TunerEvent>();
 
   /// Spawns the engine process if not already running.
   Future<void> start() {
@@ -731,6 +815,40 @@ final class EngineClient implements EngineBackend {
       final t = rawT is num ? rawT.toDouble() : null;
       if (t != null && !t.isNaN && !t.isInfinite && rawPlaying is bool) {
         _events.add(PositionEvent(t: t, playing: rawPlaying));
+      }
+    } else if (kind == 'tuner') {
+      final rawHz = map['hz'];
+      final rawMidi = map['midi'];
+      final rawCents = map['cents'];
+      final rawClarity = map['clarity'];
+      final rawRms = map['rms'];
+      if (rawClarity is num && rawRms is num && rawClarity.isFinite && rawRms.isFinite) {
+        final clarity = rawClarity.toDouble().clamp(0.0, 1.0);
+        final rms = rawRms.toDouble().clamp(0.0, 1.0);
+        if (rawHz == null && rawMidi == null && rawCents == null) {
+          _events.add(TunerEvent(hz: null, midi: null, cents: null, clarity: clarity, rms: rms));
+        } else if (rawHz is num &&
+            rawMidi is num &&
+            rawCents is num &&
+            rawHz.isFinite &&
+            rawHz > 0 &&
+            rawMidi.isFinite &&
+            rawCents.isFinite) {
+          _events.add(
+            TunerEvent(
+              hz: rawHz.toDouble(),
+              midi: rawMidi.round(),
+              cents: rawCents.toDouble().clamp(-50.0, 50.0),
+              clarity: clarity,
+              rms: rms,
+            ),
+          );
+        }
+      }
+    } else if (kind == 'tuner_stopped') {
+      final reason = map['reason'];
+      if (reason is String && tunerStopReasons.contains(reason)) {
+        _events.add(TunerStoppedEvent(reason: reason));
       }
     }
   }
@@ -1061,6 +1179,38 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
+  Future<void> tunerStart({double a4Hz = 440.0}) async {
+    if (!a4Hz.isFinite || a4Hz < tunerA4Min || a4Hz > tunerA4Max) {
+      throw RangeError('a4Hz must be in $tunerA4Min..$tunerA4Max, got $a4Hz');
+    }
+    await _request('tuner_start', {'a4_hz': a4Hz});
+  }
+
+  @override
+  Future<void> tunerStop() async {
+    await _request('tuner_stop');
+  }
+
+  @override
+  Future<void> playTone({required double hz, String instrument = 'guitar', double duration = 2.2}) async {
+    if (!hz.isFinite || hz < toneHzMin || hz > toneHzMax) {
+      throw RangeError('hz must be in $toneHzMin..$toneHzMax, got $hz');
+    }
+    if (!toneInstruments.contains(instrument)) {
+      throw ArgumentError.value(instrument, 'instrument', 'must be one of $toneInstruments');
+    }
+    if (!duration.isFinite || duration < toneDurationMin || duration > toneDurationMax) {
+      throw RangeError('duration must be in $toneDurationMin..$toneDurationMax, got $duration');
+    }
+    await _request('play_tone', {'hz': hz, 'instrument': instrument, 'duration': duration});
+  }
+
+  @override
+  Future<void> stopTone() async {
+    await _request('stop_tone');
+  }
+
+  @override
   Future<void> quit() async {
     if (_process == null || _disposed) return;
     // asked to end: that is no EngineExitedEvent
@@ -1182,6 +1332,10 @@ final class FakeEngine implements EngineBackend {
   @override
   Stream<PositionEvent> get positionEvents =>
       _events.stream.where((e) => e is PositionEvent).cast<PositionEvent>();
+
+  @override
+  Stream<TunerEvent> get tunerEvents =>
+      _events.stream.where((e) => e is TunerEvent).cast<TunerEvent>();
 
   void emitProgress(EngineProgressStage stage, double fraction) {
     if (!_events.isClosed) {
@@ -1343,11 +1497,29 @@ final class FakeEngine implements EngineBackend {
   void emitExited([int code = 1]) {
     playing = false;
     capturing = false;
+    tuning = false;
+    playingToneHz = null;
     if (!_events.isClosed) _events.add(EngineExitedEvent(code));
   }
 
   void emitCaptureStopped({String reason = 'silence', double seconds = 30.0}) {
     if (!_events.isClosed) _events.add(CaptureStoppedEvent(reason: reason, seconds: seconds));
+  }
+
+  bool tuning = false;
+  double tunerA4Hz = 440.0;
+  double? playingToneHz;
+  String? playingToneInstrument;
+
+  void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.92, double rms = 0.12}) {
+    if (!_events.isClosed) {
+      _events.add(TunerEvent(hz: hz, midi: midi, cents: cents, clarity: clarity, rms: rms));
+    }
+  }
+
+  void emitTunerStopped({String reason = 'source_ended'}) {
+    tuning = false;
+    if (!_events.isClosed) _events.add(TunerStoppedEvent(reason: reason));
   }
 
   @override
@@ -1356,6 +1528,9 @@ final class FakeEngine implements EngineBackend {
       throw RangeError.range(maxSeconds, 1, maxCaptureSeconds, 'maxSeconds');
     }
     _check('capture_start', {'dest_dir': destDir, 'max_seconds': maxSeconds, 'stop_on_silence': stopOnSilence});
+    if (capturing || tuning) {
+      throw EngineError('busy', 'Another audio capture or tuner session is active');
+    }
     // as the engine: our own playback pauses while recording
     playing = false;
     capturing = true;
@@ -1375,10 +1550,55 @@ final class FakeEngine implements EngineBackend {
   }
 
   @override
+  Future<void> tunerStart({double a4Hz = 440.0}) async {
+    if (!a4Hz.isFinite || a4Hz < tunerA4Min || a4Hz > tunerA4Max) {
+      throw RangeError('a4Hz must be in $tunerA4Min..$tunerA4Max, got $a4Hz');
+    }
+    _check('tuner_start', {'a4_hz': a4Hz});
+    if (capturing || tuning) {
+      throw EngineError('busy', 'Another audio capture or tuner session is active');
+    }
+    playing = false;
+    tuning = true;
+    tunerA4Hz = a4Hz;
+  }
+
+  @override
+  Future<void> tunerStop() async {
+    _check('tuner_stop');
+    tuning = false;
+  }
+
+  @override
+  Future<void> playTone({required double hz, String instrument = 'guitar', double duration = 2.2}) async {
+    if (!hz.isFinite || hz < toneHzMin || hz > toneHzMax) {
+      throw RangeError('hz must be in $toneHzMin..$toneHzMax, got $hz');
+    }
+    if (!toneInstruments.contains(instrument)) {
+      throw ArgumentError.value(instrument, 'instrument', 'must be one of $toneInstruments');
+    }
+    if (!duration.isFinite || duration < toneDurationMin || duration > toneDurationMax) {
+      throw RangeError('duration must be in $toneDurationMin..$toneDurationMax, got $duration');
+    }
+    _check('play_tone', {'hz': hz, 'instrument': instrument, 'duration': duration});
+    playingToneHz = hz;
+    playingToneInstrument = instrument;
+  }
+
+  @override
+  Future<void> stopTone() async {
+    _check('stop_tone');
+    playingToneHz = null;
+    playingToneInstrument = null;
+  }
+
+  @override
   Future<void> quit() async {
     _check('quit');
     playing = false;
     capturing = false;
+    tuning = false;
+    playingToneHz = null;
   }
 
   @override
@@ -1386,6 +1606,8 @@ final class FakeEngine implements EngineBackend {
     disposed = true;
     playing = false;
     capturing = false;
+    tuning = false;
+    playingToneHz = null;
     if (!_events.isClosed) {
       await _events.close();
     }

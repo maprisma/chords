@@ -7,6 +7,8 @@ use crate::decode::{self, ANALYSIS_RATE, FORMATS};
 use crate::mixer;
 use crate::player::{self, MAX_SPEED, MIN_SPEED, PlayAudio, PlayerHandle, PlayerMsg};
 use crate::protocol::{EResult, EngineError, ErrorCode, Out, Request, err, event, parse_request};
+use crate::tone::{self, Instrument, ToneDeviceFactory, ToneHandle, ToneMsg, ToneRequest};
+use crate::tuner::{self, Reading, TunerSink, TunerStop};
 use crate::youtube;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -18,6 +20,35 @@ use std::time::Instant;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static NEXT_TRACK_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_TUNER_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Makes a capture source (Listen: desktop monitor; tuner: microphone).
+pub type BackendFactory = Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>;
+
+/// The audio devices the engine opens (tests swap in synthetic ones).
+pub struct Devices {
+    pub capture: BackendFactory,
+    pub tuner: BackendFactory,
+    pub tone: ToneDeviceFactory,
+}
+
+impl Devices {
+    /// PipeWire desktop monitor, PipeWire microphone, cpal output.
+    pub fn real() -> Self {
+        Devices {
+            capture: Arc::new(|| Box::new(capture::PipeWireBackend::new()) as Box<dyn Backend>),
+            tuner: Arc::new(|| Box::new(capture::PipeWireBackend::microphone()) as Box<dyn Backend>),
+            tone: tone::cpal_device_factory(),
+        }
+    }
+}
+
+/// A running tuner: its control channel and thread.
+struct TunerSession {
+    serial: u64,
+    ctl: Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
 
 /// The loaded track.
 pub struct Track {
@@ -92,7 +123,10 @@ pub struct Engine {
     /// Monotonic sequence + cancellation token for `set_mix` so stale/cross-track mixes never land.
     mix_seq: Arc<AtomicU64>,
     mix_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
+    backend: BackendFactory,
+    tuner: Arc<Mutex<Option<TunerSession>>>,
+    tuner_backend: BackendFactory,
+    tone: ToneHandle,
 }
 
 /// Share of a stage's progress taken by the first tagging of a track.
@@ -166,12 +200,18 @@ fn progress_sender(out: Out, stage: &'static str) -> impl FnMut(f64) {
 
 impl Engine {
     pub fn new(out: Out) -> Self {
-        Self::with_backend(out, Arc::new(|| Box::new(capture::PipeWireBackend::new()) as Box<dyn Backend>))
+        Self::with_devices(out, Devices::real())
     }
 
     /// Engine with a custom capture source (tests feed synthetic frames).
-    pub fn with_backend(out: Out, backend: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>) -> Self {
+    #[cfg(test)]
+    pub fn with_backend(out: Out, backend: BackendFactory) -> Self {
+        Self::with_devices(out, Devices { capture: backend, ..Devices::real() })
+    }
+
+    pub fn with_devices(out: Out, devices: Devices) -> Self {
         let player = player::spawn(out.clone());
+        let tone = tone::spawn(out.clone(), devices.tone);
         Engine {
             out,
             player,
@@ -181,12 +221,26 @@ impl Engine {
             capture_job: Arc::new(Mutex::new(None)),
             mix_seq: Arc::new(AtomicU64::new(0)),
             mix_cancel: Arc::new(Mutex::new(None)),
-            backend,
+            backend: devices.capture,
+            tuner: Arc::new(Mutex::new(None)),
+            tuner_backend: devices.tuner,
+            tone,
         }
     }
 
     fn capturing(&self) -> bool {
         self.capture.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
+    fn tuning(&self) -> bool {
+        self.tuner.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
+    /// Stop the tuner and the reference tone and join their threads
+    /// (`quit`, stdin EOF; idempotent).
+    pub fn shutdown(&self) {
+        self.stop_tuner();
+        self.tone.shutdown();
     }
 
     pub fn handle_line(&self, line: &str) -> Control {
@@ -229,7 +283,29 @@ impl Engine {
                 &req.id,
                 err(ErrorCode::Busy, "a capture is running; stop it before playing"),
             ),
-            "play" => self.player.send(PlayerMsg::Play(req.id)),
+            "play" => {
+                // The song replaces a reference tone.
+                self.tone.send(ToneMsg::Stop(None));
+                self.player.send(PlayerMsg::Play(req.id))
+            }
+            "tuner_start" => {
+                if let Err(e) = self.start_tuner(&req) {
+                    self.out.reply(&req.id, Err(e));
+                }
+            }
+            "tuner_stop" => {
+                let stopped = self.stop_tuner();
+                self.out.reply(&req.id, Ok(json!({"stopped": stopped})));
+            }
+            "play_tone" => match Self::tone_params(&req) {
+                Ok(_) if self.capturing() => self.out.reply(
+                    &req.id,
+                    err(ErrorCode::Busy, "a capture is running; stop it before playing a tone"),
+                ),
+                Ok(r) => self.tone.send(ToneMsg::Play(req.id, r)),
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
+            "stop_tone" => self.tone.send(ToneMsg::Stop(Some(req.id))),
             "capture_start" => {
                 if let Err(e) = self.start_capture(&req) {
                     self.out.reply(&req.id, Err(e));
@@ -290,6 +366,7 @@ impl Engine {
                 self.out.reply(&req.id, Ok(json!({"cancelled": running})));
             }
             "quit" => {
+                self.shutdown();
                 self.out.reply(&req.id, Ok(json!({})));
                 self.player.send(PlayerMsg::Shutdown);
                 return Control::Quit;
@@ -311,6 +388,112 @@ impl Engine {
             (None, None) => Ok(None),
             _ => err(ErrorCode::BadRequest, "loop needs both `a` and `b`, or neither"),
         }
+    }
+
+    /// `play_tone` parameters: `hz` (25…2000), `instrument` (default
+    /// guitar), `duration` (0.2…5 s, default 2.2).
+    fn tone_params(req: &Request) -> EResult<ToneRequest> {
+        let hz = match req.f64_param("hz")? {
+            Some(h) if (tone::MIN_HZ..=tone::MAX_HZ).contains(&h) => h,
+            Some(_) => return err(ErrorCode::BadRequest, "`hz` must be in 25..2000"),
+            None => return err(ErrorCode::BadRequest, "play_tone needs `hz`"),
+        };
+        let instrument = match req.str_param("instrument")? {
+            None => Instrument::Guitar,
+            Some(s) => Instrument::parse(s).ok_or_else(|| {
+                EngineError::new(ErrorCode::BadRequest, "`instrument` must be \"guitar\", \"violin\" or \"bass\"")
+            })?,
+        };
+        let duration = req.f64_param("duration")?.unwrap_or(tone::DEFAULT_DURATION);
+        if !(tone::MIN_DURATION..=tone::MAX_DURATION).contains(&duration) {
+            return err(ErrorCode::BadRequest, "`duration` must be in 0.2..5 seconds");
+        }
+        Ok(ToneRequest { hz, instrument, duration })
+    }
+
+    /// `tuner_start`: pause the song, then open the microphone on a tuner
+    /// thread that answers the request and sends `tuner` events.
+    fn start_tuner(&self, req: &Request) -> EResult<()> {
+        let a4_hz = req.f64_param("a4_hz")?.unwrap_or(tuner::DEFAULT_A4_HZ);
+        if !(tuner::MIN_A4_HZ..=tuner::MAX_A4_HZ).contains(&a4_hz) {
+            return err(ErrorCode::BadRequest, "`a4_hz` must be in 415..466");
+        }
+        if self.capturing() {
+            return err(ErrorCode::Busy, "a capture is running; stop it before tuning");
+        }
+        let serial = NEXT_TUNER_GEN.fetch_add(1, Ordering::Relaxed);
+        let (ctl_tx, ctl_rx) = mpsc::channel();
+        {
+            let mut slot = self.tuner.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.is_some() {
+                return err(ErrorCode::Busy, "the tuner is already running");
+            }
+            *slot = Some(TunerSession { serial, ctl: ctl_tx, thread: None });
+        }
+        // The microphone should hear the instrument, not the song.
+        self.player.send(PlayerMsg::PauseQuiet);
+        let sink = TunerEvents { out: self.out.clone(), slot: self.tuner.clone(), serial };
+        let (factory, id) = (self.tuner_backend.clone(), req.id.clone());
+        let spawned = std::thread::Builder::new().name("tuner".into()).spawn(move || {
+            let replied = AtomicBool::new(false);
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut backend = factory();
+                // ~1.4 s of 48 kHz blocks of 1024 frames.
+                let (tx, rx) = mpsc::sync_channel(64);
+                let started = backend.start(tx).and_then(|f| match capture::validate_format(f) {
+                    Ok(f) => Ok(f),
+                    Err(e) => {
+                        backend.stop();
+                        Err(e)
+                    }
+                });
+                match started {
+                    Ok(f) => {
+                        replied.store(true, Ordering::SeqCst);
+                        sink.out.reply(&id, Ok(json!({"rate": f.rate, "a4_hz": a4_hz})));
+                        tuner::run_session(backend, rx, f, a4_hz, &ctl_rx, &sink);
+                    }
+                    Err(e) => {
+                        sink.clear();
+                        replied.store(true, Ordering::SeqCst);
+                        sink.out.reply(&id, Err(e));
+                    }
+                }
+            }));
+            if run.is_err() {
+                if replied.load(Ordering::SeqCst) {
+                    sink.stopped(TunerStop::Error);
+                } else {
+                    sink.clear();
+                    sink.out.reply(&id, err(ErrorCode::Internal, "internal error (panic) in the tuner"));
+                }
+            }
+        });
+        match spawned {
+            Ok(handle) => {
+                let mut slot = self.tuner.lock().unwrap_or_else(|p| p.into_inner());
+                // Unless the thread already ended (start failed) and freed the slot.
+                if let Some(s) = slot.as_mut().filter(|s| s.serial == serial) {
+                    s.thread = Some(handle);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                *self.tuner.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                err(ErrorCode::Internal, format!("thread: {e}"))
+            }
+        }
+    }
+
+    /// Stop the tuner and wait until the microphone is closed; `true` if it ran.
+    fn stop_tuner(&self) -> bool {
+        let session = self.tuner.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let Some(mut s) = session else { return false };
+        let _ = s.ctl.send(());
+        if let Some(t) = s.thread.take() {
+            let _ = t.join();
+        }
+        true
     }
 
     /// Reserve the single job slot.
@@ -457,6 +640,9 @@ impl Engine {
             Some(Value::Bool(b)) => *b,
             Some(_) => return err(ErrorCode::BadRequest, "`stop_on_silence` must be true or false"),
         };
+        if self.tuning() {
+            return err(ErrorCode::Busy, "the tuner is listening; stop it before recording");
+        }
         let dir = crate::fsutil::clean_dir(&dir)?;
         crate::fsutil::ensure_real_dir(&dir)?;
         let (ctl_tx, ctl_rx) = mpsc::channel();
@@ -467,8 +653,9 @@ impl Engine {
             }
             *slot = Some(CapState::Running(ctl_tx));
         }
-        // Our own playback must not end up in the recording.
+        // Our own playback (song or reference tone) must not end up in the recording.
         self.player.send(PlayerMsg::PauseQuiet);
+        self.tone.send(ToneMsg::Stop(None));
         let sink = CaptureSink {
             out: self.out.clone(),
             dest_dir: dir,
@@ -1007,6 +1194,46 @@ fn load_reply(track: &Track) -> Value {
     })
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Reports of a tuner session → protocol.
+struct TunerEvents {
+    out: Out,
+    slot: Arc<Mutex<Option<TunerSession>>>,
+    serial: u64,
+}
+
+impl TunerEvents {
+    /// Free the tuner slot if it is still this session's; `false` when
+    /// `tuner_stop` already took it.
+    fn clear(&self) -> bool {
+        let mut s = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+        if s.as_ref().is_some_and(|t| t.serial == self.serial) {
+            *s = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl TunerSink for TunerEvents {
+    fn reading(&self, r: &Reading) {
+        self.out.send(event("tuner", r.to_json()));
+    }
+
+    fn stopped(&self, reason: TunerStop) {
+        // Not after a `tuner_stop`: that stop was asked for.
+        if self.clear() {
+            self.out.send(event("tuner_stopped", json!({"reason": reason.as_str()})));
+        }
+    }
+}
+
 /// Capture slot: recording, or a stop/cancel already sent.
 enum CapState {
     Running(Sender<Ctl>),
@@ -1508,6 +1735,236 @@ mod tests {
                 as Box<dyn Backend>
         });
         Harness { engine: Engine::with_backend(out, factory), lines }
+    }
+
+    /// Synthetic capture (8 kHz stereo) and microphone (48 kHz mono) sources
+    /// and a silent tone output (or one that fails to open).
+    fn tuner_harness(capture: Vec<Vec<f32>>, mic: Vec<Vec<f32>>, tone_fails: bool) -> Harness {
+        use crate::capture::tests::FakeBackend;
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let out = Out::new(move |s| l2.lock().unwrap().push(serde_json::from_str(&s).unwrap()));
+        let fake = |script: Vec<Vec<f32>>, format: Format| -> BackendFactory {
+            let script = Arc::new(Mutex::new(Some(script)));
+            Arc::new(move || {
+                let s = script.lock().unwrap().take().unwrap_or_default();
+                Box::new(FakeBackend::new(s, format, Duration::from_millis(1))) as Box<dyn Backend>
+            })
+        };
+        let devices = Devices {
+            capture: fake(capture, Format { rate: 8000, channels: 2 }),
+            tuner: fake(mic, Format { rate: 48000, channels: 1 }),
+            tone: crate::tone::tests::null_factory(tone_fails),
+        };
+        Harness { engine: Engine::with_devices(out, devices), lines }
+    }
+
+    /// `secs` of a 48 kHz mono sine in 1024-sample blocks.
+    fn mic_blocks(hz: f64, secs: f64) -> Vec<Vec<f32>> {
+        crate::tuner::tests::sine(hz, secs, 48000, 0.4).chunks(1024).map(<[f32]>::to_vec).collect()
+    }
+
+    fn wait_for(what: &str, cond: impl Fn() -> bool) {
+        let t0 = Instant::now();
+        while !cond() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn tuner_and_tone_params_are_validated() {
+        let h = tuner_harness(vec![], vec![], false);
+        let bad = [
+            r#"{"id":1,"cmd":"tuner_start","a4_hz":414.9}"#,
+            r#"{"id":2,"cmd":"tuner_start","a4_hz":466.5}"#,
+            r#"{"id":3,"cmd":"tuner_start","a4_hz":"440"}"#,
+            r#"{"id":4,"cmd":"play_tone"}"#,
+            r#"{"id":5,"cmd":"play_tone","hz":24.9}"#,
+            r#"{"id":6,"cmd":"play_tone","hz":2000.5}"#,
+            r#"{"id":7,"cmd":"play_tone","hz":"440"}"#,
+            r#"{"id":8,"cmd":"play_tone","hz":440,"instrument":"ukulele"}"#,
+            r#"{"id":9,"cmd":"play_tone","hz":440,"instrument":3}"#,
+            r#"{"id":10,"cmd":"play_tone","hz":440,"duration":0.1}"#,
+            r#"{"id":11,"cmd":"play_tone","hz":440,"duration":5.5}"#,
+            r#"{"id":12,"cmd":"play_tone","hz":440,"duration":"long"}"#,
+        ];
+        for (i, line) in bad.iter().enumerate() {
+            h.send(line);
+            let r = h.reply(i as i64 + 1);
+            assert_eq!(r["error"]["code"], json!("bad_request"), "{line}: {r}");
+        }
+        assert!(h.events("tuner").is_empty());
+        // Idempotent stops.
+        for id in [20, 21] {
+            h.send(&json!({"id": id, "cmd": "tuner_stop"}).to_string());
+            assert_eq!(h.reply(id), json!({"id": id, "ok": true, "stopped": false}));
+        }
+        for id in [22, 23] {
+            h.send(&json!({"id": id, "cmd": "stop_tone"}).to_string());
+            assert_eq!(h.reply(id), json!({"id": id, "ok": true, "stopped": false}));
+        }
+        // Range edges are accepted.
+        h.send(r#"{"id":30,"cmd":"play_tone","hz":25,"instrument":"bass","duration":0.2}"#);
+        assert_eq!(h.reply(30)["ok"], json!(true));
+        h.send(r#"{"id":31,"cmd":"play_tone","hz":2000,"instrument":"violin","duration":5}"#);
+        assert_eq!(h.reply(31)["ok"], json!(true));
+    }
+
+    #[test]
+    fn tuner_streams_readings_and_excludes_capture() {
+        let h = tuner_harness(vec![], mic_blocks(110.0, 30.0), false);
+        let dir = temp_dir("tuner-busy");
+        h.send(r#"{"id":1,"cmd":"tuner_start","a4_hz":442}"#);
+        assert_eq!(h.reply(1), json!({"id":1,"ok":true,"rate":48000,"a4_hz":442.0}));
+        h.send(r#"{"id":2,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("busy"));
+        h.send(&json!({"id":3,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(3)["error"]["code"], json!("busy"));
+        wait_for("a pitched reading", || h.events("tuner").iter().any(|e| e["hz"].is_number()));
+        let ev = h.events("tuner").into_iter().find(|e| e["hz"].is_number()).unwrap();
+        assert_eq!(ev["midi"], json!(45), "{ev}");
+        // 110 Hz against A4 = 442 Hz: about −7.9 cents.
+        assert!((ev["cents"].as_f64().unwrap() + 7.85).abs() <= 2.5, "{ev}");
+        assert!(ev["clarity"].as_f64().unwrap() > 0.9 && ev["rms"].as_f64().unwrap() > 0.2, "{ev}");
+        h.send(r#"{"id":4,"cmd":"tuner_stop"}"#);
+        assert_eq!(h.reply(4)["stopped"], json!(true));
+        let n = h.events("tuner").len();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(h.events("tuner").len(), n, "readings after tuner_stop");
+        assert!(h.events("tuner_stopped").is_empty());
+        h.send(r#"{"id":5,"cmd":"tuner_stop"}"#);
+        assert_eq!(h.reply(5)["stopped"], json!(false));
+        // The capture may start now.
+        h.send(&json!({"id":6,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(6)["ok"], json!(true));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tuner_is_busy_while_capturing() {
+        let capture: Vec<Vec<f32>> = (0..5000).map(|_| stereo_tone(0.1, 0.5)).collect();
+        let h = tuner_harness(capture, mic_blocks(110.0, 1.0), false);
+        let dir = temp_dir("tuner-cap");
+        h.send(&json!({"id":1,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(r#"{"id":2,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":3,"cmd":"play_tone","hz":110}"#);
+        assert_eq!(h.reply(3)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":4,"cmd":"capture_cancel"}"#);
+        assert_eq!(h.reply(4)["cancelled"], json!(true));
+        h.send(r#"{"id":5,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(5)["ok"], json!(true));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn microphone_end_reports_tuner_stopped_and_frees_the_tuner() {
+        let h = tuner_harness(vec![], mic_blocks(196.0, 0.3), false);
+        h.send(r#"{"id":1,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(1)["a4_hz"], json!(440.0));
+        wait_for("tuner_stopped", || !h.events("tuner_stopped").is_empty());
+        assert_eq!(h.events("tuner_stopped"), vec![json!({"event":"tuner_stopped","reason":"source_ended"})]);
+        assert!(!h.events("tuner").is_empty());
+        h.send(r#"{"id":2,"cmd":"tuner_stop"}"#);
+        assert_eq!(h.reply(2)["stopped"], json!(false));
+        // Startable again (this source is empty and ends at once).
+        h.send(r#"{"id":3,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(3)["ok"], json!(true));
+        wait_for("second tuner_stopped", || h.events("tuner_stopped").len() == 2);
+    }
+
+    #[test]
+    fn failing_microphone_answers_and_frees_the_tuner() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let out = Out::new(move |s| l2.lock().unwrap().push(serde_json::from_str(&s).unwrap()));
+        let devices = Devices {
+            capture: Arc::new(|| Box::new(BadBackend(Bad::ZeroChannels)) as Box<dyn Backend>),
+            tuner: Arc::new(|| Box::new(BadBackend(Bad::FailAfter(Duration::from_millis(50)))) as Box<dyn Backend>),
+            tone: crate::tone::tests::null_factory(false),
+        };
+        let h = Harness { engine: Engine::with_devices(out, devices), lines };
+        h.send(r#"{"id":1,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_audio_device"));
+        wait_for("tuner slot freed", || !h.engine.tuning());
+        h.send(r#"{"id":2,"cmd":"tuner_stop"}"#);
+        assert_eq!(h.reply(2)["stopped"], json!(false));
+        assert!(h.events("tuner_stopped").is_empty());
+    }
+
+    #[test]
+    fn reference_tone_plays_stops_and_yields_to_the_song() {
+        let h = tuner_harness(vec![], vec![], false);
+        h.send(r#"{"id":1,"cmd":"play_tone","hz":82.41}"#);
+        assert_eq!(h.reply(1), json!({"id":1,"ok":true,"hz":82.41,"instrument":"guitar","duration":2.2}));
+        // Replaced by the next one.
+        h.send(r#"{"id":2,"cmd":"play_tone","hz":440,"instrument":"violin","duration":1.0}"#);
+        assert_eq!(h.reply(2), json!({"id":2,"ok":true,"hz":440.0,"instrument":"violin","duration":1.0}));
+        h.send(r#"{"id":3,"cmd":"stop_tone"}"#);
+        assert_eq!(h.reply(3)["stopped"], json!(true));
+        h.send(r#"{"id":4,"cmd":"stop_tone"}"#);
+        assert_eq!(h.reply(4)["stopped"], json!(false));
+        // Works with no track; `play` stops it (and answers no_track here).
+        h.send(r#"{"id":5,"cmd":"play_tone","hz":41.2,"instrument":"bass"}"#);
+        assert_eq!(h.reply(5)["ok"], json!(true));
+        h.send(r#"{"id":6,"cmd":"play"}"#);
+        assert_eq!(h.reply(6)["error"]["code"], json!("no_track"));
+        h.send(r#"{"id":7,"cmd":"stop_tone"}"#);
+        assert_eq!(h.reply(7)["stopped"], json!(false));
+        // A tone during the tuner is fine.
+        let h = tuner_harness(vec![], mic_blocks(110.0, 10.0), false);
+        h.send(r#"{"id":1,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(r#"{"id":2,"cmd":"play_tone","hz":110}"#);
+        assert_eq!(h.reply(2)["ok"], json!(true));
+    }
+
+    #[test]
+    fn capture_start_stops_the_reference_tone() {
+        let capture: Vec<Vec<f32>> = (0..5000).map(|_| stereo_tone(0.1, 0.5)).collect();
+        let h = tuner_harness(capture, vec![], false);
+        let dir = temp_dir("tone-cap");
+        h.send(r#"{"id":1,"cmd":"play_tone","hz":110,"duration":5}"#);
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(&json!({"id":2,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(2)["ok"], json!(true));
+        // Our own tone must not be recorded: already stopped by capture_start.
+        h.send(r#"{"id":3,"cmd":"stop_tone"}"#);
+        assert_eq!(h.reply(3)["stopped"], json!(false));
+        h.send(r#"{"id":4,"cmd":"capture_cancel"}"#);
+        assert_eq!(h.reply(4)["cancelled"], json!(true));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn missing_output_device_fails_the_tone() {
+        let h = tuner_harness(vec![], vec![], true);
+        h.send(r#"{"id":1,"cmd":"play_tone","hz":196,"instrument":"guitar"}"#);
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_audio_device"));
+        h.send(r#"{"id":2,"cmd":"stop_tone"}"#);
+        assert_eq!(h.reply(2)["stopped"], json!(false));
+    }
+
+    #[test]
+    fn quit_stops_tuner_and_tone() {
+        let h = tuner_harness(vec![], mic_blocks(110.0, 30.0), false);
+        h.send(r#"{"id":1,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(r#"{"id":2,"cmd":"play_tone","hz":110}"#);
+        assert_eq!(h.reply(2)["ok"], json!(true));
+        assert!(matches!(h.engine.handle_line(r#"{"id":3,"cmd":"quit"}"#), Control::Quit));
+        assert_eq!(h.reply(3)["ok"], json!(true));
+        assert!(!h.engine.tuning());
+        let n = h.events("tuner").len();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(h.events("tuner").len(), n, "readings after quit");
+        assert!(h.events("tuner_stopped").is_empty());
+        // EOF after quit (main calls shutdown again): idempotent.
+        h.engine.shutdown();
+        h.send(r#"{"id":4,"cmd":"tuner_stop"}"#);
+        assert_eq!(h.reply(4)["stopped"], json!(false));
     }
 
     fn stereo_tone(secs: f64, amp: f32) -> Vec<f32> {

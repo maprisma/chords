@@ -1,5 +1,7 @@
 //! "Listen": record what the desktop plays (the monitor of the default
 //! PipeWire sink) through the linked libpipewire, then save it as WAV.
+//! The same PipeWire backend opens the microphone for the tuner
+//! ([`MICROPHONE_STREAM`], see `tuner.rs`).
 //!
 //! Split in three parts so the logic is testable without PipeWire:
 //! - [`Recorder`]: pure state machine fed with interleaved f32 blocks
@@ -194,22 +196,50 @@ pub trait Backend: Send {
 
 // ---------------------------------------------------------------- PipeWire
 
-/// Capture of the default sink's monitor (`stream.capture.sink = true`).
+/// What a PipeWire capture stream listens to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PwStream {
+    pub node_name: &'static str,
+    /// `stream.capture.sink = true`: the monitor of the default sink (what
+    /// the desktop plays) instead of the default source (the microphone).
+    pub capture_sink: bool,
+    pub channels: u32,
+    pub role: &'static str,
+}
+
+/// "Listen": the default sink's monitor, stereo.
+pub const DESKTOP_STREAM: PwStream =
+    PwStream { node_name: "maprisma-chords-listen", capture_sink: true, channels: 2, role: "Music" };
+/// Tuner: the default microphone source, mono.
+pub const MICROPHONE_STREAM: PwStream =
+    PwStream { node_name: "maprisma-chords-tuner", capture_sink: false, channels: 1, role: "Production" };
+
+/// A PipeWire capture stream (by default the default sink's monitor).
 pub struct PipeWireBackend {
+    stream: PwStream,
     quit: Option<pipewire::channel::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl PipeWireBackend {
     pub fn new() -> Self {
-        PipeWireBackend { quit: None, thread: None }
+        Self::with_stream(DESKTOP_STREAM)
+    }
+
+    /// The default microphone (tuner), mono 48 kHz.
+    pub fn microphone() -> Self {
+        Self::with_stream(MICROPHONE_STREAM)
+    }
+
+    pub fn with_stream(stream: PwStream) -> Self {
+        PipeWireBackend { stream, quit: None, thread: None }
     }
 }
 
 const PW_RATE: u32 = 48000;
-const PW_CHANNELS: u32 = 2;
 
 fn pw_thread(
+    cfg: PwStream,
     tx: SyncSender<Vec<f32>>,
     ready: std::sync::mpsc::Sender<EResult<Format>>,
     quit_rx: pipewire::channel::Receiver<()>,
@@ -234,15 +264,18 @@ fn pw_thread(
         Ok(c) => c,
         Err(e) => return drop(ready.send(Err(fail(format!("PipeWire is not running: {e}"))))),
     };
-    let props = properties! {
+    let mut props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::MEDIA_ROLE => "Music",
-        *pw::keys::STREAM_CAPTURE_SINK => "true",
-        *pw::keys::NODE_NAME => "maprisma-chords-listen",
+        *pw::keys::MEDIA_ROLE => cfg.role,
+        *pw::keys::NODE_NAME => cfg.node_name,
         *pw::keys::APP_NAME => "Maprisma Chords",
     };
-    let stream = match pw::stream::StreamBox::new(&core, "maprisma-chords-listen", props) {
+    // Without it the stream links to the default source (the microphone).
+    if cfg.capture_sink {
+        props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
+    }
+    let stream = match pw::stream::StreamBox::new(&core, cfg.node_name, props) {
         Ok(s) => s,
         Err(e) => return drop(ready.send(Err(fail(format!("PipeWire stream: {e}"))))),
     };
@@ -344,10 +377,14 @@ fn pw_thread(
     let mut info = spa::param::audio::AudioInfoRaw::new();
     info.set_format(spa::param::audio::AudioFormat::F32LE);
     info.set_rate(PW_RATE);
-    info.set_channels(PW_CHANNELS);
+    info.set_channels(cfg.channels);
     let mut pos = [0u32; spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
-    pos[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
-    pos[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+    if cfg.channels == 1 {
+        pos[0] = spa::sys::SPA_AUDIO_CHANNEL_MONO;
+    } else {
+        pos[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
+        pos[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+    }
     info.set_position(pos);
     let obj = pw::spa::pod::Object {
         type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
@@ -382,9 +419,10 @@ impl Backend for PipeWireBackend {
     fn start(&mut self, tx: SyncSender<Vec<f32>>) -> EResult<Format> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (quit_tx, quit_rx) = pipewire::channel::channel::<()>();
+        let cfg = self.stream;
         let th = std::thread::Builder::new()
             .name("pipewire".into())
-            .spawn(move || pw_thread(tx, ready_tx, quit_rx))
+            .spawn(move || pw_thread(cfg, tx, ready_tx, quit_rx))
             .map_err(|e| EngineError::new(ErrorCode::Internal, format!("thread: {e}")))?;
         self.quit = Some(quit_tx);
         self.thread = Some(th);

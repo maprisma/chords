@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-chords-bar"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "libcosmic",
  "serde_json",

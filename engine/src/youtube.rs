@@ -232,36 +232,35 @@ pub fn parse_search_results(v: &Value, limit: usize, max_seconds: u64) -> Vec<Se
         }
         match node {
             Value::Object(map) => {
-                if let Some(vr) = map.get("videoRenderer") {
-                    if let Some(id) = vr.get("videoId").and_then(Value::as_str)
-                        && id.len() == 11
-                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                        && !seen.contains(id)
+                if let Some(vr) = map.get("videoRenderer")
+                    && let Some(id) = vr.get("videoId").and_then(Value::as_str)
+                    && id.len() == 11
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && !seen.contains(id)
+                {
+                    let title = vr.get("title").map(runs_text).unwrap_or_default();
+                    let channel = vr
+                        .get("ownerText")
+                        .or_else(|| vr.get("longBylineText"))
+                        .map(runs_text)
+                        .unwrap_or_default();
+                    let duration_text = vr.get("lengthText").map(runs_text).unwrap_or_default();
+                    if !title.is_empty()
+                        && let Some(secs) = parse_duration_text(&duration_text)
+                        && secs >= 45
+                        && secs <= max_seconds
                     {
-                        let title = vr.get("title").map(runs_text).unwrap_or_default();
-                        let channel = vr
-                            .get("ownerText")
-                            .or_else(|| vr.get("longBylineText"))
-                            .map(runs_text)
-                            .unwrap_or_default();
-                        let duration_text = vr.get("lengthText").map(runs_text).unwrap_or_default();
-                        if !title.is_empty()
-                            && let Some(secs) = parse_duration_text(&duration_text)
-                            && secs >= 45
-                            && secs <= max_seconds
-                        {
-                            seen.insert(id.to_string());
-                            out.push(SearchVideo {
-                                id: id.to_string(),
-                                title,
-                                channel,
-                                duration_text,
-                                duration_seconds: secs,
-                                url: format!("https://www.youtube.com/watch?v={id}"),
-                            });
-                            if out.len() >= limit {
-                                return;
-                            }
+                        seen.insert(id.to_string());
+                        out.push(SearchVideo {
+                            id: id.to_string(),
+                            title,
+                            channel,
+                            duration_text,
+                            duration_seconds: secs,
+                            url: format!("https://www.youtube.com/watch?v={id}"),
+                        });
+                        if out.len() >= limit {
+                            return;
                         }
                     }
                 }

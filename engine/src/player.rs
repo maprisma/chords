@@ -265,7 +265,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
 
 /// Pick an output config: the track's rate if the device can do it,
 /// otherwise the device default (the caller then resamples).
-fn choose_config(device: &cpal::Device, rate: u32) -> EResult<(cpal::StreamConfig, SampleFormat)> {
+pub(crate) fn choose_config(device: &cpal::Device, rate: u32) -> EResult<(cpal::StreamConfig, SampleFormat)> {
     let no_dev = |e: cpal::Error| EngineError::new(ErrorCode::NoAudioDevice, format!("audio device: {e}"));
     let rank = |f: SampleFormat| match f {
         SampleFormat::F32 => 0,

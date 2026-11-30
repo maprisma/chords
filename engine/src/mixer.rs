@@ -438,12 +438,9 @@ pub fn render_mix(
                     }
                     if mute_drums {
                         let mm = &mut mag_ring[slot];
-                        for k in 0..HALF_BINS {
-                            let mut s = 0.0f32;
-                            for c in 0..channels {
-                                s += spec_ring[slot][c][k].norm();
-                            }
-                            mm[k] = s / channels as f32;
+                        for (k, m) in mm.iter_mut().enumerate().take(HALF_BINS) {
+                            let s: f32 = spec_ring[slot][..channels].iter().map(|ch| ch[k].norm()).sum();
+                            *m = s / channels as f32;
                         }
                     }
                 };
@@ -478,14 +475,14 @@ pub fn render_mix(
 
                     // A. Bass channel mute: sub-bass shelf + active bass note harmonics.
                     if mute_bass {
-                        for k in 1..bass_cut_hi.min(HALF_BINS) {
+                        for (k, gk) in gain.iter_mut().enumerate().take(bass_cut_hi.min(HALF_BINS)).skip(1) {
                             let g = if k <= bass_cut_lo {
                                 0.06
                             } else {
                                 let t = (k - bass_cut_lo) as f32 / (bass_cut_hi - bass_cut_lo).max(1) as f32;
                                 0.06 + 0.94 * t
                             };
-                            gain[k] *= g;
+                            *gk *= g;
                         }
                         for &midi in &frame_muted_bass[fi] {
                             let f0 = 440.0 * 2.0f64.powf((midi as f64 - 69.0) / 12.0);
@@ -495,10 +492,10 @@ pub fn render_mix(
                                 let width = (cbin * 0.032).max(1.5);
                                 let lo = ((cbin - width * 1.5).floor() as isize).max(1) as usize;
                                 let hi = ((cbin + width * 1.5).ceil() as usize).min(HALF_BINS - 1);
-                                for k in lo..=hi {
+                                for (k, gk) in gain.iter_mut().enumerate().take(hi + 1).skip(lo) {
                                     let d = (k as f64 - cbin) / width;
                                     let notch = 1.0 - 0.88 * (-0.5 * d * d).exp() as f32;
-                                    gain[k] = gain[k].min(notch);
+                                    *gk = gk.min(notch);
                                 }
                             }
                         }
@@ -561,10 +558,10 @@ pub fn render_mix(
                             let lo = ((cbin - width * 1.6).floor() as isize).max(1) as usize;
                             let hi = ((cbin + width * 1.6).ceil() as usize).min(HALF_BINS - 1);
                             let depth = if h <= 4 { 0.92f32 } else { 0.80f32 };
-                            for k in lo..=hi {
+                            for (k, gk) in gain.iter_mut().enumerate().take(hi + 1).skip(lo) {
                                 let d = (k as f64 - cbin) / width;
                                 let notch = 1.0 - depth * (-0.5 * d * d).exp() as f32;
-                                gain[k] = gain[k].min(notch);
+                                *gk = gk.min(notch);
                             }
                         }
                     }

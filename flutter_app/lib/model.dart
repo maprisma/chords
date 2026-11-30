@@ -196,6 +196,12 @@ class ChordsModel extends ChangeNotifier {
     showNotationLane = s['timeline_notation'] != false;
     showBassLane = s['timeline_bass'] != false;
     showDrumsLane = s['timeline_drums'] != false;
+    showBeatLane = s['timeline_beat'] == true;
+    tunerInstrument = TunerInstrument.parse(s['tuner_instrument'] as String?);
+    final savedPreset = presetById(s['tuner_preset'] as String?, fallbackInstrument: tunerInstrument);
+    tunerPreset = savedPreset.instrument == tunerInstrument ? savedPreset : defaultPresetFor(tunerInstrument);
+    final rawA4 = s['tuner_a4_hz'];
+    tunerA4Hz = rawA4 is int && rawA4 >= 430 && rawA4 <= 450 ? rawA4 : 440;
     timelineSplit = s['timeline_split'] == true;
     final rawZoom = (s['timeline_seconds'] as num?)?.toDouble() ?? 8.0;
     timelineSeconds = timelineZooms.contains(rawZoom) ? rawZoom : 8.0;
@@ -583,10 +589,30 @@ class ChordsModel extends ChangeNotifier {
         }
       case CaptureStoppedEvent():
         if (job?.listening == true) unawaited(stopListening());
+      case TunerEvent():
+        if (tunerListening) {
+          tunerEvent = e;
+          notifyListeners();
+        }
+      case TunerStoppedEvent():
+        if (tunerListening) {
+          tunerListening = false;
+          tunerEvent = null;
+          tunerError = tr('Microphone stopped responding.');
+          notifyListeners();
+        }
       case EngineExitedEvent():
         // nothing to tell the engine: it is gone (a request would start a new one)
         _loaded = null;
         practice?.enginePosition(practice!.position.value, false);
+        if (tunerListening || tunerPlayingString != null) {
+          tunerListening = false;
+          tunerEvent = null;
+          tunerPlayingString = null;
+          _tunerToneTimer?.cancel();
+          _tunerToneTimer = null;
+          notifyListeners();
+        }
         final j = job;
         if (j != null && j.listening && !j.cancelled) {
           j.cancelled = true;
@@ -1532,7 +1558,7 @@ class ChordsModel extends ChangeNotifier {
   double get effectiveTimelineSeconds => timelineSeconds <= 0 ? liveWindowSeconds : timelineSeconds;
 
   /// Which timeline instrument cards are expanded, and whether cards split side-by-side (persisted).
-  late bool showChordsLane, showSoloLane, showNotationLane, showBassLane, showDrumsLane, timelineSplit;
+  late bool showChordsLane, showSoloLane, showNotationLane, showBassLane, showDrumsLane, showBeatLane, timelineSplit;
 
   /// Which collapsible Sheet sections are expanded (persisted).
   late bool showSheetDiagrams, showSheetChords, showSheetSolo;
@@ -1581,9 +1607,18 @@ class ChordsModel extends ChangeNotifier {
       'notation' => !showNotationLane,
       'bass' => !showBassLane,
       'drums' => !showDrumsLane,
+      'beat' => !showBeatLane,
       _ => false,
     };
     if (!_setLane(lane, next)) return;
+    notifyListeners();
+  }
+
+  /// Sets the optional Beat timeline visibility (called from Settings › Practice too).
+  void setBeatLane(bool value, {bool persist = true}) {
+    if (showBeatLane == value) return;
+    showBeatLane = value;
+    if (persist) _save('timeline_beat', value);
     notifyListeners();
   }
 
@@ -1604,6 +1639,9 @@ class ChordsModel extends ChangeNotifier {
       case 'drums':
         if (showDrumsLane == value) return false;
         showDrumsLane = value;
+      case 'beat':
+        if (showBeatLane == value) return false;
+        showBeatLane = value;
       default:
         return false;
     }
@@ -2341,12 +2379,228 @@ class ChordsModel extends ChangeNotifier {
     return t.isEmpty || t.startsWith('.') ? 'song' : (t.length > 80 ? t.substring(0, 80) : t);
   }
 
+  // --- tuner (Stimmung / Tone Tuning) -----------------------------------------------------------
+  late TunerInstrument tunerInstrument;
+  late TuningPreset tunerPreset;
+  late int tunerA4Hz;
+  bool tunerListening = false;
+  bool tunerBusy = false;
+  TunerEvent? tunerEvent;
+  String? tunerError;
+  int? tunerLockedString;
+  final Set<int> tunerTunedStrings = {};
+  int? tunerPlayingString;
+  bool tunerRepeatTone = false;
+  Timer? _tunerToneTimer;
+  Timer? _tunerTailTimer;
+  bool _tunerMicTail = false;
+  int _tunerToneSeq = 0;
+  int _tunerSessionSeq = 0;
+
+  /// True while a reference tone is playing or within a short acoustic tail afterwards,
+  /// preventing speaker feedback from falsely marking a string as tuned via the microphone.
+  bool get tunerSuppressMic => tunerPlayingString != null || _tunerMicTail;
+
+  void _startTunerMicTail() {
+    _tunerTailTimer?.cancel();
+    _tunerMicTail = true;
+    _tunerTailTimer = Timer(const Duration(milliseconds: 350), () {
+      _tunerMicTail = false;
+      _tunerTailTimer = null;
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  void setTunerInstrument(TunerInstrument inst) {
+    if (tunerInstrument == inst) return;
+    tunerInstrument = inst;
+    tunerPreset = defaultPresetFor(inst);
+    tunerLockedString = null;
+    tunerTunedStrings.clear();
+    unawaited(stopTunerTone());
+    _save('tuner_instrument', inst.id);
+    _save('tuner_preset', tunerPreset.id);
+    notifyListeners();
+  }
+
+  void setTunerPreset(TuningPreset preset) {
+    if (tunerPreset.id == preset.id) return;
+    tunerInstrument = preset.instrument;
+    tunerPreset = preset;
+    if (tunerLockedString != null && tunerLockedString! >= preset.strings.length) {
+      tunerLockedString = null;
+    }
+    tunerTunedStrings.clear();
+    unawaited(stopTunerTone());
+    _save('tuner_instrument', preset.instrument.id);
+    _save('tuner_preset', preset.id);
+    notifyListeners();
+  }
+
+  void setTunerA4Hz(int hz) {
+    final clamped = hz.clamp(430, 450);
+    if (tunerA4Hz == clamped) return;
+    tunerA4Hz = clamped;
+    _save('tuner_a4_hz', clamped);
+    notifyListeners();
+    if (tunerListening) {
+      // restart live tuner with the new concert pitch
+      unawaited(_restartTunerA4());
+    }
+  }
+
+  Future<void> _restartTunerA4() async {
+    await stopTuner();
+    if (!_disposed) await startTuner();
+  }
+
+  void setTunerLockedString(int? index) {
+    final next = (index != null && index >= 0 && index < tunerPreset.strings.length) ? index : null;
+    if (tunerLockedString == next) return;
+    tunerLockedString = next;
+    notifyListeners();
+  }
+
+  void setTunerRepeatTone(bool repeat) {
+    if (tunerRepeatTone == repeat) return;
+    tunerRepeatTone = repeat;
+    // Keep any active _tunerToneTimer running so it still clears tunerPlayingString when the
+    // current tone ends; it checks tunerRepeatTone when it fires.
+    notifyListeners();
+  }
+
+  void markTunerStringTuned(int index) {
+    if (index < 0 || index >= tunerPreset.strings.length) return;
+    if (tunerTunedStrings.add(index)) notifyListeners();
+  }
+
+  void resetTunerProgress() {
+    if (tunerTunedStrings.isEmpty) return;
+    tunerTunedStrings.clear();
+    notifyListeners();
+  }
+
+  Future<void> startTuner() async {
+    if (tunerListening || tunerBusy || _disposed) return;
+    final seq = ++_tunerSessionSeq;
+    tunerBusy = true;
+    tunerError = null;
+    notifyListeners();
+    try {
+      await practice?.pause();
+      if (_disposed || seq != _tunerSessionSeq) return;
+      await engine.tunerStart(a4Hz: tunerA4Hz.toDouble());
+      if (_disposed || seq != _tunerSessionSeq) {
+        // Only send a fallback stop if no newer tuner session is active/starting; otherwise
+        // stopTuner() already ordered its stop before the newer start in the engine's FIFO queue.
+        if (!tunerListening && !tunerBusy) {
+          unawaited(_engine?.tunerStop().catchError((_) {}));
+        }
+        return;
+      }
+      tunerListening = true;
+      tunerEvent = null;
+    } on EngineError catch (e) {
+      if (_disposed || seq != _tunerSessionSeq) return;
+      tunerListening = false;
+      tunerError = switch (e.code) {
+        'no_audio_device' => tr('No microphone was found (PipeWire is needed). You can still tune by ear with the reference tones.'),
+        'busy' => tr('Another audio recording is running right now.'),
+        _ => e.message.isNotEmpty ? e.message : tr('Could not start the microphone tuner.'),
+      };
+    } on Object {
+      if (_disposed || seq != _tunerSessionSeq) return;
+      tunerListening = false;
+      tunerError = tr('Could not start the microphone tuner.');
+    } finally {
+      if (seq == _tunerSessionSeq) tunerBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> stopTuner() async {
+    final wasActive = tunerListening || tunerBusy;
+    _tunerSessionSeq++;
+    if (!wasActive) return;
+    tunerListening = false;
+    tunerBusy = false;
+    tunerEvent = null;
+    if (!_disposed) notifyListeners();
+    try {
+      await _engine?.tunerStop();
+    } on Object {
+      // engine may already be stopped
+    }
+  }
+
+  Future<void> toggleTuner() => tunerListening ? stopTuner() : startTuner();
+
+  Future<void> playTunerString(int index, {double duration = 2.2}) async {
+    if (_disposed || index < 0 || index >= tunerPreset.strings.length) return;
+    final string = tunerPreset.strings[index];
+    final hz = string.hz(a4Hz: tunerA4Hz.toDouble());
+    final seq = ++_tunerToneSeq;
+    _tunerToneTimer?.cancel();
+    _tunerToneTimer = null;
+    tunerPlayingString = index;
+    tunerError = null;
+    notifyListeners();
+    try {
+      await engine.playTone(hz: hz, instrument: tunerInstrument.id, duration: duration);
+      if (_disposed || seq != _tunerToneSeq) return;
+      _tunerToneTimer = Timer(Duration(milliseconds: (duration * 1000).round() + 120), () {
+        if (_disposed || seq != _tunerToneSeq) return;
+        if (tunerRepeatTone && tunerPlayingString == index) {
+          unawaited(playTunerString(index, duration: duration));
+        } else {
+          tunerPlayingString = null;
+          _startTunerMicTail();
+          notifyListeners();
+        }
+      });
+    } on EngineError catch (e) {
+      if (_disposed || seq != _tunerToneSeq) return;
+      tunerPlayingString = null;
+      tunerError = e.code == 'no_audio_device' ? tr('No audio output device is available.') : (e.message.isNotEmpty ? e.message : tr('Could not play the reference tone.'));
+      notifyListeners();
+    } on Object {
+      if (_disposed || seq != _tunerToneSeq) return;
+      tunerPlayingString = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopTunerTone() async {
+    _tunerToneSeq++;
+    _tunerToneTimer?.cancel();
+    _tunerToneTimer = null;
+    final wasPlaying = tunerPlayingString != null;
+    tunerPlayingString = null;
+    if (wasPlaying) {
+      _startTunerMicTail();
+    }
+    if (wasPlaying && !_disposed) notifyListeners();
+    try {
+      await _engine?.stopTone();
+    } on Object {
+      // ignore if engine isn't started yet
+    }
+  }
+
+  /// Stops microphone capture and any reference tone (e.g. when leaving the Tuner page or hiding the window).
+  Future<void> stopTunerSession() async {
+    await stopTunerTone();
+    await stopTuner();
+  }
+
   bool _disposed = false;
 
   @override
   void dispose() {
     _disposed = true;
     _outsideCooling?.cancel();
+    _tunerToneTimer?.cancel();
+    _tunerTailTimer?.cancel();
     practice?.dispose();
     _engineEvents?.cancel();
     unawaited(_engine?.dispose());
@@ -2464,6 +2718,21 @@ class PracticeController extends ChangeNotifier {
   /// Beats per bar (4/4).
   static const beatsPerBar = 4;
 
+  /// Beat-index offset (`0 .. beatsPerBar - 1`) of beat 1 (bar start), aligned to detected downbeats.
+  int beatPhase = 0;
+
+  /// 1-based beat position inside the bar (`1..beatsPerBar`) for beat index [i].
+  int beatInBar(int i) => ((i - beatPhase) % beatsPerBar + beatsPerBar) % beatsPerBar + 1;
+
+  /// 1-based bar number for beat index [i].
+  int barNumber(int i) {
+    final shifted = i - beatPhase;
+    return (shifted < 0 ? 0 : shifted ~/ beatsPerBar) + 1;
+  }
+
+  /// Whether beat index [i] is beat 1 (the start of a bar).
+  bool isDownbeat(int i) => beatInBar(i) == 1;
+
   Timer? _clock;
   bool _disposed = false;
 
@@ -2493,6 +2762,7 @@ class PracticeController extends ChangeNotifier {
     }
     // the recording's beats read at half or double time (the clock's are already)
     if (hasAudio) beats = scaleBeats(beats, m.tempoFactor);
+    beatPhase = hasAudio ? downbeatPhase(beats, m.analysis?.downbeats ?? const [], beatsPerBar: beatsPerBar) : 0;
     _retimeSolo(m, s);
     if (position.value > duration) position.value = 0;
     // a loop saved for a longer version of the song is dropped

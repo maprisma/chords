@@ -261,6 +261,7 @@ pub fn analyse(
     analyse_with_context(x, rate, None, None, cancel, progress)
 }
 
+#[cfg(test)]
 pub fn analyse_with_context(
     x: &[f32],
     rate: u32,

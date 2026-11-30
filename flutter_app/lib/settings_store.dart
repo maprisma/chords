@@ -33,9 +33,13 @@ const settingDefaults = <String, Object?>{
   'timeline_notation': true,
   'timeline_bass': true,
   'timeline_drums': true,
+  'timeline_beat': false,
   'timeline_split': false,
   'timeline_tooltips': true,
   'timeline_seconds': 8,
+  // Tuner defaults: Guitar, A4 = 440 Hz
+  'tuner_instrument': 'guitar',
+  'tuner_a4_hz': 440,
   'note_capture': 'max',
   'sheet_diagrams': true,
   'sheet_chords': true,
@@ -68,7 +72,7 @@ final class SettingsStore {
     // optional keys: a broken value on disk is dropped (the window uses its own default)
     // (the Library drop-downs, library_filter_artist / _style / _category: null or missing = All;
     // an artist and a style in lower case, a category's id; cleared when no song has it any more)
-    for (final key in const ['window_size', 'window_position', 'chord_mode', 'timeline_lane_order', 'ai_helper', 'library_filter_artist', 'library_filter_style', 'library_filter_category']) {
+    for (final key in const ['window_size', 'window_position', 'chord_mode', 'timeline_lane_order', 'tuner_preset', 'ai_helper', 'library_filter_artist', 'library_filter_style', 'library_filter_category']) {
       if (out.containsKey(key) && !valid(key, out[key])) out.remove(key);
     }
     return out;
@@ -87,6 +91,9 @@ final class SettingsStore {
     'library_group' => v is String && const {'none', 'artist', 'style', 'category'}.contains(v),
     'library_collapsed_groups' => v is List && v.length <= maxCollapsedGroups && v.every((x) => x is String && x.length <= 300),
     'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
+    'tuner_instrument' => v is String && const {'guitar', 'violin', 'bass'}.contains(v),
+    'tuner_a4_hz' => v is int && v >= 430 && v <= 450,
+    'tuner_preset' => v is String && v.isNotEmpty && v.length <= 40 && !v.contains('\x00'),
     'note_capture' => v is String && const {'standard', 'high', 'max'}.contains(v),
     // the presets of the wide range; Practice clamps a default outside the normal one
     'default_speed' => v is int && const {40, 50, 75, 100, 120}.contains(v),
@@ -102,6 +109,7 @@ final class SettingsStore {
         'timeline_notation' ||
         'timeline_bass' ||
         'timeline_drums' ||
+        'timeline_beat' ||
         'timeline_split' ||
         'timeline_tooltips' ||
         'sheet_diagrams' ||

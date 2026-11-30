@@ -21,6 +21,7 @@ import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'app_look.dart';
 import 'band_lanes.dart';
 import 'bass_diagram.dart';
+import 'beat_lane.dart';
 import 'chord_diagram.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
@@ -92,13 +93,13 @@ class TimelineClock extends ChangeNotifier {
     if (_reduced && _litChanged() && t == before) notifyListeners();
   }
 
-  /// The chord, solo note, pulse, bass note, drum hit and violin note lit at the player's position (reduced motion).
-  (int, int, bool, int, int, int) _lit = (-2, -2, false, -2, -2, -2);
+  /// The chord, solo note, pulse, bass note, drum hit, violin note and beat lit at the player's position (reduced motion).
+  (int, int, bool, int, int, int, int) _lit = (-2, -2, false, -2, -2, -2, -2);
 
   bool _litChanged() {
     final x = now, i = p.indexAt(x), n = i + 1;
     final soon = n < p.timeline.length && p.timeline[n].start - x > 0 && p.timeline[n].start - x <= p.beatLength;
-    final lit = (i, p.noteAt(x), soon, p.bassNoteAt(x), p.drumHitAt(x), p.violinNoteAt(x));
+    final lit = (i, p.noteAt(x), soon, p.bassNoteAt(x), p.drumHitAt(x), p.violinNoteAt(x), p.beatAt(x));
     if (lit == _lit) return false;
     _lit = lit;
     return true;
@@ -789,6 +790,8 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final showNotation = m.showNotationLane;
     final showBass = m.showBassLane;
     final showDrums = m.showDrumsLane;
+    final showBeat = m.showBeatLane;
+    final bpm = p.effectiveBpm ?? m.shownTempo ?? (p.beats.length >= 2 ? (60.0 / p.beatLength) * p.speed : 0.0);
     final keyBadge = p.soundingKey == null ? null : trf('Key {0}', [keyName(p.soundingKey, widget.noteNames)]);
 
     Widget scrubbable(double laneWidth, Widget child) => GestureDetector(
@@ -1200,6 +1203,37 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             ),
           ),
         ),
+      (
+        id: 'beat',
+        icon: Icons.av_timer_rounded,
+        title: tr('Beat'),
+        badge: null,
+        open: showBeat,
+        minH: BeatLanePainter.minHeight(scaler),
+        weight: 0.72,
+        maxH: 120.0,
+        onToggle: () => m.toggleLane('beat'),
+        buildBody: (w) => scrubbable(
+          w,
+          CustomPaint(
+            key: const ValueKey('timeline-beat'),
+            size: Size.infinite,
+            painter: BeatLanePainter(
+              clock: clock,
+              seconds: seconds,
+              scheme: scheme,
+              radius: 0,
+              scaler: scaler,
+              labelStyle: text.labelSmall!,
+              barLabel: tr('Bar'),
+              legendDownbeat: tr('1 Bar start'),
+              legendBeat: tr('2 3 4 Beat'),
+              legendOffbeat: tr('& Off-beat'),
+              noBeatsLabel: tr('No beats detected'),
+            ),
+          ),
+        ),
+      ),
     ];
 
     // Apply persisted user drag-and-drop lane order while preserving default relative order for new lanes.
@@ -1253,7 +1287,13 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                           availableWidth: colWidth,
                           onChanged: m.setNotationInstrument,
                         )
-                      : null),
+                      : (specs[indices[j]].id == 'beat'
+                            ? BeatLaneHeaderTrailing(
+                                clock: clock,
+                                bpm: bpm,
+                                availableWidth: colWidth,
+                              )
+                            : null)),
           ),
         ],
       ],
@@ -1262,7 +1302,21 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final openMinH = [for (final s in specs) if (s.open) s.minH].fold(0.0, max);
 
     if (split) {
-      final cut = (specs.length / 2).ceil();
+      // Balance open cards across both columns so collapsed optional cards (like Beat) don't skew open heights.
+      var cut = (specs.length / 2).ceil();
+      (int, int, int)? bestScore;
+      for (var c = 1; c < specs.length; c++) {
+        final lo = specs.take(c).where((s) => s.open).length;
+        final ro = specs.skip(c).where((s) => s.open).length;
+        final score = ((lo - ro).abs(), (c - (specs.length - c)).abs(), lo < ro ? 1 : 0);
+        if (bestScore == null ||
+            score.$1 < bestScore.$1 ||
+            (score.$1 == bestScore.$1 && score.$2 < bestScore.$2) ||
+            (score.$1 == bestScore.$1 && score.$2 == bestScore.$2 && score.$3 < bestScore.$3)) {
+          bestScore = score;
+          cut = c;
+        }
+      }
       final leftIdx = [for (var i = 0; i < cut; i++) i];
       final rightIdx = [for (var i = cut; i < specs.length; i++) i];
       final colWidth = (width - AppSpace.sm) / 2;
@@ -1355,7 +1409,7 @@ void paintTimelineGrid(Canvas canvas, Size size, TimelineGeometry g, PracticeCon
     ..strokeWidth = 1;
   for (var i = first; i < beats.length && beats[i] <= g.to; i++) {
     final x = g.xOf(beats[i]);
-    if (i % PracticeController.beatsPerBar == 0) {
+    if (p.isDownbeat(i)) {
       canvas.drawLine(Offset(x, top), Offset(x, size.height), bar);
     } else {
       // beat ticks at the top and bottom edge
@@ -2225,6 +2279,12 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                       selected: m.showDrumsLane,
                       onTap: () => m.toggleLane('drums'),
                     ),
+                  filterPill(
+                    key: const ValueKey('dock-lane-beat'),
+                    label: tr('Beat'),
+                    selected: m.showBeatLane,
+                    onTap: () => m.toggleLane('beat'),
+                  ),
                 ],
               ),
             ],

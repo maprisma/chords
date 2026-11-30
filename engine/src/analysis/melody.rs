@@ -344,6 +344,7 @@ pub fn melody_in_key(x: &[f32], rate: u32, beats: &[f64], key: Option<ScaleKey>,
 }
 
 /// [`melody_in_key`] with optional neural instrument tagger and original stereo PCM context.
+#[cfg(test)]
 pub fn melody_in_key_with_context(
     x: &[f32],
     rate: u32,
@@ -420,6 +421,7 @@ pub fn transcribe(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<Transcri
 
 /// [`transcribe`] guided by an optional neural [`super::tagger::TagTrack`] and original stereo PCM
 /// (used for L/R pan azimuth in dual-guitar separation).
+#[cfg(test)]
 pub fn transcribe_with_context(
     x: &[f32],
     rate: u32,
@@ -1363,6 +1365,7 @@ fn extract_timbre(
     let dur_s = len as f32 * frame_ms / 1000.0;
     let mut pk_idx = a;
     let mut pk_val = 0.0f32;
+    #[allow(clippy::needless_range_loop)] // `t` is also the peak index
     for t in a..b {
         if psal[t] > pk_val {
             pk_val = psal[t];
@@ -1401,6 +1404,7 @@ fn extract_timbre(
     let mut tail_n = 0usize;
     let head_cut = a + (len / 3).max(1);
     let tail_cut = a + ((len * 2) / 3).min(len - 1);
+    #[allow(clippy::needless_range_loop)] // `t` is compared with the head/tail cuts
     for t in a..b {
         let (u, h1, h23) = harmonic_profile(&all_peaks[t], midi, tuning);
         sum_u += u;
@@ -1637,6 +1641,7 @@ fn phrase_median_midi(ph: &[usize], notes: &[Note]) -> f32 {
 /// 3. Song-level gates & single-source plucked-guitar guard so solo guitar tracks stay 100% Guitar
 ///    while multi-instrument tracks cleanly separate Guitar (or Guitar 1/2), Violin, Saxophone,
 ///    Trumpet, Flute, and Keys.
+///
 /// Energy-weighted stereo pan azimuth `[-1.0 (L) .. +1.0 (R)]` per note when stereo PCM is available.
 fn compute_note_stereo_pans(notes: &[Note], stereo_pcm: Option<(&[f32], usize, u32)>) -> Vec<f32> {
     let mut pans = vec![0.0f32; notes.len()];
@@ -3539,8 +3544,8 @@ fn split_multiple_guitars(
             for (i, p) in gph.iter().enumerate() {
                 let mut best_c = 0usize;
                 let mut best_d = dist2(p.feat, cen[0]);
-                for c in 1..3 {
-                    let d = dist2(p.feat, cen[c]);
+                for (c, &centroid) in cen.iter().enumerate().take(3).skip(1) {
+                    let d = dist2(p.feat, centroid);
                     if d < best_d {
                         best_d = d;
                         best_c = c;
@@ -4579,7 +4584,7 @@ mod tests {
         for i in 0..n_frames {
             let t = (i * HOP + N / 2) as f64 / rate as f64;
             let mut pks = Vec::new();
-            if t >= 1.0 && t <= 3.4 {
+            if (1.0..=3.4).contains(&t) {
                 // Loud Saxophone lead at F5 (MIDI 77)
                 let f_sax = midi_hz(77.0);
                 for k in 1..=5 {
