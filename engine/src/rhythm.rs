@@ -2,9 +2,10 @@
 //! strummed guitar) played on the default output device, independent of the
 //! loaded track. Same architecture as [`crate::tone`]:
 //!
-//! - [`Bank`]: the pure-Rust one-shot sounds, rendered when the output opens
-//!   (and the strums again when `chord_freqs` change) on the rhythm thread,
-//!   never under the audio lock;
+//! - [`Bank`]: the pure-Rust one-shot sounds in one of ten [`DrumKit`]s,
+//!   rendered when the output opens (the strums again when `chord_freqs`
+//!   change, the drums when the `kit` changes) on the rhythm thread, never
+//!   under the audio lock;
 //! - [`RhythmState`]: the sequencer clock and a fixed pool of
 //!   [`MAX_VOICES`] voices, advanced by the audio callback
 //!   ([`RhythmState::render`]) without any heap allocation;
@@ -145,9 +146,10 @@ fn tail_fade(x: &mut [f32], n: usize) {
     }
 }
 
-/// RBJ biquad band-pass (constant 0 dB peak gain).
+/// RBJ biquad: band-pass (constant 0 dB peak gain), high- and low-pass.
 struct Biquad {
     b0: f64,
+    b1: f64,
     b2: f64,
     a1: f64,
     a2: f64,
@@ -158,13 +160,18 @@ struct Biquad {
 }
 
 impl Biquad {
-    fn band_pass(hz: f64, q: f64, rate: u32) -> Self {
+    /// `(w, alpha)` of a corner at `hz` (kept below 0.45 × rate).
+    fn corner(hz: f64, q: f64, rate: u32) -> (f64, f64) {
         let w = 2.0 * PI * hz.min(0.45 * rate as f64) / rate as f64;
-        let alpha = w.sin() / (2.0 * q);
+        (w, w.sin() / (2.0 * q))
+    }
+
+    fn from(b0: f64, b1: f64, b2: f64, w: f64, alpha: f64) -> Self {
         let a0 = 1.0 + alpha;
         Biquad {
-            b0: alpha / a0,
-            b2: -alpha / a0,
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
             a1: -2.0 * w.cos() / a0,
             a2: (1.0 - alpha) / a0,
             x1: 0.0,
@@ -174,8 +181,25 @@ impl Biquad {
         }
     }
 
+    fn band_pass(hz: f64, q: f64, rate: u32) -> Self {
+        let (w, alpha) = Self::corner(hz, q, rate);
+        Self::from(alpha, 0.0, -alpha, w, alpha)
+    }
+
+    fn high_pass(hz: f64, q: f64, rate: u32) -> Self {
+        let (w, alpha) = Self::corner(hz, q, rate);
+        let c = w.cos();
+        Self::from((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0, w, alpha)
+    }
+
+    fn low_pass(hz: f64, q: f64, rate: u32) -> Self {
+        let (w, alpha) = Self::corner(hz, q, rate);
+        let c = w.cos();
+        Self::from((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, w, alpha)
+    }
+
     fn run(&mut self, x: f64) -> f64 {
-        let y = self.b0 * x + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -223,12 +247,18 @@ fn snare(rate: u32) -> Vec<f32> {
     out
 }
 
-/// 808-style hat: six detuned square partials plus noise, high-passed.
+/// Acoustic brass hat: six detuned square partials plus noise, high-passed.
 fn hat(rate: u32, secs: f64, decay: f64) -> Vec<f32> {
+    metal_hat(rate, secs, decay, 1.7, 0.5, 7000.0, 0.35)
+}
+
+/// Six detuned square oscillators (the 808 ratios × `scale`) plus `noise`,
+/// high-passed twice at `cutoff`.
+fn metal_hat(rate: u32, secs: f64, decay: f64, scale: f64, noise: f64, cutoff: f64, peak: f32) -> Vec<f32> {
     const PARTIALS: [f64; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
     let rf = rate as f64;
     let mut seed = 0x4a7_u32;
-    let cutoff = 7000.0f64.min(0.35 * rf);
+    let cutoff = cutoff.min(0.35 * rf);
     // One-pole high-pass (applied twice for a steeper slope).
     let k = (-2.0 * PI * cutoff / rf).exp();
     let (mut x1, mut y1, mut x2, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
@@ -237,10 +267,10 @@ fn hat(rate: u32, secs: f64, decay: f64) -> Vec<f32> {
             let t = i as f64 / rf;
             let metal: f64 = PARTIALS
                 .iter()
-                .map(|f| if ((f * 1.7 * t).fract()) < 0.5 { 1.0 } else { -1.0 })
+                .map(|f| if ((f * scale * t).fract()) < 0.5 { 1.0 } else { -1.0 })
                 .sum::<f64>()
                 / 6.0;
-            let x = 0.6 * metal + 0.5 * lcg(&mut seed);
+            let x = 0.6 * metal + noise * lcg(&mut seed);
             let h1 = k * (y1 + x - x1);
             x1 = x;
             y1 = h1;
@@ -251,25 +281,676 @@ fn hat(rate: u32, secs: f64, decay: f64) -> Vec<f32> {
         })
         .collect();
     tail_fade(&mut out, samples(0.008, rate));
-    normalize(&mut out, 0.35);
+    normalize(&mut out, peak);
     out
 }
 
 /// Woodblock click: a ~22 ms burst of the given partials (1 ms attack).
 fn click(rate: u32, partials: &[(f64, f64)], peak: f32) -> Vec<f32> {
+    ping(rate, 0.022, partials, 0.001, 0.0055, peak)
+}
+
+/// A burst of `partials` (Hz, amplitude) with a linear `attack` and an
+/// exponential `decay` (s), `secs` long.
+fn ping(rate: u32, secs: f64, partials: &[(f64, f64)], attack: f64, decay: f64, peak: f32) -> Vec<f32> {
     let rf = rate as f64;
-    let nyq = 0.45 * rf;
-    let mut out: Vec<f32> = (0..samples(0.022, rate))
+    shape(rate, secs, 0.003, peak, |t| {
+        let s: f64 = partials.iter().map(|(f, a)| a * sine(*f, t, rf)).sum();
+        s * (t / attack).min(1.0) * (-t / decay).exp()
+    })
+}
+
+/// Render `secs` of `f(t)`, fade the last `fade` seconds out and normalize to `peak`.
+fn shape(rate: u32, secs: f64, fade: f64, peak: f32, mut f: impl FnMut(f64) -> f64) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut out: Vec<f32> = (0..samples(secs, rate))
         .map(|i| {
-            let t = i as f64 / rf;
-            let s: f64 = partials.iter().filter(|(f, _)| *f < nyq).map(|(f, a)| a * (2.0 * PI * f * t).sin()).sum();
-            let env = (t / 0.001).min(1.0) * (-t / 0.0055).exp();
-            (s * env) as f32
+            let v = f(i as f64 / rf);
+            if v.is_finite() { v as f32 } else { 0.0 }
         })
         .collect();
-    tail_fade(&mut out, samples(0.003, rate));
+    tail_fade(&mut out, samples(fade, rate));
     normalize(&mut out, peak);
     out
+}
+
+/// A sine partial; silent at or above 0.45 × rate (no aliasing at low rates).
+fn sine(hz: f64, t: f64, rf: f64) -> f64 {
+    if hz < 0.45 * rf { (2.0 * PI * hz * t).sin() } else { 0.0 }
+}
+
+/// Smooth 0 → 1 rise over `secs` (raised cosine).
+fn rise(t: f64, secs: f64) -> f64 {
+    if t >= secs { 1.0 } else { 0.5 - 0.5 * (PI * t / secs).cos() }
+}
+
+/// `tanh` saturation, unity at ±1.
+fn soft_clip(x: f64, drive: f64) -> f64 {
+    (drive * x).tanh() / drive.tanh()
+}
+
+/// A sine oscillator gliding exponentially from `from` to `to` Hz (time constant `tau`).
+fn glide(rate: u32, from: f64, to: f64, tau: f64) -> impl FnMut(f64) -> f64 {
+    let rf = rate as f64;
+    let mut phase = 0.0f64;
+    move |t| {
+        let s = phase.sin();
+        phase += 2.0 * PI * (to + (from - to) * (-t / tau).exp()) / rf;
+        s
+    }
+}
+
+// ------------------------------------------------------------- drum kits
+
+/// The selectable percussion kit (the kick, snare, hats and clicks of the bank).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DrumKit {
+    /// Punchy acoustic kit: kick, wire snare, brass hi-hats, woodblock click.
+    #[default]
+    Acoustic,
+    /// Cajón (bass / tapa slap), sand shaker, claves.
+    Cajon,
+    /// Conga tumba, bongo / timbale slap, cabasa, clave.
+    Latin,
+    /// Feathered bass drum, wire brushes, ride cymbal, cross-stick.
+    Jazz,
+    /// 808 boom, clap, square-oscillator hats, digital blips.
+    Electronic,
+    /// Log drum, woodblock, rim taps, mechanical metronome.
+    Woodblock,
+    /// Tabla (baya / daya), manjira hand cymbals, ghungroo / dholak rim taps.
+    Tabla,
+    /// Djembe bass / slap, shekere rattle, agogô bell.
+    Djembe,
+    /// Darbuka doum / tek, riq jingles, finger cymbals (zills).
+    Darbuka,
+    /// Ōdaiko, shime-daiko rim, kane / chappa bronze, hyōshigi clappers.
+    Taiko,
+}
+
+pub const DRUM_KITS: [DrumKit; 10] = [
+    DrumKit::Acoustic,
+    DrumKit::Cajon,
+    DrumKit::Latin,
+    DrumKit::Jazz,
+    DrumKit::Electronic,
+    DrumKit::Woodblock,
+    DrumKit::Tabla,
+    DrumKit::Djembe,
+    DrumKit::Darbuka,
+    DrumKit::Taiko,
+];
+
+impl DrumKit {
+    /// A kit by name (case-insensitive; empty = the default, acoustic).
+    pub fn parse(s: &str) -> Result<DrumKit, String> {
+        let name = s.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            return Ok(DrumKit::default());
+        }
+        DRUM_KITS.into_iter().find(|k| k.as_str() == name).ok_or_else(|| {
+            let names: Vec<&str> = DRUM_KITS.iter().map(|k| k.as_str()).collect();
+            format!("unknown kit `{s}`: expected one of {}", names.join(", "))
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DrumKit::Acoustic => "acoustic",
+            DrumKit::Cajon => "cajon",
+            DrumKit::Latin => "latin",
+            DrumKit::Jazz => "jazz",
+            DrumKit::Electronic => "electronic",
+            DrumKit::Woodblock => "woodblock",
+            DrumKit::Tabla => "tabla",
+            DrumKit::Djembe => "djembe",
+            DrumKit::Darbuka => "darbuka",
+            DrumKit::Taiko => "taiko",
+        }
+    }
+}
+
+/// The drum sounds of the bank, in [`SOUNDS`] order.
+const DRUMS: usize = 7;
+
+/// Render the seven drum sounds of `kit` (kick, snare, hat, hat_open,
+/// click_accent, click, click_sub) at `rate`.
+fn kit_drums(rate: u32, kit: DrumKit) -> [Vec<f32>; DRUMS] {
+    match kit {
+        DrumKit::Acoustic => [
+            kick(rate),
+            snare(rate),
+            hat(rate, 0.040, 0.011),
+            hat(rate, 0.260, 0.085),
+            click(rate, &[(1500.0, 1.0), (2800.0, 0.6)], 0.65),
+            click(rate, &[(1000.0, 1.0), (2000.0, 0.15)], 0.5),
+            click(rate, &[(720.0, 1.0), (1440.0, 0.1)], 0.32),
+        ],
+        DrumKit::Cajon => {
+            let claves = |hz: f64, peak| ping(rate, 0.035, &[(hz, 1.0), (hz * 3.93, 0.08)], 0.0004, 0.009, peak);
+            [
+                cajon_bass(rate),
+                cajon_slap(rate),
+                shaker(rate, 0.070, 0.008, 0.022, 6500.0, 0x5a4d),
+                shaker(rate, 0.260, 0.025, 0.080, 6000.0, 0x5a4e),
+                claves(2200.0, 0.65),
+                claves(1750.0, 0.5),
+                claves(1350.0, 0.32),
+            ]
+        }
+        DrumKit::Latin => {
+            let clave = |hz: f64, peak| ping(rate, 0.030, &[(hz, 1.0), (hz * 2.76, 0.18)], 0.0003, 0.006, peak);
+            [
+                conga(rate),
+                bongo_slap(rate),
+                cabasa(rate, 0.070, 0.020, 0xcaba),
+                cabasa(rate, 0.240, 0.075, 0xcabb),
+                clave(2550.0, 0.65),
+                clave(2050.0, 0.5),
+                clave(1550.0, 0.32),
+            ]
+        }
+        DrumKit::Jazz => [
+            jazz_kick(rate),
+            brush(rate),
+            ride(rate, 0.30, 0.09, 0x71de),
+            ride(rate, 1.10, 0.40, 0x71df),
+            cross_stick(rate, 1400.0, 0.65),
+            cross_stick(rate, 1080.0, 0.5),
+            cross_stick(rate, 820.0, 0.32),
+        ],
+        DrumKit::Electronic => {
+            let blip = |hz: f64, peak| ping(rate, 0.030, &[(hz, 1.0), (hz * 3.0, 0.2), (hz * 5.0, 0.08)], 0.0002, 0.010, peak);
+            [
+                boom(rate),
+                clap(rate),
+                metal_hat(rate, 0.050, 0.013, 4.0, 0.08, 7500.0, 0.32),
+                metal_hat(rate, 0.350, 0.110, 4.0, 0.08, 7500.0, 0.32),
+                blip(2400.0, 0.65),
+                blip(1800.0, 0.5),
+                blip(1200.0, 0.32),
+            ]
+        }
+        DrumKit::Woodblock => [
+            log_drum(rate),
+            ping(rate, 0.120, &[(820.0, 1.0), (820.0 * 2.57, 0.35), (820.0 * 4.1, 0.12)], 0.0003, 0.028, 0.7),
+            rim_tap(rate, false),
+            rim_tap(rate, true),
+            metronome_tick(rate, 1900.0, 0.65),
+            metronome_tick(rate, 1450.0, 0.5),
+            metronome_tick(rate, 1050.0, 0.32),
+        ],
+        DrumKit::Tabla => [
+            baya(rate),
+            daya(rate),
+            manjira(rate, 0.060, 0.014, 0x3a41),
+            manjira(rate, 0.900, 0.320, 0x3a42),
+            ghungroo_tap(rate, 2600.0, 0.65),
+            ghungroo_tap(rate, 2100.0, 0.5),
+            ghungroo_tap(rate, 1600.0, 0.32),
+        ],
+        DrumKit::Djembe => [
+            djembe_bass(rate),
+            djembe_slap(rate),
+            shekere(rate, 0.080, 0.022, 2500.0, 0x5e4e),
+            shekere(rate, 0.300, 0.090, 6000.0, 0x5e4f),
+            agogo(rate, 1050.0, 0.65),
+            agogo(rate, 780.0, 0.5),
+            agogo(rate, 1320.0, 0.32),
+        ],
+        DrumKit::Darbuka => [
+            doum(rate),
+            tek(rate),
+            riq(rate, 0.070, 0.018, 0x41c0),
+            riq(rate, 0.550, 0.200, 0x41c1),
+            zills(rate, 3400.0, 0.65),
+            zills(rate, 2700.0, 0.5),
+            zills(rate, 2150.0, 0.32),
+        ],
+        DrumKit::Taiko => [
+            odaiko(rate),
+            shime(rate),
+            kane(rate, 0.070, 0.018, 0x4a4e),
+            kane(rate, 0.800, 0.280, 0x4a4f),
+            hyoshigi(rate, 2350.0, 0.65),
+            hyoshigi(rate, 1880.0, 0.5),
+            hyoshigi(rate, 1480.0, 0.32),
+        ],
+    }
+}
+
+/// A sine oscillator following the frequency curve `hz(t)` (phase-continuous).
+fn sweep(rate: u32, mut hz: impl FnMut(f64) -> f64) -> impl FnMut(f64) -> f64 {
+    let rf = rate as f64;
+    let mut phase = 0.0f64;
+    move |t| {
+        let s = phase.sin();
+        phase += 2.0 * PI * hz(t) / rf;
+        s
+    }
+}
+
+/// Inharmonic metal partials `(Hz, amplitude, decay factor)`, each a slightly
+/// detuned pair (the beating shimmer of hand-hammered bronze / brass).
+fn metal_partials(partials: &[(f64, f64, f64)], t: f64, rf: f64, decay: f64) -> f64 {
+    partials
+        .iter()
+        .map(|(f, a, k)| a * (sine(*f, t, rf) + 0.6 * sine(f * 1.0035, t, rf)) * (-t / (decay * k)).exp())
+        .sum()
+}
+
+/// Tabla baya (duggi): the wrist-heel bend 110 → 155 → 92 Hz plus the warm
+/// membrane overtone an octave up.
+fn baya(rate: u32) -> Vec<f32> {
+    // 92 Hz rest pitch, the 18 Hz strike excess fading fast, and the heel
+    // press: a smooth bump peaking (≈ +58 Hz) 60 ms in.
+    let bend = |t: f64| 92.0 + 18.0 * (-t / 0.05).exp() + 57.6 * (t / 0.06) * (1.0 - t / 0.06).exp();
+    let mut osc = sweep(rate, bend);
+    let mut over = sweep(rate, move |t| 2.0 * bend(t));
+    let mut seed = 0xba7a_u32;
+    let mut lp = Biquad::low_pass(400.0, 0.7, rate);
+    shape(rate, 0.60, 0.04, 0.88, move |t| {
+        let body = osc(t) * rise(t, 0.002) * (-t / 0.26).exp();
+        let warm = 0.22 * over(t) * (-t / 0.09).exp();
+        let palm = 0.35 * lp.run(lcg(&mut seed)) * (-t / 0.005).exp();
+        soft_clip(body + warm + palm, 1.2)
+    })
+}
+
+/// Tabla daya (na / tin): the tuned 330 Hz head with its syahi-weighted
+/// harmonics (660, 990 Hz) and a crisp finger-edge transient.
+fn daya(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0xda7a_u32;
+    let mut hp = Biquad::high_pass(3500.0, 0.7, rate);
+    shape(rate, 0.40, 0.03, 0.72, move |t| {
+        let head = sine(330.0, t, rf) * (-t / 0.14).exp()
+            + 0.55 * sine(660.0, t, rf) * (-t / 0.09).exp()
+            + 0.35 * sine(990.0, t, rf) * (-t / 0.06).exp();
+        let edge = 0.8 * hp.run(lcg(&mut seed)) * (-t / 0.0018).exp();
+        head * rise(t, 0.0006) + edge
+    })
+}
+
+/// Manjira brass hand cymbals: bright bell partials (3100, 4720, 6540,
+/// 8210 Hz) and a little high air; short = the damped `chik`.
+fn manjira(rate: u32, secs: f64, decay: f64, mut seed: u32) -> Vec<f32> {
+    const PARTIALS: [(f64, f64, f64); 4] =
+        [(3100.0, 1.0, 1.0), (4720.0, 0.8, 0.85), (6540.0, 0.55, 0.7), (8210.0, 0.4, 0.55)];
+    let rf = rate as f64;
+    let mut hp = Biquad::high_pass(6000.0, 0.7, rate);
+    shape(rate, secs, 0.01, 0.36, move |t| {
+        let bell = metal_partials(&PARTIALS, t, rf, decay);
+        let air = 0.3 * hp.run(lcg(&mut seed)) * (-t / (decay * 0.5)).exp();
+        (bell + air) * rise(t, 0.0004)
+    })
+}
+
+/// Ghungroo / dholak rim tap: a sharp tuned tap plus a tiny bell-jingle rattle.
+fn ghungroo_tap(rate: u32, hz: f64, peak: f32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0x6407_u32 ^ hz as u32;
+    let mut bp = Biquad::band_pass(6500.0, 1.5, rate);
+    shape(rate, 0.050, 0.005, peak, move |t| {
+        let tap = (sine(hz, t, rf) + 0.35 * sine(hz * 1.51, t, rf)) * (t / 0.0003).min(1.0) * (-t / 0.007).exp();
+        let jingle = 0.45 * bp.run(lcg(&mut seed)) * rise(t, 0.001) * (-t / 0.012).exp();
+        tap + jingle
+    })
+}
+
+/// Djembe bass: a deep 140 → 78 Hz palm thump with the 230 Hz woody shell.
+fn djembe_bass(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 140.0, 78.0, 0.028);
+    let mut seed = 0xd7e1_u32;
+    let mut lp = Biquad::low_pass(350.0, 0.7, rate);
+    shape(rate, 0.40, 0.03, 0.9, move |t| {
+        let body = osc(t) * (-t / 0.17).exp();
+        let shell = 0.3 * sine(230.0, t, rf) * (-t / 0.05).exp();
+        let palm = 0.55 * lp.run(lcg(&mut seed)) * (-t / 0.007).exp();
+        soft_clip(body + shell + palm, 1.3)
+    })
+}
+
+/// Djembe slap: a sharp 540 → 390 Hz cupped-finger crack with a bright skin burst.
+fn djembe_slap(rate: u32) -> Vec<f32> {
+    let mut osc = glide(rate, 540.0, 390.0, 0.009);
+    let mut seed = 0xd7e2_u32;
+    let mut hp = Biquad::high_pass(2500.0, 0.7, rate);
+    let mut bp = Biquad::band_pass(4200.0, 0.9, rate);
+    shape(rate, 0.18, 0.015, 0.74, move |t| {
+        let skin = 0.7 * osc(t) * (-t / 0.045).exp();
+        let crack = 1.3 * bp.run(hp.run(lcg(&mut seed))) * (-t / 0.012).exp();
+        skin + crack
+    })
+}
+
+/// Shekere: a beaded gourd, high-passed noise gated by random bead grains
+/// (`density` grains per second; open = a fuller, longer shake).
+fn shekere(rate: u32, secs: f64, decay: f64, density: f64, mut seed: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut hp = Biquad::high_pass(3500.0, 0.7, rate);
+    let mut bp = Biquad::band_pass(5200.0, 0.9, rate);
+    let fall = (-1.0 / (0.0015 * rf)).exp();
+    let chance = (density / rf).min(1.0);
+    let (mut env, mut gseed) = (1.0f64, seed ^ 0x5bd1);
+    shape(rate, secs, 0.01, 0.38, move |t| {
+        env *= fall;
+        if lcg(&mut gseed) * 0.5 + 0.5 < chance {
+            env = env.max(0.4 + 0.3 * (lcg(&mut gseed) + 1.0));
+        }
+        bp.run(hp.run(lcg(&mut seed))) * (0.25 + env) * rise(t, 0.002) * (-t / decay).exp()
+    })
+}
+
+/// Agogô bell: a bright metal tone with its inharmonic bell overtones.
+fn agogo(rate: u32, hz: f64, peak: f32) -> Vec<f32> {
+    let rf = rate as f64;
+    shape(rate, 0.14, 0.01, peak, move |t| {
+        let bell = sine(hz, t, rf) * (-t / 0.05).exp()
+            + 0.4 * sine(hz * 2.42, t, rf) * (-t / 0.03).exp()
+            + 0.18 * sine(hz * 3.96, t, rf) * (-t / 0.018).exp();
+        bell * (t / 0.0003).min(1.0)
+    })
+}
+
+/// Darbuka doum: a clean, warm 135 → 96 Hz goblet ring.
+fn doum(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 135.0, 96.0, 0.02);
+    let mut seed = 0xd0b1_u32;
+    let mut lp = Biquad::low_pass(600.0, 0.7, rate);
+    shape(rate, 0.55, 0.04, 0.88, move |t| {
+        let ring = osc(t) * rise(t, 0.0015) * (-t / 0.24).exp() + 0.15 * sine(192.0, t, rf) * (-t / 0.08).exp();
+        ring + 0.25 * lp.run(lcg(&mut seed)) * (-t / 0.004).exp()
+    })
+}
+
+/// Darbuka tek / ka: a tight 680 → 510 Hz finger-rim snap and an edge crack.
+fn tek(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 680.0, 510.0, 0.007);
+    let mut seed = 0x7e6b_u32;
+    let mut hp = Biquad::high_pass(5000.0, 0.7, rate);
+    shape(rate, 0.14, 0.012, 0.72, move |t| {
+        let snap = osc(t) * (-t / 0.03).exp() + 0.3 * sine(510.0 * 1.58, t, rf) * (-t / 0.018).exp();
+        snap * rise(t, 0.0004) + hp.run(lcg(&mut seed)) * (-t / 0.0015).exp()
+    })
+}
+
+/// Riq jingles: bright brass zills (4200, 5850, 7900 Hz) rattling over
+/// high-passed noise; open = the sustained shimmer.
+fn riq(rate: u32, secs: f64, decay: f64, mut seed: u32) -> Vec<f32> {
+    const PARTIALS: [(f64, f64, f64); 3] = [(4200.0, 1.0, 1.0), (5850.0, 0.75, 0.8), (7900.0, 0.5, 0.6)];
+    let rf = rate as f64;
+    let mut hp = Biquad::high_pass(5500.0, 0.8, rate);
+    let mut hp2 = Biquad::high_pass(5500.0, 0.8, rate);
+    shape(rate, secs, 0.01, 0.36, move |t| {
+        let zills = metal_partials(&PARTIALS, t, rf, decay) * (1.0 + 0.3 * (2.0 * PI * 90.0 * t).sin());
+        let hiss = 0.8 * hp2.run(hp.run(lcg(&mut seed))) * (-t / (decay * 0.7)).exp();
+        (0.7 * zills + hiss) * rise(t, 0.0005)
+    })
+}
+
+/// Finger cymbals (zills): a ringing bronze ping with its inharmonic partner.
+fn zills(rate: u32, hz: f64, peak: f32) -> Vec<f32> {
+    let rf = rate as f64;
+    shape(rate, 0.11, 0.01, peak, move |t| {
+        let ring = (sine(hz, t, rf) + 0.5 * sine(hz * 1.0045, t, rf)) * (-t / 0.035).exp()
+            + 0.3 * sine(hz * 2.17, t, rf) * (-t / 0.015).exp();
+        ring * (t / 0.0002).min(1.0)
+    })
+}
+
+/// Ōdaiko: a massive 95 → 48 Hz resonant body with a woody bachi impact.
+fn odaiko(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 95.0, 48.0, 0.07);
+    let mut seed = 0x0da1_u32;
+    let mut bp = Biquad::band_pass(1200.0, 1.2, rate);
+    let mut lp = Biquad::low_pass(300.0, 0.7, rate);
+    shape(rate, 1.00, 0.06, 0.92, move |t| {
+        let body = osc(t) * rise(t, 0.003) * (-t / 0.42).exp() + 0.25 * sine(48.0 * 1.59, t, rf) * (-t / 0.18).exp();
+        let n = lcg(&mut seed);
+        let bachi = 0.5 * bp.run(n) * (-t / 0.003).exp() + 0.4 * lp.run(n) * (-t / 0.01).exp();
+        soft_clip(body + bachi, 1.4)
+    })
+}
+
+/// Shime-daiko / fuchi: a tight 360 → 260 Hz skin with a sharp hardwood `ka` rim strike.
+fn shime(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 360.0, 260.0, 0.01);
+    let mut seed = 0x5141_u32;
+    let mut bp = Biquad::band_pass(3000.0, 1.0, rate);
+    shape(rate, 0.20, 0.015, 0.72, move |t| {
+        let skin = 0.7 * osc(t) * (-t / 0.06).exp();
+        let ka = (sine(1900.0, t, rf) + 0.6 * sine(3150.0, t, rf)) * (-t / 0.006).exp()
+            + 0.7 * bp.run(lcg(&mut seed)) * (-t / 0.002).exp();
+        (skin + 0.6 * ka) * rise(t, 0.0003)
+    })
+}
+
+/// Kane / chappa: a bronze gong-bell and small cymbals (1850, 2920, 4410 Hz).
+fn kane(rate: u32, secs: f64, decay: f64, mut seed: u32) -> Vec<f32> {
+    const PARTIALS: [(f64, f64, f64); 3] = [(1850.0, 1.0, 1.0), (2920.0, 0.7, 0.75), (4410.0, 0.45, 0.55)];
+    let rf = rate as f64;
+    let mut hp = Biquad::high_pass(7000.0, 0.7, rate);
+    shape(rate, secs, 0.012, 0.38, move |t| {
+        let bronze = metal_partials(&PARTIALS, t, rf, decay);
+        (bronze + 0.25 * hp.run(lcg(&mut seed)) * (-t / 0.004).exp()) * rise(t, 0.0005)
+    })
+}
+
+/// Hyōshigi: two hardwood clappers, a sharp dual-wood crack (the second
+/// block answering 1.2 ms later, a little lower).
+fn hyoshigi(rate: u32, hz: f64, peak: f32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0x4105_u32 ^ hz as u32;
+    let mut hp = Biquad::high_pass(4000.0, 0.7, rate);
+    let wood = move |t: f64, f: f64| {
+        if t < 0.0 {
+            return 0.0;
+        }
+        let tone = sine(f, t, rf) + 0.4 * sine(f * 2.62, t, rf) + 0.2 * sine(f * 4.1, t, rf);
+        tone * (t / 0.0002).min(1.0) * (-t / 0.006).exp()
+    };
+    shape(rate, 0.045, 0.004, peak, move |t| {
+        wood(t, hz) + 0.8 * wood(t - 0.0012, hz * 0.94) + 0.6 * hp.run(lcg(&mut seed)) * (-t / 0.0008).exp()
+    })
+}
+
+/// Cajón bass: 115 → 62 Hz box thump plus the 220 Hz box resonance.
+fn cajon_bass(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 115.0, 62.0, 0.03);
+    let mut seed = 0xca10_u32;
+    let mut thump = Biquad::low_pass(500.0, 0.7, rate);
+    shape(rate, 0.32, 0.02, 0.9, move |t| {
+        let body = osc(t) * (-t / 0.13).exp();
+        let boxy = 0.35 * sine(220.0, t, rf) * (-t / 0.045).exp();
+        let hit = 0.6 * thump.run(lcg(&mut seed)) * (-t / 0.006).exp();
+        soft_clip(body + boxy + hit, 1.4)
+    })
+}
+
+/// Cajón tapa slap: high-passed wire buzz plus the 340 Hz front plate.
+fn cajon_slap(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0xca11_u32;
+    let mut hp = Biquad::high_pass(2800.0, 0.7, rate);
+    let mut bp = Biquad::band_pass(5000.0, 0.8, rate);
+    shape(rate, 0.16, 0.015, 0.7, move |t| {
+        let wires = 1.4 * bp.run(hp.run(lcg(&mut seed))) * (-t / 0.04).exp();
+        let plate = 0.7 * sine(340.0, t, rf) * (-t / 0.028).exp() + 0.25 * sine(590.0, t, rf) * (-t / 0.016).exp();
+        wires + plate
+    })
+}
+
+/// Sand shaker: band-passed noise with a smooth shake `attack`.
+fn shaker(rate: u32, secs: f64, attack: f64, decay: f64, hz: f64, mut seed: u32) -> Vec<f32> {
+    let mut hp = Biquad::high_pass(3000.0, 0.7, rate);
+    let mut bp = Biquad::band_pass(hz, 1.1, rate);
+    shape(rate, secs, 0.01, 0.35, move |t| bp.run(hp.run(lcg(&mut seed))) * rise(t, attack) * (-t / decay).exp())
+}
+
+/// Conga tumba: an open 185 → 130 Hz membrane with its overtones and a slap.
+fn conga(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 185.0, 130.0, 0.018);
+    let mut seed = 0xc04a_u32;
+    let mut bp = Biquad::band_pass(1800.0, 1.0, rate);
+    shape(rate, 0.45, 0.03, 0.85, move |t| {
+        let body = osc(t) * (-t / 0.2).exp();
+        let modes = 0.3 * sine(130.0 * 1.59, t, rf) * (-t / 0.07).exp() + 0.12 * sine(130.0 * 2.14, t, rf) * (-t / 0.04).exp();
+        let slap = 0.5 * bp.run(lcg(&mut seed)) * (-t / 0.004).exp();
+        soft_clip(body + modes + slap, 1.2)
+    })
+}
+
+/// Bongo / timbale slap: 480 → 340 Hz head plus a metallic rim transient.
+fn bongo_slap(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 480.0, 340.0, 0.012);
+    let mut seed = 0xb046_u32;
+    let mut hp = Biquad::high_pass(3000.0, 0.7, rate);
+    shape(rate, 0.22, 0.02, 0.72, move |t| {
+        let body = 0.8 * osc(t) * (-t / 0.065).exp() + 0.25 * sine(340.0 * 1.59, t, rf) * (-t / 0.035).exp();
+        let rim = 0.9 * hp.run(lcg(&mut seed)) * (-t / 0.0025).exp()
+            + 0.35 * (sine(3900.0, t, rf) + 0.7 * sine(5300.0, t, rf)) * (-t / 0.009).exp();
+        body + rim
+    })
+}
+
+/// Cabasa / maraca rasp: high-passed noise in ~1.2 ms grains of random level.
+fn cabasa(rate: u32, secs: f64, decay: f64, mut seed: u32) -> Vec<f32> {
+    let mut hp = Biquad::high_pass(5000.0, 0.8, rate);
+    let mut hp2 = Biquad::high_pass(5000.0, 0.8, rate);
+    let grain = samples(0.0012, rate);
+    let (mut n, mut level, mut gseed) = (0usize, 1.0f64, seed ^ 0x9e37);
+    shape(rate, secs, 0.008, 0.38, move |t| {
+        if n.is_multiple_of(grain) {
+            level = 0.35 + 0.65 * lcg(&mut gseed).abs();
+        }
+        n += 1;
+        hp2.run(hp.run(lcg(&mut seed))) * level * rise(t, 0.003) * (-t / decay).exp()
+    })
+}
+
+/// Feathered jazz bass drum: 125 → 58 Hz with a soft, rounded attack.
+fn jazz_kick(rate: u32) -> Vec<f32> {
+    let mut osc = glide(rate, 125.0, 58.0, 0.05);
+    let mut seed = 0x1a22_u32;
+    let mut lp = Biquad::low_pass(250.0, 0.7, rate);
+    shape(rate, 0.42, 0.03, 0.85, move |t| {
+        let body = osc(t) * rise(t, 0.003) * (-t / 0.19).exp();
+        let felt = 0.4 * lp.run(lcg(&mut seed)) * rise(t, 0.002) * (-t / 0.012).exp();
+        soft_clip(body + felt, 1.1)
+    })
+}
+
+/// Wire-brush swish: a swelling band of soft noise over a gentle 195 Hz shell.
+fn brush(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0xb2a5_u32;
+    let mut hi = Biquad::band_pass(2400.0, 0.5, rate);
+    let mut lo = Biquad::band_pass(900.0, 0.6, rate);
+    shape(rate, 0.32, 0.03, 0.62, move |t| {
+        let n = lcg(&mut seed);
+        let air = (hi.run(n) + 0.6 * lo.run(n)) * rise(t, 0.014) * (-t / 0.085).exp();
+        1.5 * air + 0.3 * sine(195.0, t, rf) * rise(t, 0.002) * (-t / 0.05).exp()
+    })
+}
+
+/// Ride cymbal: inharmonic partials (620 / 1480 / 2940 / 4820 Hz) with a
+/// slow shimmer, airy sizzle and a stick tick.
+fn ride(rate: u32, secs: f64, decay: f64, mut seed: u32) -> Vec<f32> {
+    const PARTIALS: [(f64, f64, f64); 4] = [(620.0, 1.0, 1.0), (1480.0, 0.7, 0.8), (2940.0, 0.5, 0.6), (4820.0, 0.35, 0.45)];
+    let rf = rate as f64;
+    let mut sizzle = Biquad::high_pass(7000.0, 0.7, rate);
+    let mut tick = Biquad::high_pass(4000.0, 0.7, rate);
+    shape(rate, secs, 0.02, 0.4, move |t| {
+        let shimmer = 1.0 + 0.15 * (2.0 * PI * 5.5 * t).sin();
+        let ping: f64 = PARTIALS.iter().map(|(f, a, k)| a * sine(*f, t, rf) * (-t / (decay * k)).exp()).sum();
+        let n = lcg(&mut seed);
+        ping * shimmer + 0.35 * sizzle.run(n) * (-t / (decay * 0.8)).exp() + 0.6 * tick.run(n) * (-t / 0.002).exp()
+    })
+}
+
+/// Cross-stick rim click: a woody shell partial set plus a short noise snap.
+fn cross_stick(rate: u32, hz: f64, peak: f32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0xc7_u32 ^ hz as u32;
+    let mut bp = Biquad::band_pass(hz * 2.2, 1.2, rate);
+    shape(rate, 0.040, 0.004, peak, move |t| {
+        let tone = sine(hz, t, rf) + 0.5 * sine(hz * 1.63, t, rf) + 0.25 * sine(hz * 2.71, t, rf);
+        tone * rise(t, 0.0005) * (-t / 0.009).exp() + 0.5 * bp.run(lcg(&mut seed)) * (-t / 0.003).exp()
+    })
+}
+
+/// 808 boom: a long 160 → 44 Hz sub tail with a subtle click.
+fn boom(rate: u32) -> Vec<f32> {
+    let mut osc = glide(rate, 160.0, 44.0, 0.045);
+    let mut seed = 0x808_u32;
+    let mut hp = Biquad::high_pass(4000.0, 0.7, rate);
+    shape(rate, 0.70, 0.04, 0.92, move |t| {
+        soft_clip(osc(t) * (-t / 0.42).exp() + 0.25 * hp.run(lcg(&mut seed)) * (-t / 0.0015).exp(), 1.15)
+    })
+}
+
+/// 808 clap: three micro-bursts and a tail of band-passed noise over a
+/// punchy 210 Hz body.
+fn clap(rate: u32) -> Vec<f32> {
+    const TAPS: [f64; 3] = [0.0, 0.009, 0.018];
+    const TAIL: f64 = 0.027;
+    let rf = rate as f64;
+    let mut seed = 0xc1a9_u32;
+    let mut bp = Biquad::band_pass(1100.0, 0.9, rate);
+    shape(rate, 0.30, 0.02, 0.72, move |t| {
+        let bursts: f64 = TAPS.iter().filter(|d| t >= **d).map(|d| (-(t - d) / 0.0035).exp()).sum();
+        let tail = if t >= TAIL { (-(t - TAIL) / 0.075).exp() } else { 0.0 };
+        1.3 * bp.run(lcg(&mut seed)) * (bursts + tail) + 0.45 * sine(210.0, t, rf) * rise(t, 0.001) * (-t / 0.045).exp()
+    })
+}
+
+/// Log drum / low marimba: a 210 Hz woody bar (with its 4th partial) and a mallet.
+fn log_drum(rate: u32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut osc = glide(rate, 225.0, 210.0, 0.01);
+    let mut seed = 0x109_u32;
+    let mut lp = Biquad::low_pass(800.0, 0.7, rate);
+    shape(rate, 0.45, 0.03, 0.85, move |t| {
+        let bar = osc(t) * (-t / 0.16).exp() + 0.3 * sine(840.0, t, rf) * (-t / 0.03).exp()
+            + 0.15 * sine(210.0 * 2.76, t, rf) * (-t / 0.05).exp();
+        bar * rise(t, 0.0015) + 0.3 * lp.run(lcg(&mut seed)) * (-t / 0.004).exp()
+    })
+}
+
+/// Rim tap at 1650 Hz; `double`: a softer double tick (the open hat).
+fn rim_tap(rate: u32, double: bool) -> Vec<f32> {
+    let rf = rate as f64;
+    let tap = |t: f64| {
+        if t < 0.0 {
+            return 0.0;
+        }
+        (sine(1650.0, t, rf) + 0.3 * sine(1650.0 * 2.3, t, rf)) * (t / 0.0003).min(1.0) * (-t / 0.006).exp()
+    };
+    if double {
+        shape(rate, 0.14, 0.01, 0.28, |t| 0.8 * tap(t) + 0.6 * tap(t - 0.05))
+    } else {
+        shape(rate, 0.04, 0.004, 0.3, tap)
+    }
+}
+
+/// Mechanical metronome tick: a very short bright partial pair plus an escapement click.
+fn metronome_tick(rate: u32, hz: f64, peak: f32) -> Vec<f32> {
+    let rf = rate as f64;
+    let mut seed = 0x71c_u32 ^ hz as u32;
+    let mut hp = Biquad::high_pass(5000.0, 0.7, rate);
+    shape(rate, 0.030, 0.003, peak, move |t| {
+        (sine(hz, t, rf) + 0.3 * sine(hz * 2.4, t, rf)) * (t / 0.0002).min(1.0) * (-t / 0.0035).exp()
+            + 0.6 * hp.run(lcg(&mut seed)) * (-t / 0.0008).exp()
+    })
 }
 
 /// Strum direction / kind.
@@ -355,27 +1036,37 @@ pub fn strum(kind: Strum, freqs: &[f64], rate: u32) -> Vec<f32> {
 pub struct Bank {
     pub rate: u32,
     pub chord: Vec<f64>,
+    pub kit: DrumKit,
     pcm: [Arc<Vec<f32>>; 10],
 }
 
 impl Bank {
-    /// Render every sound at `rate` (strums over `chord`, low to high).
+    /// Render every sound at `rate` with the acoustic kit (strums over `chord`, low to high).
+    #[cfg(test)]
     pub fn new(rate: u32, chord: &[f64]) -> Self {
+        Self::build_with_kit(rate, DrumKit::Acoustic, chord)
+    }
+
+    /// Render every sound at `rate`: the drums of `kit`, the strums over
+    /// `chord_freqs` (low to high).
+    pub fn build_with_kit(rate: u32, kit: DrumKit, chord_freqs: &[f64]) -> Self {
+        let [k, s, h, ho, ca, c, cs] = kit_drums(rate, kit).map(Arc::new);
         let a = |v: Vec<f32>| Arc::new(v);
         Bank {
             rate,
-            chord: chord.to_vec(),
+            chord: chord_freqs.to_vec(),
+            kit,
             pcm: [
-                a(kick(rate)),
-                a(snare(rate)),
-                a(hat(rate, 0.040, 0.011)),
-                a(hat(rate, 0.260, 0.085)),
-                a(click(rate, &[(1500.0, 1.0), (2800.0, 0.6)], 0.65)),
-                a(click(rate, &[(1000.0, 1.0), (2000.0, 0.15)], 0.5)),
-                a(click(rate, &[(720.0, 1.0), (1440.0, 0.1)], 0.32)),
-                a(strum(Strum::Down, chord, rate)),
-                a(strum(Strum::Up, chord, rate)),
-                a(strum(Strum::Mute, chord, rate)),
+                k,
+                s,
+                h,
+                ho,
+                ca,
+                c,
+                cs,
+                a(strum(Strum::Down, chord_freqs, rate)),
+                a(strum(Strum::Up, chord_freqs, rate)),
+                a(strum(Strum::Mute, chord_freqs, rate)),
             ],
         }
     }
@@ -386,7 +1077,16 @@ impl Bank {
         pcm[Sound::StrumD.index()] = Arc::new(strum(Strum::Down, chord, self.rate));
         pcm[Sound::StrumU.index()] = Arc::new(strum(Strum::Up, chord, self.rate));
         pcm[Sound::StrumX.index()] = Arc::new(strum(Strum::Mute, chord, self.rate));
-        Bank { rate: self.rate, chord: chord.to_vec(), pcm }
+        Bank { rate: self.rate, chord: chord.to_vec(), kit: self.kit, pcm }
+    }
+
+    /// This bank with the drums re-rendered in `kit` (strums shared).
+    pub fn with_kit(&self, kit: DrumKit) -> Self {
+        let mut pcm = self.pcm.clone();
+        for (slot, x) in pcm.iter_mut().zip(kit_drums(self.rate, kit)) {
+            *slot = Arc::new(x);
+        }
+        Bank { rate: self.rate, chord: self.chord.clone(), kit, pcm }
     }
 
     pub fn get(&self, s: Sound) -> &Arc<Vec<f32>> {
@@ -484,6 +1184,8 @@ pub struct RhythmConfig {
     pub steps: Vec<Step>,
     pub mix: Mix,
     pub chord_freqs: Option<Vec<f64>>,
+    /// The drum kit; `None` keeps the current one (acoustic at first).
+    pub kit: Option<DrumKit>,
     pub ramp: Option<Ramp>,
 }
 
@@ -500,6 +1202,7 @@ pub struct RhythmUpdate {
     pub mutes: Option<[Option<bool>; 5]>,
     pub volumes: Option<([Option<f32>; 5], Option<f32>)>,
     pub chord_freqs: Option<Vec<f64>>,
+    pub kit: Option<DrumKit>,
     pub ramp: Option<Option<Ramp>>,
 }
 
@@ -509,6 +1212,7 @@ pub struct PreviewHit {
     pub sound: Sound,
     pub velocity: f32,
     pub chord_freqs: Option<Vec<f64>>,
+    pub kit: Option<DrumKit>,
 }
 
 fn bad<T>(msg: impl Into<String>) -> EResult<T> {
@@ -627,6 +1331,14 @@ fn parse_chord(v: &Value) -> EResult<Vec<f64>> {
         .collect()
 }
 
+fn parse_kit(v: &Value) -> EResult<DrumKit> {
+    let Value::String(s) = v else {
+        let names: Vec<&str> = DRUM_KITS.iter().map(|k| k.as_str()).collect();
+        return bad(format!("`kit` must be a string, one of {}", names.join(", ")));
+    };
+    DrumKit::parse(s).map_err(|m| EngineError::new(ErrorCode::BadRequest, m))
+}
+
 fn parse_ramp(v: &Value) -> EResult<Option<Ramp>> {
     match v {
         Value::Null => Ok(None),
@@ -665,6 +1377,7 @@ impl RhythmUpdate {
             mutes: present("mutes").map(parse_mutes).transpose()?,
             volumes: present("volumes").map(parse_volumes).transpose()?,
             chord_freqs: present("chord_freqs").map(parse_chord).transpose()?,
+            kit: present("kit").map(parse_kit).transpose()?,
             // `"ramp": null` clears, a missing ramp keeps it.
             ramp: p.get("ramp").map(parse_ramp).transpose()?,
         })
@@ -688,6 +1401,7 @@ impl RhythmConfig {
             steps: u.steps.ok_or_else(|| need("steps"))?,
             mix,
             chord_freqs: u.chord_freqs,
+            kit: u.kit,
             ramp: u.ramp.flatten(),
         })
     }
@@ -734,7 +1448,8 @@ impl PreviewHit {
             v => velocity(v, "velocity")?,
         };
         let chord_freqs = p.get("chord_freqs").filter(|v| !v.is_null()).map(parse_chord).transpose()?;
-        Ok(PreviewHit { sound, velocity, chord_freqs })
+        let kit = p.get("kit").filter(|v| !v.is_null()).map(parse_kit).transpose()?;
+        Ok(PreviewHit { sound, velocity, chord_freqs, kit })
     }
 }
 
@@ -1072,6 +1787,9 @@ impl RhythmState {
         c.mix.apply(&u);
         if let Some(v) = u.chord_freqs.take() {
             u.chord_freqs = c.chord_freqs.replace(v);
+        }
+        if u.kit.is_some() {
+            c.kit = u.kit;
         }
         if u.beats_per_bar.is_some() || u.subdivision.is_some() {
             c.beats_per_bar = u.beats_per_bar.unwrap_or(c.beats_per_bar);
@@ -1478,8 +2196,9 @@ impl Worker {
     }
 
     /// Open the output if needed (only with `open`) and make sure the bank
-    /// matches its rate and `chord`. `Ok(false)`: closed and not reopened.
-    fn ensure_ready(&mut self, chord: Option<&[f64]>, open: bool) -> EResult<bool> {
+    /// matches its rate, `chord` and `kit` (`None`: keep the current one).
+    /// `Ok(false)`: closed and not reopened.
+    fn ensure_ready(&mut self, chord: Option<&[f64]>, kit: Option<DrumKit>, open: bool) -> EResult<bool> {
         // An error reported before this request belongs to the old stream
         // (the sequencer, if any, was reported stopped).
         self.handle_stream_error();
@@ -1500,13 +2219,22 @@ impl Worker {
             (s.rate, s.bank().cloned())
         };
         // Rendered here, outside the lock: the audio callback keeps running.
-        let new_bank = match (&current, chord) {
-            (Some(b), None) if b.rate == rate => None,
-            (Some(b), Some(c)) if b.rate == rate && b.chord == c => None,
-            (Some(b), Some(c)) if b.rate == rate => Some(b.with_chord(c)),
-            (Some(b), None) => Some(Bank::new(rate, &b.chord)),
-            (None, c) => Some(Bank::new(rate, c.unwrap_or(&DEFAULT_CHORD))),
-            (_, Some(c)) => Some(Bank::new(rate, c)),
+        // Only what changed is re-rendered; the rest is shared with the old bank.
+        let new_bank = match current.as_deref() {
+            Some(b) if b.rate == rate => {
+                let chord = chord.filter(|c| *c != b.chord.as_slice());
+                match (chord, kit.filter(|k| *k != b.kit)) {
+                    (None, None) => None,
+                    (Some(c), None) => Some(b.with_chord(c)),
+                    (None, Some(k)) => Some(b.with_kit(k)),
+                    (Some(c), Some(k)) => Some(Bank::build_with_kit(rate, k, c)),
+                }
+            }
+            b => {
+                let chord = chord.or(b.map(|b| b.chord.as_slice())).unwrap_or(&DEFAULT_CHORD);
+                let kit = kit.or(b.map(|b| b.kit)).unwrap_or_default();
+                Some(Bank::build_with_kit(rate, kit, chord))
+            }
         };
         if let Some(b) = new_bank {
             let old = self.lock().set_bank(Arc::new(b));
@@ -1518,7 +2246,7 @@ impl Worker {
     }
 
     fn start(&mut self, cfg: RhythmConfig) -> EResult<Value> {
-        self.ensure_ready(cfg.chord_freqs.as_deref(), true)?;
+        self.ensure_ready(cfg.chord_freqs.as_deref(), cfg.kit, true)?;
         let reply = json!({"bpm": cfg.bpm, "total_steps": cfg.steps.len()});
         let old = self.lock().start(cfg);
         // Freed here, outside the audio lock.
@@ -1533,10 +2261,9 @@ impl Worker {
         if self.handle_stream_error() || !self.lock().is_playing() {
             return Ok(json!({"updated": false}));
         }
-        // New strums only for a running output (never reopened here).
-        if let Some(c) = &u.chord_freqs
-            && !self.ensure_ready(Some(c), false)?
-        {
+        // New strums / drums only for a running output (never reopened
+        // here); the replaced bank is retired, never dropped under the lock.
+        if (u.chord_freqs.is_some() || u.kit.is_some()) && !self.ensure_ready(u.chord_freqs.as_deref(), u.kit, false)? {
             return Ok(json!({"updated": false}));
         }
         let (updated, spent) = self.lock().update(u);
@@ -1546,7 +2273,7 @@ impl Worker {
     }
 
     fn preview(&mut self, p: PreviewHit) -> EResult<Value> {
-        self.ensure_ready(p.chord_freqs.as_deref(), true)?;
+        self.ensure_ready(p.chord_freqs.as_deref(), p.kit, true)?;
         self.lock().preview(p.sound, p.velocity);
         Ok(json!({"played": true}))
     }
@@ -1688,6 +2415,7 @@ pub mod tests {
             steps,
             mix: Mix::default(),
             chord_freqs: None,
+            kit: None,
             ramp: None,
         }
     }
@@ -2044,6 +2772,166 @@ pub mod tests {
     }
 
     #[test]
+    fn every_kit_synthesizes_distinct_finite_audible_drums() {
+        let drums = &SOUNDS[..DRUMS];
+        for rate in [8000, 44100, 48000] {
+            for kit in DRUM_KITS {
+                let b = Bank::build_with_kit(rate, kit, &DEFAULT_CHORD);
+                assert_eq!(b.kit, kit);
+                for &s in drums {
+                    let x = b.get(s);
+                    assert!(!x.is_empty() && x.len() <= rate as usize * 2, "{kit:?} {s:?} @ {rate}");
+                    assert!(x.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{kit:?} {s:?} @ {rate}");
+                    let peak = x.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+                    assert!(peak > 0.2 && peak <= 1.0, "{kit:?} {s:?} @ {rate}: peak {peak}");
+                    assert!(x.last().unwrap().abs() < 0.02, "{kit:?} {s:?} ends with a click");
+                }
+            }
+        }
+        // Every kit sounds different from every other, pad by pad.
+        let banks: Vec<Bank> = DRUM_KITS.iter().map(|k| Bank::build_with_kit(RATE, *k, &DEFAULT_CHORD)).collect();
+        let differs = |a: &[f32], b: &[f32]| {
+            a.len() != b.len() || a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max) > 0.05
+        };
+        for (i, a) in banks.iter().enumerate() {
+            for b in &banks[i + 1..] {
+                for &s in drums {
+                    assert!(differs(a.get(s), b.get(s)), "{:?} and {:?} share {s:?}", a.kit, b.kit);
+                }
+            }
+            // An open hat rings longer than a closed one in every kit.
+            assert!(a.get(Sound::HatOpen).len() > a.get(Sound::Hat).len(), "{:?}", a.kit);
+        }
+        // The acoustic kit is the classic bank.
+        let (acoustic, classic) = (&banks[0], Bank::new(RATE, &DEFAULT_CHORD));
+        for s in SOUNDS {
+            assert_eq!(acoustic.get(s).as_slice(), classic.get(s).as_slice(), "{s:?}");
+        }
+        // A kit change re-renders only the drums, a chord change only the strums.
+        let jazz = acoustic.with_kit(DrumKit::Jazz);
+        assert_eq!((jazz.kit, jazz.chord.as_slice()), (DrumKit::Jazz, &DEFAULT_CHORD[..]));
+        for s in SOUNDS {
+            assert_eq!(Arc::ptr_eq(acoustic.get(s), jazz.get(s)), s.is_strum(), "{s:?}");
+            assert_eq!(jazz.get(s).as_slice(), banks[3].get(s).as_slice(), "{s:?}");
+        }
+        let moved = jazz.with_chord(&[110.0, 164.81, 220.0]);
+        assert_eq!(moved.kit, DrumKit::Jazz);
+        for s in SOUNDS {
+            assert_eq!(Arc::ptr_eq(jazz.get(s), moved.get(s)), !s.is_strum(), "{s:?}");
+        }
+        // In every kit the open hat (jazz ride, manjira ring, riq shimmer,
+        // kane...) is choked cleanly by the closed one: a 10 ms fade, no jump.
+        for bank in banks {
+            let kit = bank.kit;
+            let mut st = RhythmState { rate: RATE, ..Default::default() };
+            st.set_bank(Arc::new(bank));
+            st.preview(Sound::HatOpen, 1.0);
+            let before = run(&mut st, 100, 100);
+            st.preview(Sound::Hat, 1.0);
+            assert!(st.voices.iter().any(|v| v.sound == Some(Sound::HatOpen) && v.fade.is_some()), "{kit:?}");
+            let y = run(&mut st, 4800, 512);
+            assert!(y.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{kit:?}");
+            assert!((y[0] - before[before.len() - 1]).abs() < 0.5, "{kit:?}: the choke jumps");
+            assert!(!st.voices.iter().any(|v| v.active() && v.sound == Some(Sound::HatOpen)), "{kit:?}");
+        }
+    }
+
+    #[test]
+    fn a_kit_swap_keeps_the_retired_bank_alive_while_its_drums_ring() {
+        let (out, _) = lines_out();
+        let (factory, _) = pump_factory(false, None);
+        let mut w = Worker::new(out, factory);
+        *w.lock() = state();
+        let old = w.lock().bank().unwrap().clone();
+        let old_hat = old.get(Sound::HatOpen).clone();
+        {
+            let mut s = w.state.lock().unwrap();
+            s.preview(Sound::HatOpen, 1.0);
+            s.preview(Sound::StrumD, 1.0);
+            s.render(100);
+            let new = Arc::new(old.with_kit(DrumKit::Electronic));
+            w.retired.extend(s.set_bank(new));
+            // The strum is shared with the new bank: only the open hat pins the old one.
+            assert!(s.uses_bank(&old));
+            // New hits play the new kit while the old hat rings on.
+            s.preview(Sound::Kick, 1.0);
+            let kick = s.voices.iter().find(|v| v.sound == Some(Sound::Kick)).unwrap();
+            assert!(!Arc::ptr_eq(kick.pcm.as_ref().unwrap(), old.get(Sound::Kick)));
+        }
+        drop(old);
+        w.poll();
+        assert_eq!(w.retired.len(), 1, "dropped while a voice plays it");
+        // Let the hat ring out (260 ms): only then is the old bank freed, on
+        // the rhythm thread, with no voice holding the last reference.
+        let _ = run(&mut w.lock(), RATE as usize / 2, 512);
+        w.poll();
+        assert!(w.retired.is_empty());
+        assert_eq!(Arc::strong_count(&old_hat), 1);
+    }
+
+    #[test]
+    fn rhythm_update_switches_the_kit_live_and_preview_uses_it() {
+        let (out, _) = lines_out();
+        let (factory, opens) = pump_factory(false, None);
+        let mut w = Worker::new(out, factory);
+        let mut cfg = config(240.0, 4, 2, vec![step("D", 1.0, 1.0, 1.0, 1.0); 8]);
+        cfg.kit = Some(DrumKit::Cajon);
+        w.start(cfg).unwrap();
+        let first = w.lock().bank().unwrap().clone();
+        assert_eq!(first.kit, DrumKit::Cajon);
+        std::thread::sleep(Duration::from_millis(40));
+        let before = w.lock().snapshot;
+        // Switch kits while playing: same position, new drums, strums shared.
+        let u = RhythmUpdate { kit: Some(DrumKit::Jazz), ..Default::default() };
+        assert_eq!(w.update(u).unwrap(), json!({"updated": true}));
+        let (bank, after, playing) = {
+            let s = w.lock();
+            (s.bank().unwrap().clone(), s.snapshot, s.is_playing())
+        };
+        assert!(playing && after.serial >= before.serial);
+        assert_eq!((bank.kit, bank.chord.as_slice()), (DrumKit::Jazz, &DEFAULT_CHORD[..]));
+        assert!(Arc::ptr_eq(first.get(Sound::StrumD), bank.get(Sound::StrumD)));
+        assert!(!Arc::ptr_eq(first.get(Sound::Kick), bank.get(Sound::Kick)));
+        // The old bank is retired (freed later by the poll), never dropped
+        // under the audio lock; the sequencer remembers the kit.
+        assert!(w.retired.iter().any(|b| Arc::ptr_eq(b, &first)));
+        assert_eq!(w.lock().seq.as_ref().unwrap().cfg.kit, Some(DrumKit::Jazz));
+        // The same kit again: nothing re-rendered.
+        let u = RhythmUpdate { kit: Some(DrumKit::Jazz), ..Default::default() };
+        assert_eq!(w.update(u).unwrap(), json!({"updated": true}));
+        assert!(Arc::ptr_eq(w.lock().bank().unwrap(), &bank));
+        // Kit and chord together: one fresh bank.
+        let u = RhythmUpdate { kit: Some(DrumKit::Latin), chord_freqs: Some(vec![110.0, 220.0]), ..Default::default() };
+        assert_eq!(w.update(u).unwrap(), json!({"updated": true}));
+        let b = w.lock().bank().unwrap().clone();
+        assert_eq!((b.kit, b.chord.as_slice()), (DrumKit::Latin, &[110.0, 220.0][..]));
+        drop(first);
+        // The poll frees retired banks once the voices let go (a stop fades
+        // them out in 10 ms).
+        let _ = w.lock().stop();
+        std::thread::sleep(Duration::from_millis(100));
+        w.poll();
+        assert!(w.retired.is_empty(), "{} retired banks left", w.retired.len());
+        // A preview switches the kit immediately (even when stopped), keeping the chord.
+        let p = PreviewHit { sound: Sound::Snare, velocity: 1.0, chord_freqs: None, kit: Some(DrumKit::Woodblock) };
+        assert_eq!(w.preview(p).unwrap(), json!({"played": true}));
+        let b = w.lock().bank().unwrap().clone();
+        assert_eq!((b.kit, b.chord.as_slice()), (DrumKit::Woodblock, &[110.0, 220.0][..]));
+        let snare = w.lock().voices.iter().find(|v| v.sound == Some(Sound::Snare)).and_then(|v| v.pcm.clone());
+        assert!(snare.is_some_and(|p| Arc::ptr_eq(&p, b.get(Sound::Snare))));
+        // A preview without a kit keeps it.
+        let p = PreviewHit { sound: Sound::Kick, velocity: 1.0, chord_freqs: None, kit: None };
+        w.preview(p).unwrap();
+        assert!(Arc::ptr_eq(w.lock().bank().unwrap(), &b));
+        // Stopped: a kit update is not applied (like a chord) and never reopens.
+        let u = RhythmUpdate { kit: Some(DrumKit::Electronic), ..Default::default() };
+        assert_eq!(w.update(u).unwrap(), json!({"updated": false}));
+        assert_eq!(w.lock().bank().unwrap().kit, DrumKit::Woodblock);
+        assert_eq!(opens.lock().unwrap().0, 1);
+        w.device.close();
+    }
+
+    #[test]
     fn an_update_reports_a_dead_stream_and_does_not_reopen() {
         let (out, lines) = lines_out();
         let (factory, opens) = pump_factory(false, None);
@@ -2165,7 +3053,39 @@ pub mod tests {
         assert_eq!(RhythmUpdate::from_params(&params(json!({}))).unwrap(), RhythmUpdate::default());
         // Preview hits.
         let p = PreviewHit::from_params(&params(json!({"kind": "strum_u", "chord_freqs": [196]}))).unwrap();
-        assert_eq!((p.sound, p.velocity, p.chord_freqs), (Sound::StrumU, 1.0, Some(vec![196.0])));
+        assert_eq!((p.sound, p.velocity, p.chord_freqs, p.kit), (Sound::StrumU, 1.0, Some(vec![196.0]), None));
+        let p = PreviewHit::from_params(&params(json!({"kind": "snare", "kit": "Jazz"}))).unwrap();
+        assert_eq!(p.kit, Some(DrumKit::Jazz));
+        let p = PreviewHit::from_params(&params(json!({"kind": "kick", "kit": "Taiko"}))).unwrap();
+        assert_eq!(p.kit, Some(DrumKit::Taiko));
+        assert!(PreviewHit::from_params(&params(json!({"kind": "snare", "kit": "theremin"}))).is_err());
+        // Kits: every name round-trips, empty is the default, unknown / non-string fail.
+        for k in DRUM_KITS {
+            assert_eq!(DrumKit::parse(k.as_str()), Ok(k));
+        }
+        assert_eq!(DrumKit::parse(""), Ok(DrumKit::Acoustic));
+        assert_eq!(DrumKit::default(), DrumKit::Acoustic);
+        assert_eq!(DRUM_KITS.len(), 10);
+        let world = [("tabla", DrumKit::Tabla), ("DJEMBE", DrumKit::Djembe), (" darbuka ", DrumKit::Darbuka), ("Taiko", DrumKit::Taiko)];
+        for (name, kit) in world {
+            assert_eq!(DrumKit::parse(name), Ok(kit), "{name}");
+        }
+        let e = DrumKit::parse("theremin").unwrap_err();
+        assert!(e.contains("theremin") && e.contains("electronic") && e.contains("taiko"), "{e}");
+        for v in [json!("kazoo"), json!(3), json!(["jazz"])] {
+            let mut p = params(ok.clone());
+            p.insert("kit".into(), v.clone());
+            let e = RhythmConfig::from_params(&p).unwrap_err();
+            assert_eq!(e.code, ErrorCode::BadRequest, "kit={v}");
+            assert!(e.message.contains("kit"), "{}", e.message);
+            assert!(RhythmUpdate::from_params(&p).is_err());
+        }
+        let mut p = params(ok.clone());
+        p.insert("kit".into(), json!("latin"));
+        assert_eq!(RhythmConfig::from_params(&p).unwrap().kit, Some(DrumKit::Latin));
+        assert_eq!(RhythmConfig::from_params(&params(ok.clone())).unwrap().kit, None);
+        let u = RhythmUpdate::from_params(&params(json!({"kit": "electronic"}))).unwrap();
+        assert_eq!(u.kit, Some(DrumKit::Electronic));
         assert!(PreviewHit::from_params(&params(json!({"kind": "gong"}))).is_err());
         assert!(PreviewHit::from_params(&params(json!({"kind": "kick", "velocity": 2}))).is_err());
         for s in SOUNDS {
@@ -2298,7 +3218,7 @@ pub mod tests {
         h.send(RhythmMsg::Update(json!(5), RhythmUpdate { bpm: Some(100.0), ..Default::default() }));
         assert_eq!(reply(&lines, 5)["updated"], json!(false));
         // A preview hit works while stopped (and with a new chord).
-        let p = PreviewHit { sound: Sound::StrumD, velocity: 0.8, chord_freqs: Some(vec![98.0, 146.8, 196.0]) };
+        let p = PreviewHit { sound: Sound::StrumD, velocity: 0.8, chord_freqs: Some(vec![98.0, 146.8, 196.0]), kit: None };
         h.send(RhythmMsg::Preview(json!(6), p));
         assert_eq!(reply(&lines, 6), json!({"id": 6, "ok": true, "played": true}));
         h.shutdown();
@@ -2329,7 +3249,7 @@ pub mod tests {
         let h = spawn(out, factory);
         h.send(RhythmMsg::Start(json!(1), config(120.0, 4, 1, vec![step("-", 1.0, 0.0, 0.0, 0.0)])));
         assert_eq!(reply(&lines, 1)["error"]["code"], json!("no_audio_device"));
-        h.send(RhythmMsg::Preview(json!(2), PreviewHit { sound: Sound::Kick, velocity: 1.0, chord_freqs: None }));
+        h.send(RhythmMsg::Preview(json!(2), PreviewHit { sound: Sound::Kick, velocity: 1.0, chord_freqs: None, kit: None }));
         assert_eq!(reply(&lines, 2)["error"]["code"], json!("no_audio_device"));
         h.shutdown();
     }

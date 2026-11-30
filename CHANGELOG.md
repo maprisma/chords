@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.2 (2026-11-30)
+
+- **10 selectable percussion instrument sound kits on Rhythm Practice (`engine/src/rhythm.rs`, `packages/maprisma_chords_core/lib/src/rhythm.dart`, `flutter_app/lib/rhythm_page.dart`, `model.dart`):**
+  - Synthesized 10 pure-Rust percussion kits (zero external samples): **Acoustic Kit**, **Cajón & Shaker**, **Latin Percussion** (Conga/Bongo/Cabasa/Clave), **Jazz Brushes & Ride**, **Electronic 808**, **Woodblock**, **Tabla & Manjira** (Baya pitch-bend, tuned Daya, Manjira hand cymbals), **Djembe & Shekere** (goblet bass/slap, gourd rattle, Agogô), **Darbuka & Riq** (Doum/Tek, tambourine zills), and **Taiko & Hyōshigi** (Ōdaiko, Shime-daiko rim, Kane, hardwood clappers).
+  - Live hot-swapping during playback (`rhythm_update(kit: ...)` with zero audio-thread drops), instant preview hit when stopped, per-preset persistence in `.rhythm.json`, smart defaults across the 14 built-in grooves (e.g. Jazz Brushes for *Take Five* 5/4, Latin for Bossa Nova & Reggae, Cajón for Campfire Folk, Darbuka for 7/8 Balkan, Electronic 808 for Funk 16ths), and full 8-language translations.
+
 ## 1.6.1 (2026-11-30)
 
 - **Hideable Practice timeline sidebar (`timeline_view.dart`, `model.dart`, `settings_store.dart`):**

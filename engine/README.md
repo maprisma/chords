@@ -89,10 +89,10 @@ Events (no id): `{"event":"…", …fields}`.
 | `tuner_stop` | – | `stopped`: `true` if the tuner ran (the microphone is closed when this answers), `false` otherwise |
 | `play_tone` | `hz` (25…2000, required), optional `instrument` (`"guitar"` \| `"violin"` \| `"bass"`, default `"guitar"`), `duration` (s, 0.2…5, default 2.2) | `hz`, `instrument`, `duration`. Works with or without a track and while the tuner runs; replaces a playing tone (10 ms fade). `busy` while a capture runs; `no_audio_device` without an output |
 | `stop_tone` | – | `stopped`: `true` if a tone was playing (it fades out in 10 ms), `false` otherwise |
-| `rhythm_start` | `bpm` (30…240), `beats_per_bar` (2…12), `subdivision` (steps per beat, 1…4), `steps` (1…192 × `{strum, kick, snare, hat, click, accent?, hat_open?}`), optional `beat_unit` (4 \| 8, default 4), `swing` (0…0.5, default 0), `count_in_bars` (0…2, default 0), `mutes`, `volumes`, `chord_freqs`, `ramp` (see *Rhythm trainer*) | `bpm`, `total_steps`. Starts (or restarts) the sequencer at bar 1 after the count-in, then sends `rhythm_tick` events. Pauses the song, stops a reference tone and the tuner. `busy` while a capture runs; `no_audio_device` without an output |
+| `rhythm_start` | `bpm` (30…240), `beats_per_bar` (2…12), `subdivision` (steps per beat, 1…4), `steps` (1…192 × `{strum, kick, snare, hat, click, accent?, hat_open?}`), optional `beat_unit` (4 \| 8, default 4), `swing` (0…0.5, default 0), `count_in_bars` (0…2, default 0), `mutes`, `volumes`, `chord_freqs`, `kit`, `ramp` (see *Rhythm trainer*) | `bpm`, `total_steps`. Starts (or restarts) the sequencer at bar 1 after the count-in, then sends `rhythm_tick` events. Pauses the song, stops a reference tone and the tuner. `busy` while a capture runs; `no_audio_device` without an output |
 | `rhythm_update` | any subset of the `rhythm_start` fields; `"ramp": null` clears the ramp | `updated`: `true` when the rhythm runs (changed live: the bar, beat and progress of the current step are kept), `false` when it is stopped (also when its output just failed: then `rhythm_stopped` is sent first and the output is not reopened) |
 | `rhythm_stop` | – | `stopped`: `true` if the rhythm was running (it fades out in 10 ms), `false` otherwise |
-| `rhythm_preview_hit` | `kind` (`kick` \| `snare` \| `hat` \| `hat_open` \| `click_accent` \| `click` \| `click_sub` \| `strum_d` \| `strum_u` \| `strum_x`), optional `velocity` (0…1, default 1), `chord_freqs` | `played: true`. One hit on the rhythm output, with or without a running rhythm. `busy` while a capture runs |
+| `rhythm_preview_hit` | `kind` (`kick` \| `snare` \| `hat` \| `hat_open` \| `click_accent` \| `click` \| `click_sub` \| `strum_d` \| `strum_u` \| `strum_x`), optional `velocity` (0…1, default 1), `chord_freqs`, `kit` | `played: true`. One hit on the rhythm output, with or without a running rhythm, in the given (then current) kit. `busy` while a capture runs |
 | `quit` | – | `{}`, then the process exits |
 
 The `beats`, `chords` and `sections` lists of `melody` / `band` hold at most 40 000 entries
@@ -286,19 +286,55 @@ thread, like the reference tone.
   channels plus `master`, 0…1; master default 0.9) apply to the following hits.
   `chord_freqs` (1…6 frequencies, 25…2000 Hz, low to high) is the strummed chord; the
   default is open E major, later requests without it keep the last chord.
+- **Drum kits:** `kit` (`"acoustic"` (default) \| `"cajon"` \| `"latin"` \| `"jazz"` \|
+  `"electronic"` \| `"woodblock"` \| `"tabla"` \| `"djembe"` \| `"darbuka"` \| `"taiko"`,
+  case-insensitive; `""` = acoustic) selects the sounds of
+  the kick, snare, hat and click pads; later requests without it keep the last kit, an
+  unknown name is `bad_request`. A new kit re-renders only the drums (the strums are
+  shared), a new chord only the strums; the replaced bank stays alive until no voice
+  plays it and is freed on the rhythm thread, so switching live (`rhythm_update`) or on
+  a preview hit never frees a buffer in the audio callback.
 - **Live update:** `rhythm_update` changes any field without a restart: the current step
   keeps its progress (a new tempo rescales the rest of the step), the bar keeps its place
   (a new metre or subdivision maps the position into the new grid).
 - **Sounds** (pure Rust, mono, rendered at the output rate on the rhythm thread when the
-  output opens; the strums again when `chord_freqs` change, never under the audio lock):
-  `kick` (sine with a 150 → 48 Hz pitch drop, 4 ms click transient, soft-clipped),
+  output opens; the strums again when `chord_freqs` change, the drums when `kit` changes,
+  never under the audio lock). Acoustic kit: `kick` (sine with a 150 → 48 Hz pitch drop, 4 ms click transient, soft-clipped),
   `snare` (190 / 330 Hz shell + band-passed noise), `hat` (40 ms) and `hat_open` (260 ms;
   choked by a closed hat): six 808-style square partials + noise, high-passed;
   `click_accent` (1500 + 2800 Hz), `click` (1000 Hz), `click_sub` (720 Hz): 22 ms woodblock
   bursts; `strum_d` (Karplus–Strong strings of `tone.rs`, low → high 9 ms apart),
   `strum_u` (high → low 7 ms apart, brighter, lighter on the bass strings), `strum_x`
   (heavily damped strings + pick transient). A new strum chokes the ringing one (10 ms
-  crossfade).
+  crossfade). The other kits (kick / snare / hat + hat_open / clicks, accent → sub):
+  - `cajon`: 115 → 62 Hz box bass + 220 Hz box resonance / high-passed wire buzz + 340 Hz
+    tapa slap / band-passed sand shaker with a smooth shake attack (open: longer swish) /
+    claves at 2200, 1750, 1350 Hz;
+  - `latin`: 185 → 130 Hz conga tumba / 480 → 340 Hz bongo-timbale slap + metallic rim /
+    granular high-passed cabasa rasp / clave at 2550, 2050, 1550 Hz;
+  - `jazz`: soft-attack 125 → 58 Hz bass drum / swelling wire-brush noise + 195 Hz shell /
+    ride cymbal (620, 1480, 2940, 4820 Hz partials + sizzle; the 1.1 s open ride is choked
+    by the closed ping) / cross-stick at 1400, 1080, 820 Hz;
+  - `electronic`: 160 → 44 Hz 808 sub boom + click / multi-tap clap + 210 Hz body / six
+    high square oscillators, high-passed / digital blips at 2400, 1800, 1200 Hz;
+  - `woodblock`: 210 Hz log drum / 820 Hz woodblock / 1650 Hz rim tap (open: a softer
+    double tick) / mechanical metronome tick at 1900, 1450, 1050 Hz;
+  - `tabla` (tabla & manjira): baya (duggi) bass with a 110 → 155 → 92 Hz wrist-heel bend
+    + warm octave overtone / daya (na / tin) 330 Hz + 660, 990 Hz syahi harmonics + finger-edge
+    transient / manjira brass hand cymbals (3100, 4720, 6540, 8210 Hz bell partials; closed:
+    damped `chik`, open: 0.9 s ring choked by the closed) / ghungroo-dholak rim tap at 2600,
+    2100, 1600 Hz;
+  - `djembe` (djembe & shekere): 140 → 78 Hz goblet palm bass + 230 Hz woody shell /
+    540 → 390 Hz cupped-finger slap + bright skin noise burst / shekere beaded-gourd rattle
+    (random bead grains; open: denser, fuller shake) / agogô bell at 1050, 780, 1320 Hz
+    with bell overtones;
+  - `darbuka` (darbuka & riq): clean 135 → 96 Hz doum / 680 → 510 Hz tek-ka finger-rim snap
+    + edge crack / riq jingles (4200, 5850, 7900 Hz zills + high-passed noise; open: sustained
+    shimmer choked by the closed) / finger cymbals (zills) at 3400, 2700, 2150 Hz;
+  - `taiko` (taiko & hyōshigi): 95 → 48 Hz ōdaiko body + woody bachi impact / 360 → 260 Hz
+    shime-daiko skin + hardwood `ka` rim strike / kane-chappa bronze (1850, 2920, 4410 Hz;
+    open: 0.8 s ring) / hyōshigi dual-wood clapper crack at 2350, 1880, 1480 Hz.
+  Partials at or above 0.45 × the output rate are left out (no aliasing at low rates).
 - **Mixing:** a fixed pool of 24 voices (a full pool steals the voice furthest along), a
   soft limiter above 0.8, front left/right only. The audio callback never allocates or
   frees: voices share the bank's sample buffers, a replaced bank is kept alive on the

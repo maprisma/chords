@@ -91,6 +91,9 @@ class TestEngine implements EngineBackend {
   /// Rhythm sequencer fake state.
   bool rhythmPlaying = false;
   double rhythmBpm = 120.0;
+  String? lastRhythmKit;
+  String? lastRhythmUpdateKit;
+  String? lastRhythmPreviewKit;
   String? failRhythmStart;
 
   void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.94, double rms = 0.14}) {
@@ -405,6 +408,7 @@ class TestEngine implements EngineBackend {
     Map<String, double>? volumes,
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
+    String? kit,
   }) async {
     calls.add('rhythm_start ${bpm.round()} $beatsPerBar/$beatUnit');
     if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
@@ -414,6 +418,7 @@ class TestEngine implements EngineBackend {
     playingToneHz = null;
     rhythmPlaying = true;
     rhythmBpm = bpm;
+    if (kit != null) lastRhythmKit = kit;
   }
 
   @override
@@ -429,9 +434,14 @@ class TestEngine implements EngineBackend {
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
     bool clearRamp = false,
+    String? kit,
   }) async {
     calls.add('rhythm_update');
     if (bpm != null) rhythmBpm = bpm;
+    if (kit != null) {
+      lastRhythmKit = kit;
+      lastRhythmUpdateKit = kit;
+    }
     return rhythmPlaying;
   }
 
@@ -446,8 +456,13 @@ class TestEngine implements EngineBackend {
     required String kind,
     double velocity = 0.85,
     List<double>? chordFreqs,
+    String? kit,
   }) async {
     calls.add('rhythm_preview_hit $kind');
+    if (kit != null) {
+      lastRhythmKit = kit;
+      lastRhythmPreviewKit = kit;
+    }
   }
 
   @override

@@ -2715,6 +2715,9 @@ class ChordsModel extends ChangeNotifier {
   int _rhythmSeq = 0;
   bool rhythmImportingWeb = false;
 
+  /// Active percussion sound kit identifier (`'acoustic'`, `'cajon'`, `'latin'`, `'jazz'`, `'electronic'`, `'woodblock'`, `'tabla'`, `'djembe'`, `'darbuka'`, `'taiko'`).
+  String get rhythmKit => activeRhythm.kit;
+
   /// Practice chord options for guitar strumming synthesis on the Rhythm page.
   static const rhythmChordChoices = <String>['Em', 'G', 'Am', 'C', 'D', 'A', 'E', 'Dm', 'Ebm'];
 
@@ -2853,6 +2856,7 @@ class ChordsModel extends ChangeNotifier {
         volumes: Map<String, double>.of(rhythmVolumes),
         chordFreqs: rhythmChordFreqs,
         ramp: _rhythmRampPayload,
+        kit: p.kit,
       );
       if (_disposed || seq != _rhythmSeq) {
         unawaited(_engine?.rhythmStop());
@@ -2912,6 +2916,7 @@ class ChordsModel extends ChangeNotifier {
     bool includeMutes = false,
     bool includeChord = false,
     bool includeRamp = false,
+    bool includeKit = false,
   }) async {
     if (!rhythmPlaying || _disposed) return;
     final p = activeRhythm;
@@ -2929,6 +2934,7 @@ class ChordsModel extends ChangeNotifier {
         chordFreqs: (full || includeChord) ? rhythmChordFreqs : null,
         ramp: (full || includeRamp) ? rampPayload : null,
         clearRamp: (full || includeRamp) && rampPayload == null,
+        kit: (full || includeKit) ? p.kit : null,
       );
       if (!ok && rhythmPlaying && !rhythmBusy && !_disposed) {
         rhythmPlaying = false;
@@ -2979,6 +2985,19 @@ class ChordsModel extends ChangeNotifier {
     rhythmChordName = chordName;
     notifyListeners();
     if (rhythmPlaying) unawaited(_pushRhythmUpdate(includeChord: true));
+  }
+
+  void setRhythmKit(String kit) {
+    final nextKit = RhythmKit.parse(kit).id;
+    if (activeRhythm.kit == nextKit) return;
+    activeRhythm = activeRhythm.copyWith(kit: nextKit);
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) {
+      unawaited(_pushRhythmUpdate(includeKit: true));
+    } else {
+      unawaited(previewRhythmHit('snare', kit: nextKit));
+    }
   }
 
   void toggleRhythmMute(String lane) {
@@ -3072,10 +3091,15 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  Future<void> previewRhythmHit(String kind, {double velocity = 0.85}) async {
+  Future<void> previewRhythmHit(String kind, {double velocity = 0.85, String? kit}) async {
     if (_disposed || !rhythmPreviewKinds.contains(kind)) return;
     try {
-      await engine.rhythmPreviewHit(kind: kind, velocity: velocity, chordFreqs: rhythmChordFreqs);
+      await engine.rhythmPreviewHit(
+        kind: kind,
+        velocity: velocity,
+        chordFreqs: rhythmChordFreqs,
+        kit: kit ?? activeRhythm.kit,
+      );
     } on Object {
       // ignore if audio unavailable
     }

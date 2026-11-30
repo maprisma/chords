@@ -654,6 +654,7 @@ abstract interface class EngineBackend {
     Map<String, double>? volumes,
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
+    String? kit,
   });
 
   /// Live hot-updates the running rhythm sequencer without losing phase.
@@ -670,6 +671,7 @@ abstract interface class EngineBackend {
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
     bool clearRamp = false,
+    String? kit,
   });
 
   /// Stops the rhythm sequencer with a click-free fade-out (idempotent).
@@ -680,6 +682,7 @@ abstract interface class EngineBackend {
     required String kind,
     double velocity = 0.85,
     List<double>? chordFreqs,
+    String? kit,
   });
 
   /// Requests graceful exit of the engine process.
@@ -1389,6 +1392,7 @@ final class EngineClient implements EngineBackend {
     Map<String, double>? volumes,
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
+    String? kit,
   }) async {
     if (!bpm.isFinite || bpm < rhythmBpmMin || bpm > rhythmBpmMax) {
       throw RangeError('bpm must be in $rhythmBpmMin..$rhythmBpmMax, got $bpm');
@@ -1423,6 +1427,7 @@ final class EngineClient implements EngineBackend {
       'volumes': ?volumes,
       'chord_freqs': ?chordFreqs,
       'ramp': ?ramp,
+      'kit': ?kit,
     });
   }
 
@@ -1439,6 +1444,7 @@ final class EngineClient implements EngineBackend {
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
     bool clearRamp = false,
+    String? kit,
   }) async {
     final params = <String, Object?>{};
     if (bpm != null) {
@@ -1480,6 +1486,7 @@ final class EngineClient implements EngineBackend {
     if (mutes != null) params['mutes'] = mutes;
     if (volumes != null) params['volumes'] = volumes;
     if (chordFreqs != null) params['chord_freqs'] = chordFreqs;
+    if (kit != null) params['kit'] = kit;
     if (clearRamp) {
       params['ramp'] = null;
     } else if (ramp != null) {
@@ -1500,6 +1507,7 @@ final class EngineClient implements EngineBackend {
     required String kind,
     double velocity = 0.85,
     List<double>? chordFreqs,
+    String? kit,
   }) async {
     if (!rhythmPreviewKinds.contains(kind)) {
       throw ArgumentError.value(kind, 'kind', 'must be one of $rhythmPreviewKinds');
@@ -1511,6 +1519,7 @@ final class EngineClient implements EngineBackend {
       'kind': kind,
       'velocity': velocity,
       'chord_freqs': ?chordFreqs,
+      'kit': ?kit,
     });
   }
 
@@ -1820,6 +1829,7 @@ final class FakeEngine implements EngineBackend {
   String? playingToneInstrument;
   bool rhythmPlaying = false;
   double rhythmBpm = 120.0;
+  String? lastRhythmKit;
   List<Map<String, Object?>> rhythmSteps = const [];
 
   void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.92, double rms = 0.12}) {
@@ -1947,6 +1957,7 @@ final class FakeEngine implements EngineBackend {
     Map<String, double>? volumes,
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
+    String? kit,
   }) async {
     _check('rhythm_start', {
       'bpm': bpm,
@@ -1960,6 +1971,7 @@ final class FakeEngine implements EngineBackend {
       'volumes': ?volumes,
       'chord_freqs': ?chordFreqs,
       'ramp': ?ramp,
+      'kit': ?kit,
     });
     if (capturing) {
       throw EngineError('busy', 'Another audio capture session is active');
@@ -1969,6 +1981,7 @@ final class FakeEngine implements EngineBackend {
     playingToneHz = null;
     rhythmPlaying = true;
     rhythmBpm = bpm;
+    if (kit != null) lastRhythmKit = kit;
     rhythmSteps = steps;
   }
 
@@ -1985,6 +1998,7 @@ final class FakeEngine implements EngineBackend {
     List<double>? chordFreqs,
     Map<String, Object?>? ramp,
     bool clearRamp = false,
+    String? kit,
   }) async {
     _check('rhythm_update', {
       'bpm': ?bpm,
@@ -1996,10 +2010,12 @@ final class FakeEngine implements EngineBackend {
       'mutes': ?mutes,
       'volumes': ?volumes,
       'chord_freqs': ?chordFreqs,
+      'kit': ?kit,
       if (clearRamp) 'ramp': null else 'ramp': ?ramp,
     });
     if (bpm != null) rhythmBpm = bpm;
     if (steps != null) rhythmSteps = steps;
+    if (kit != null) lastRhythmKit = kit;
     return rhythmPlaying;
   }
 
@@ -2014,12 +2030,15 @@ final class FakeEngine implements EngineBackend {
     required String kind,
     double velocity = 0.85,
     List<double>? chordFreqs,
+    String? kit,
   }) async {
     _check('rhythm_preview_hit', {
       'kind': kind,
       'velocity': velocity,
       'chord_freqs': ?chordFreqs,
+      'kit': ?kit,
     });
+    if (kit != null) lastRhythmKit = kit;
   }
 
   @override

@@ -112,6 +112,40 @@ enum RhythmSource {
   }
 }
 
+/// Selectable percussion instrument sound kit for a [RhythmPreset].
+enum RhythmKit {
+  acoustic('acoustic', 'Acoustic Kit'),
+  cajon('cajon', 'Cajón & Shaker'),
+  latin('latin', 'Latin Percussion'),
+  jazz('jazz', 'Jazz Brushes'),
+  electronic('electronic', 'Electronic 808'),
+  woodblock('woodblock', 'Woodblock'),
+  tabla('tabla', 'Tabla & Manjira'),
+  djembe('djembe', 'Djembe & Shekere'),
+  darbuka('darbuka', 'Darbuka & Riq'),
+  taiko('taiko', 'Taiko & Hyōshigi');
+
+  const RhythmKit(this.id, this.label);
+
+  /// Wire/JSON identifier (`'acoustic'`, `'cajon'`, `'latin'`, `'jazz'`, `'electronic'`, `'woodblock'`, `'tabla'`, `'djembe'`, `'darbuka'`, `'taiko'`).
+  final String id;
+
+  /// English UI label / translation key.
+  final String label;
+
+  static RhythmKit? tryParse(Object? raw) {
+    if (raw is RhythmKit) return raw;
+    if (raw is! String) return null;
+    final low = raw.trim().toLowerCase();
+    for (final v in values) {
+      if (v.id == low) return v;
+    }
+    return null;
+  }
+
+  static RhythmKit parse(Object? raw) => tryParse(raw) ?? RhythmKit.acoustic;
+}
+
 /// Guitar strumming stroke on one rhythmic step.
 enum StrumStroke {
   rest('-'),
@@ -283,6 +317,7 @@ final class RhythmPreset {
     String? sourceSongId,
     String? sourceUrl,
     String style = 'other',
+    String kit = 'acoustic',
     List<String> tags = const [],
     bool favourite = false,
     required double bpm,
@@ -329,6 +364,7 @@ final class RhythmPreset {
       sourceSongId: sourceSongId,
       sourceUrl: sourceUrl,
       style: style,
+      kit: RhythmKit.parse(kit).id,
       tags: List<String>.unmodifiable(tags),
       favourite: favourite,
       bpm: bpm,
@@ -351,6 +387,7 @@ final class RhythmPreset {
     required this.sourceSongId,
     required this.sourceUrl,
     required this.style,
+    required this.kit,
     required this.tags,
     required this.favourite,
     required this.bpm,
@@ -371,6 +408,7 @@ final class RhythmPreset {
   final String? sourceSongId;
   final String? sourceUrl;
   final String style;
+  final String kit;
   final List<String> tags;
   final bool favourite;
   final double bpm;
@@ -422,6 +460,7 @@ final class RhythmPreset {
     String? sourceUrl,
     bool clearSourceUrl = false,
     String? style,
+    String? kit,
     List<String>? tags,
     bool? favourite,
     double? bpm,
@@ -465,6 +504,7 @@ final class RhythmPreset {
       sourceSongId: clearSourceSongId ? null : (sourceSongId ?? this.sourceSongId),
       sourceUrl: clearSourceUrl ? null : (sourceUrl ?? this.sourceUrl),
       style: style ?? this.style,
+      kit: kit ?? this.kit,
       tags: tags ?? this.tags,
       favourite: favourite ?? this.favourite,
       bpm: nextBpm,
@@ -488,6 +528,7 @@ final class RhythmPreset {
     if (sourceSongId != null) 'source_song_id': sourceSongId,
     if (sourceUrl != null) 'source_url': sourceUrl,
     'style': style,
+    'kit': kit,
     'tags': tags,
     'favourite': favourite,
     'bpm': _round2(bpm),
@@ -539,6 +580,11 @@ final class RhythmPreset {
     final rawStyle = json['style'];
     if (rawStyle != null && rawStyle is! String) {
       throw FormatException('Invalid RhythmPreset style: $rawStyle');
+    }
+
+    final rawKit = json['kit'];
+    if (rawKit != null && rawKit is! String) {
+      throw FormatException('Invalid RhythmPreset kit: $rawKit');
     }
 
     final rawTags = json['tags'];
@@ -632,6 +678,7 @@ final class RhythmPreset {
       sourceSongId: (rawSongId as String?)?.trim().isEmpty == true ? null : rawSongId,
       sourceUrl: (rawUrl as String?)?.trim().isEmpty == true ? null : rawUrl,
       style: normalizeStyle(rawStyle) ?? 'other',
+      kit: RhythmKit.parse(rawKit).id,
       tags: tags,
       favourite: (rawFav as bool?) ?? false,
       bpm: bpm,
@@ -657,6 +704,7 @@ final class RhythmPreset {
         sourceSongId != other.sourceSongId ||
         sourceUrl != other.sourceUrl ||
         style != other.style ||
+        kit != other.kit ||
         favourite != other.favourite ||
         bpm != other.bpm ||
         beatsPerBar != other.beatsPerBar ||
@@ -688,6 +736,7 @@ final class RhythmPreset {
     sourceSongId,
     sourceUrl,
     style,
+    kit,
     favourite,
     bpm,
     beatsPerBar,
@@ -746,6 +795,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Driving 4/4 rock beat with steady eighth-note hi-hat, kick on 1 & 3+, and crisp backbeat on 2 & 4.',
     source: RhythmSource.builtin,
     style: 'rock',
+    kit: 'acoustic',
     tags: const ['4/4', 'rock', 'backbeat', 'beginner'],
     bpm: 112,
     beatsPerBar: 4,
@@ -770,6 +820,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'The iconic acoustic campfire strumming pattern (D - D U - U D U) with warm acoustic pulse.',
     source: RhythmSource.builtin,
     style: 'folk',
+    kit: 'cajon',
     tags: const ['4/4', 'folk', 'campfire', 'acoustic', 'beginner'],
     bpm: 100,
     beatsPerBar: 4,
@@ -794,6 +845,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Spacious slow 4/4 pop ballad groove with gentle eighth-note motion and lyrical backbeat.',
     source: RhythmSource.builtin,
     style: 'pop',
+    kit: 'acoustic',
     tags: const ['4/4', 'pop', 'ballad', 'slow'],
     bpm: 82,
     beatsPerBar: 4,
@@ -818,6 +870,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Classic 12-bar triplet shuffle groove with swung eighth notes, crisp backbeat, and percussive chucks.',
     source: RhythmSource.builtin,
     style: 'blues',
+    kit: 'acoustic',
     tags: const ['4/4', 'blues', 'shuffle', 'swing'],
     bpm: 96,
     beatsPerBar: 4,
@@ -842,6 +895,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Iconic 5/4 jazz groove in 3+2 grouping (accents on beats 1 & 4) with swung ride and syncopated comping.',
     source: RhythmSource.builtin,
     style: 'jazz',
+    kit: 'jazz',
     tags: const ['5/4', 'odd-meter', 'jazz', 'swing', 'take-five'],
     bpm: 170,
     beatsPerBar: 5,
@@ -866,6 +920,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Classic jazz swing ride pattern (spang-a-lang) with feathered kick, 2 & 4 chick, and Freddie Green comping.',
     source: RhythmSource.builtin,
     style: 'jazz',
+    kit: 'jazz',
     tags: const ['4/4', 'jazz', 'swing', 'ride'],
     bpm: 132,
     beatsPerBar: 4,
@@ -890,6 +945,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Traditional 3/4 waltz feel (boom-chick-chick) with strong beat 1 and light beats 2 & 3.',
     source: RhythmSource.builtin,
     style: 'folk',
+    kit: 'acoustic',
     tags: const ['3/4', 'waltz', 'folk', 'acoustic'],
     bpm: 108,
     beatsPerBar: 3,
@@ -914,6 +970,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Compound 6/8 feel (1-2-3 4-5-6) with accents on beats 1 & 4, great for Celtic folk and slow rock ballads.',
     source: RhythmSource.builtin,
     style: 'folk',
+    kit: 'acoustic',
     tags: const ['6/8', 'compound', 'folk', 'irish', 'ballad'],
     bpm: 138,
     beatsPerBar: 6,
@@ -938,6 +995,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Roots reggae one-drop groove with kick & rimshot on beat 3 and choppy guitar skank upstrokes on the off-beats.',
     source: RhythmSource.builtin,
     style: 'reggae',
+    kit: 'latin',
     tags: const ['4/4', 'reggae', 'one-drop', 'skank'],
     bpm: 84,
     beatsPerBar: 4,
@@ -962,6 +1020,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Authentic two-bar Brazilian bossa nova with surdo bass pulse and syncopated cross-stick clave.',
     source: RhythmSource.builtin,
     style: 'latin',
+    kit: 'latin',
     tags: const ['4/4', 'latin', 'bossa-nova', 'clave', 'syncopated'],
     bpm: 128,
     beatsPerBar: 4,
@@ -987,6 +1046,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Tight sixteenth-note funk pocket with ghosted snare, syncopated kick, and crisp muted X guitar chucks.',
     source: RhythmSource.builtin,
     style: 'funk',
+    kit: 'electronic',
     tags: const ['4/4', 'funk', '16th', 'groove', 'chucks'],
     bpm: 102,
     beatsPerBar: 4,
@@ -1012,6 +1072,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Classic country train beat with alternating bass-kick on 1 & 3 and snappy brushed snare chick on 2 & 4.',
     source: RhythmSource.builtin,
     style: 'country',
+    kit: 'cajon',
     tags: const ['4/4', 'country', 'train-beat', 'boom-chick'],
     bpm: 118,
     beatsPerBar: 4,
@@ -1036,6 +1097,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Balkan Rachenitsa 7/8 dance groove in 2+2+3 grouping (accents on 1, 3 & 5) with pulsing percussion.',
     source: RhythmSource.builtin,
     style: 'world',
+    kit: 'darbuka',
     tags: const ['7/8', 'odd-meter', 'balkan', 'world', 'folk'],
     bpm: 156,
     beatsPerBar: 7,
@@ -1060,6 +1122,7 @@ final List<RhythmPreset> builtInRhythmPresets = List<RhythmPreset>.unmodifiable(
     description: 'Warm singer-songwriter acoustic pulse with soft rim backbeat and airy eighth-note strum motion.',
     source: RhythmSource.builtin,
     style: 'acoustic',
+    kit: 'cajon',
     tags: const ['4/4', 'acoustic', 'singer-songwriter', 'gentle'],
     bpm: 92,
     beatsPerBar: 4,

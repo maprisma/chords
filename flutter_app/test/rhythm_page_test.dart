@@ -67,6 +67,7 @@ void main() {
       expect(find.byKey(const ValueKey('rhythm-sequencer')), findsOneWidget);
       expect(find.byKey(const ValueKey('rhythm-preset-dropdown')), findsOneWidget);
       expect(find.byKey(const ValueKey('rhythm-meter-dropdown')), findsOneWidget);
+      expect(find.byKey(const ValueKey('rhythm-kit-dropdown')), findsOneWidget);
 
       // Expand Speed Trainer controls too and verify still zero overflow.
       await tester.ensureVisible(find.byKey(const ValueKey('rhythm-ramp-toggle')));
@@ -284,6 +285,144 @@ void main() {
     await tester.pumpAndSettle();
     expect(m.activeRhythm.source, RhythmSource.song);
     expect(m.activeRhythm.name, contains('Groove Song'));
+  });
+
+  testWidgets('Percussion kit dropdown previews when stopped and live-updates when playing', (tester) async {
+    final engine = TestEngine();
+    final res = await _pumpRhythmPage(tester, engine: engine);
+    final m = res.model;
+
+    // Basic Rock defaults to 'acoustic'.
+    expect(m.rhythmKit, 'acoustic');
+    expect(find.byKey(const ValueKey('rhythm-kit-dropdown')), findsOneWidget);
+
+    // Selecting 'Cajón & Shaker' while stopped updates model and previews a snare hit with 'cajon'.
+    await tester.tap(find.byKey(const ValueKey('rhythm-kit-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cajón & Shaker').last);
+    await tester.pumpAndSettle();
+
+    expect(m.rhythmKit, 'cajon');
+    expect(m.activeRhythm.kit, 'cajon');
+    expect(m.rhythmDirty, isTrue);
+    expect(engine.calls, contains('rhythm_preview_hit snare'));
+    expect(engine.lastRhythmPreviewKit, 'cajon');
+
+    // Starting playback forwards the active kit ('cajon') to rhythmStart.
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('rhythm-play-btn')));
+    await tester.pumpAndSettle();
+    expect(m.rhythmPlaying, isTrue);
+    expect(engine.lastRhythmKit, 'cajon');
+
+    // Switching to 'Jazz Brushes' while playing live-updates via rhythmUpdate(kit: 'jazz').
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('rhythm-kit-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Jazz Brushes').last);
+    await tester.pumpAndSettle();
+
+    expect(m.rhythmKit, 'jazz');
+    expect(engine.calls, contains('rhythm_update'));
+    expect(engine.calls, isNot(contains('rhythm_preview_hit snare')));
+    expect(engine.lastRhythmUpdateKit, 'jazz');
+
+    // Switching to 'Electronic 808' while playing live-updates via rhythmUpdate(kit: 'electronic').
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('rhythm-kit-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Electronic 808').last);
+    await tester.pumpAndSettle();
+
+    expect(m.rhythmKit, 'electronic');
+    expect(engine.calls, contains('rhythm_update'));
+    expect(engine.lastRhythmUpdateKit, 'electronic');
+
+    // Switching preset to Bossa Nova Groove while playing carries its smart default kit ('latin').
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('rhythm-preset-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Bossa Nova Groove').last);
+    await tester.pumpAndSettle();
+
+    expect(m.rhythmKit, 'latin');
+    expect(engine.calls, contains('rhythm_update'));
+    expect(engine.lastRhythmUpdateKit, 'latin');
+
+    // Switching to 'Tabla & Manjira' updates model.rhythmKit to 'tabla' cleanly.
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('rhythm-kit-dropdown')));
+    await tester.pumpAndSettle();
+    for (final kit in RhythmKit.values) {
+      expect(find.text(kit.label), findsWidgets, reason: 'Dropdown lists ${kit.id}');
+    }
+    await tester.tap(find.text('Tabla & Manjira').last);
+    await tester.pumpAndSettle();
+
+    expect(m.rhythmKit, 'tabla');
+    expect(m.activeRhythm.kit, 'tabla');
+    expect(engine.calls, contains('rhythm_update'));
+    expect(engine.lastRhythmUpdateKit, 'tabla');
+
+    // Switching preset to Odd 7/8 Groove carries its default 'darbuka' kit.
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('rhythm-preset-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Odd 7/8 Groove').last);
+    await tester.pumpAndSettle();
+
+    expect(m.rhythmKit, 'darbuka');
+    expect(engine.calls, contains('rhythm_update'));
+    expect(engine.lastRhythmUpdateKit, 'darbuka');
+  });
+
+  testWidgets('All 10 percussion kits render without overflow at narrow and wide sizes', (tester) async {
+    for (final sz in const [Size(540, 420), Size(1440, 900)]) {
+      final res = await _pumpRhythmPage(tester, size: sz);
+      final m = res.model;
+
+      // Verify the dropdown exposes all 10 RhythmKit values.
+      final dropdown = tester.widget<DropdownButton<RhythmKit>>(
+        find.byKey(const ValueKey('rhythm-kit-dropdown')),
+      );
+      expect(dropdown.items?.map((i) => i.value).toList(), RhythmKit.values);
+      expect(dropdown.items?.length, 10);
+
+      // Verify opening the dropdown renders without overflow at this window size.
+      await tester.ensureVisible(find.byKey(const ValueKey('rhythm-kit-dropdown')));
+      await tester.tap(find.byKey(const ValueKey('rhythm-kit-dropdown')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'No overflow opening kit dropdown at $sz');
+
+      if (sz.height >= 700) {
+        for (final kit in RhythmKit.values) {
+          expect(find.text(kit.label), findsWidgets, reason: 'Kit ${kit.id} visible at $sz');
+        }
+      } else {
+        // At short 420px height the 10-item menu scrolls; scroll to the bottom item.
+        await tester.scrollUntilVisible(
+          find.text('Taiko & Hyōshigi'),
+          120,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'No overflow scrolling kit menu at $sz');
+      }
+
+      // Select 'Taiko & Hyōshigi' and verify zero overflow.
+      await tester.tap(find.text('Taiko & Hyōshigi').last);
+      await tester.pumpAndSettle();
+      expect(m.rhythmKit, 'taiko');
+      expect(tester.takeException(), isNull, reason: 'No overflow with taiko selected at $sz');
+
+      // Cycle through all 10 kits at this window size and confirm zero overflow.
+      for (final kit in RhythmKit.values) {
+        m.setRhythmKit(kit.id);
+        await tester.pumpAndSettle();
+        expect(m.rhythmKit, kit.id);
+        expect(tester.takeException(), isNull, reason: 'No overflow with ${kit.id} selected at $sz');
+      }
+    }
   });
 
   testWidgets('Web Rhythm Packs dialog auditions, installs curated pack, and imports .rhythm.json file', (tester) async {

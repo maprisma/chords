@@ -31,6 +31,38 @@ void main() {
       expect(StrumStroke.tryParse('Z'), isNull);
     });
 
+    test('RhythmKit parses all 10 kits and defaults safely to acoustic', () {
+      expect(RhythmKit.values.length, 10);
+      expect(
+        RhythmKit.values.map((k) => (k.id, k.label)).toList(),
+        [
+          ('acoustic', 'Acoustic Kit'),
+          ('cajon', 'Cajón & Shaker'),
+          ('latin', 'Latin Percussion'),
+          ('jazz', 'Jazz Brushes'),
+          ('electronic', 'Electronic 808'),
+          ('woodblock', 'Woodblock'),
+          ('tabla', 'Tabla & Manjira'),
+          ('djembe', 'Djembe & Shekere'),
+          ('darbuka', 'Darbuka & Riq'),
+          ('taiko', 'Taiko & Hyōshigi'),
+        ],
+      );
+
+      for (final kit in RhythmKit.values) {
+        expect(RhythmKit.tryParse(kit.id), kit);
+        expect(RhythmKit.tryParse(' ${kit.id.toUpperCase()} '), kit);
+        expect(RhythmKit.tryParse(kit), kit);
+        expect(RhythmKit.parse(kit.id), kit);
+      }
+      expect(RhythmKit.tryParse('unknown'), isNull);
+      expect(RhythmKit.tryParse(null), isNull);
+      expect(RhythmKit.tryParse(42), isNull);
+      expect(RhythmKit.parse('unknown'), RhythmKit.acoustic);
+      expect(RhythmKit.parse(null), RhythmKit.acoustic);
+      expect(RhythmKit.parse(42), RhythmKit.acoustic);
+    });
+
     test('RhythmStep clamps velocities in Dart constructor and validates strictly in fromJson', () {
       final clamped = RhythmStep(
         strum: StrumStroke.down,
@@ -167,6 +199,27 @@ void main() {
       expect(bossa.bars, 2);
       expect(bossa.steps.length, 16);
       expect(bossa.strumSummary.contains(' | '), isTrue);
+
+      // Verify smart default percussion kits on all 14 built-in presets.
+      const expectedKits = {
+        'builtin_basic_rock': 'acoustic',
+        'builtin_campfire_folk': 'cajon',
+        'builtin_pop_ballad': 'acoustic',
+        'builtin_blues_shuffle': 'acoustic',
+        'builtin_take_five_5_4': 'jazz',
+        'builtin_jazz_swing': 'jazz',
+        'builtin_waltz_3_4': 'acoustic',
+        'builtin_irish_6_8': 'acoustic',
+        'builtin_reggae_skank': 'latin',
+        'builtin_bossa_nova': 'latin',
+        'builtin_funk_16th': 'electronic',
+        'builtin_country_boom_chick': 'cajon',
+        'builtin_balkan_7_8': 'darbuka',
+        'builtin_acoustic_arpeggio': 'cajon',
+      };
+      for (final entry in expectedKits.entries) {
+        expect(byId(entry.key).kit, entry.value, reason: entry.key);
+      }
     });
 
     test('curated web packs contain valid presets and HTTPS URLs', () {
@@ -207,6 +260,69 @@ void main() {
         () => RhythmPreset.fromJson({...validJson(), 'steps': <Object?>[]}),
         throwsFormatException,
       );
+      expect(
+        () => RhythmPreset.fromJson({...validJson(), 'kit': 99}),
+        throwsFormatException,
+      );
+    });
+
+    test('RhythmPreset.kit round-trips all 10 kits in JSON, normalizes values, and defaults when omitted', () {
+      final base = builtInRhythmPresets.first;
+      for (final kit in RhythmKit.values) {
+        final withKit = base.copyWith(kit: kit.id.toUpperCase());
+        expect(withKit.kit, kit.id, reason: 'Normalized kit id for ${kit.name}');
+        final json = withKit.toJson();
+        expect(json['kit'], kit.id);
+        final decoded = RhythmPreset.fromJson(json);
+        expect(decoded.kit, kit.id);
+        expect(decoded, withKit);
+      }
+
+      final withWoodblock = base.copyWith(kit: 'WOODBLOCK');
+      expect(withWoodblock.kit, 'woodblock');
+      expect(withWoodblock, isNot(base));
+      expect(withWoodblock.hashCode, isNot(base.hashCode));
+
+      final json = withWoodblock.toJson();
+      // Backward compatibility: legacy JSON without `kit` defaults to 'acoustic'.
+      final legacy = Map<String, Object?>.of(json)..remove('kit');
+      final fromLegacy = RhythmPreset.fromJson(legacy);
+      expect(fromLegacy.kit, 'acoustic');
+
+      // Unknown string kit falls back safely to 'acoustic'.
+      final fromUnknown = RhythmPreset.fromJson({...json, 'kit': 'future_kit'});
+      expect(fromUnknown.kit, 'acoustic');
+    });
+  });
+
+  group('FakeEngine rhythm kit forwarding', () {
+    test('records kit on rhythmStart, rhythmUpdate, and rhythmPreviewHit', () async {
+      final engine = FakeEngine();
+      final steps = builtInRhythmPresets.first.toEngineStepsJson();
+
+      await engine.rhythmPreviewHit(kind: 'snare', kit: 'cajon');
+      expect(engine.lastRhythmKit, 'cajon');
+      expect(engine.commands.last['cmd'], 'rhythm_preview_hit');
+      expect(engine.commands.last['kit'], 'cajon');
+
+      await engine.rhythmStart(
+        bpm: 120,
+        beatsPerBar: 4,
+        steps: steps,
+        kit: 'jazz',
+      );
+      expect(engine.rhythmPlaying, isTrue);
+      expect(engine.lastRhythmKit, 'jazz');
+      expect(engine.commands.last['cmd'], 'rhythm_start');
+      expect(engine.commands.last['kit'], 'jazz');
+
+      final updated = await engine.rhythmUpdate(kit: 'electronic');
+      expect(updated, isTrue);
+      expect(engine.lastRhythmKit, 'electronic');
+      expect(engine.commands.last['cmd'], 'rhythm_update');
+      expect(engine.commands.last['kit'], 'electronic');
+
+      await engine.dispose();
     });
   });
 

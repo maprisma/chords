@@ -515,6 +515,7 @@ class _RhythmPageState extends State<RhythmPage> with SingleTickerProviderStateM
     final presetW = math.min(280.0, availW);
     final meterW = math.min(110.0, availW);
     final chordW = math.min(112.0, availW);
+    final kitW = math.min(196.0, availW);
 
     return Wrap(
       spacing: AppSpace.sm,
@@ -658,6 +659,56 @@ class _RhythmPageState extends State<RhythmPage> with SingleTickerProviderStateM
               onChanged: (c) {
                 if (c != null) m.setRhythmChord(c);
               },
+            ),
+          ),
+        ),
+        // Percussion kit selector.
+        Tooltip(
+          message: tr('Percussion'),
+          child: Semantics(
+            label: tr('Percussion'),
+            child: Container(
+              height: barHeight,
+              width: kitW,
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.audiotrack_rounded, size: 15, color: scheme.onSurfaceVariant),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<RhythmKit>(
+                        key: const ValueKey('rhythm-kit-dropdown'),
+                        value: RhythmKit.parse(m.rhythmKit),
+                        isDense: true,
+                        isExpanded: true,
+                        borderRadius: BorderRadius.circular(radius),
+                        items: [
+                          for (final k in RhythmKit.values)
+                            DropdownMenuItem<RhythmKit>(
+                              value: k,
+                              child: Text(
+                                tr(k.label),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.bodyMedium,
+                              ),
+                            ),
+                        ],
+                        onChanged: (k) {
+                          if (k != null) m.setRhythmKit(k.id);
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
