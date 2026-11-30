@@ -17,11 +17,11 @@ import 'package:maprisma_core_kit/files.dart'
         makePrivateFolder,
         readRegularNoFollow,
         requirePrivateFolder,
-        withFileLock,
-        writeNewPrivate;
+        PrivateFolder,
+        withFileLock;
 import 'package:path/path.dart' as p;
 
-import 'ai/sanitize.dart' show clipLine;
+import 'ai/sanitize.dart' show clipLine, dropInvisible;
 import 'band.dart';
 import 'song.dart';
 import 'styles.dart';
@@ -69,6 +69,9 @@ const int maxRhythmTags = 24;
 const int maxRhythmTagChars = 32;
 
 final _validPresetId = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
+
+/// A song library entry id (the library's own id format).
+final _validSongId = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
 final _tempRandom = math.Random.secure();
 
 // ---------------------------------------------------------------------------
@@ -677,8 +680,9 @@ final class RhythmPreset {
       name: name,
       description: clipLine((rawDesc as String?) ?? '', maxRhythmDescriptionChars),
       source: source,
-      sourceSongId: (rawSongId as String?)?.trim().isEmpty == true ? null : rawSongId,
-      sourceUrl: (rawUrl as String?)?.trim().isEmpty == true ? null : rawUrl,
+      // a stored file is untrusted too: only a library entry id and a clean https URL stay
+      sourceSongId: (rawSongId is String && _validSongId.hasMatch(rawSongId.trim())) ? rawSongId.trim() : null,
+      sourceUrl: _sanitizeHttpsUrl(rawUrl),
       style: normalizeStyle(rawStyle) ?? 'other',
       kit: RhythmKit.parse(rawKit).id,
       tags: tags,
@@ -2606,13 +2610,14 @@ List<RhythmPreset> _importPresetsSync(
   String? sourceUrl,
 ) {
   final lib = RhythmLibrary(root);
+  final cleanUrl = _sanitizeHttpsUrl(sourceUrl);
   return lib.lock(
     () => [
       for (final p in presets)
         lib.save(
-          sourceUrl == null
+          cleanUrl == null
               ? p.copyWith(id: lib.generateId(), source: source)
-              : p.copyWith(id: lib.generateId(), source: source, sourceUrl: sourceUrl),
+              : p.copyWith(id: lib.generateId(), source: source, sourceUrl: cleanUrl),
         ),
     ],
   );
@@ -2624,7 +2629,7 @@ const int rhythmExportNameBytes = 100;
 /// A rhythm export's file-name stem: no path or control characters, no leading dots,
 /// at most 80 characters and [rhythmExportNameBytes] bytes; `rhythm` when nothing is left.
 String rhythmExportStem(String name) {
-  var t = name.replaceAll(RegExp(r'[/\\\x00-\x1f\x7f-\x9f]'), ' ').trim().replaceAll(RegExp(r'\s+'), ' ');
+  var t = dropInvisible(name).replaceAll(RegExp(r'[/\\\x00-\x1f\x7f-\x9f]'), ' ').trim().replaceAll(RegExp(r'\s+'), ' ');
   t = t.replaceFirst(RegExp(r'^[.\s]+'), '');
   final runes = t.runes.toList();
   if (runes.length > 80) t = String.fromCharCodes(runes.take(80));
@@ -2640,21 +2645,26 @@ String rhythmExportStem(String name) {
 /// private `0700` when missing), else `<name> (2).rhythm.json` …: never over an existing
 /// file, never through a symlink. Returns the path written.
 String saveRhythmExport(String folder, RhythmPreset preset) {
-  makePrivateFolder(folder);
-  final stem = p.join(folder, rhythmExportStem(preset.name));
-  final data = utf8.encode(exportPresetJson(preset));
-  for (var n = 1; n < 1000; n++) {
-    final path = n == 1 ? '$stem.rhythm.json' : '$stem ($n).rhythm.json';
-    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) continue;
-    try {
-      writeNewPrivate(path, data);
-      return path;
-    } on FileSystemException catch (e) {
-      if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
-      rethrow;
+  // the folder is checked (ours, not group/other-writable) and pinned by its descriptor
+  final dir = PrivateFolder.open(folder);
+  try {
+    final stem = rhythmExportStem(preset.name);
+    final data = utf8.encode(exportPresetJson(preset));
+    for (var n = 1; n < 1000; n++) {
+      final name = n == 1 ? '$stem.rhythm.json' : '$stem ($n).rhythm.json';
+      if (dir.taken(name)) continue;
+      try {
+        dir.writeNew(name, data);
+        return p.join(dir.path, name);
+      } on FileSystemException catch (e) {
+        if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
+        rethrow;
+      }
     }
+    throw FileSystemException('too many files with this name', p.join(dir.path, '$stem.rhythm.json'));
+  } finally {
+    dir.close();
   }
-  throw FileSystemException('too many files with this name', '$stem.rhythm.json');
 }
 
 /// Pretty-printed JSON export of a named pack of [presets].
@@ -3111,7 +3121,7 @@ bool _isBlockedAddress(InternetAddress addr) {
   // only global unicast 2000::/3
   if ((raw[0] & 0xe0) != 0x20) return true;
   // 2001::/23 IETF special-purpose block (Teredo 2001::/32, benchmarking, ORCHID …)
-  if (raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x00 && (raw[3] & 0xfe) == 0x00) return true;
+  if (raw[0] == 0x20 && raw[1] == 0x01 && (raw[2] & 0xfe) == 0x00) return true;
   // 2001:db8::/32 documentation
   if (raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x0d && raw[3] == 0xb8) return true;
   // 2002::/16 6to4
@@ -3143,6 +3153,8 @@ Future<InternetAddress> _validateDownloadUri(Uri uri, {required bool allowLoopba
   }
   final scheme = uri.scheme.toLowerCase();
   final host = uri.host.toLowerCase();
+  // `localhost.` is `localhost`: the local-name checks look at the name without the root dot
+  final bareHost = host.endsWith('.') ? host.substring(0, host.length - 1) : host;
   if (uri.userInfo.isNotEmpty) {
     throw RhythmError('invalid_url', 'URLs with embedded credentials are not allowed');
   }
@@ -3156,10 +3168,10 @@ Future<InternetAddress> _validateDownloadUri(Uri uri, {required bool allowLoopba
   }
 
   if (!allowLoopbackForTest) {
-    if (host == 'localhost' ||
-        host.endsWith('.localhost') ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal')) {
+    if (bareHost == 'localhost' ||
+        bareHost.endsWith('.localhost') ||
+        bareHost.endsWith('.local') ||
+        bareHost.endsWith('.internal')) {
       throw RhythmError('blocked_host', 'Local/private host "$host" is not allowed');
     }
   }
@@ -3200,13 +3212,39 @@ Future<InternetAddress> _validateDownloadUri(Uri uri, {required bool allowLoopba
 
 /// Opens the connection to the [pinned] address checked by [_validateDownloadUri]; for
 /// HTTPS the TLS handshake (SNI and certificate check) uses the URL's host name.
-Future<ConnectionTask<Socket>> _pinnedConnection(Uri uri, InternetAddress pinned) async {
+Future<ConnectionTask<Socket>> _pinnedConnection(Uri uri, InternetAddress pinned, Duration handshake) async {
   final https = uri.scheme.toLowerCase() == 'https';
   final port = uri.hasPort ? uri.port : (https ? 443 : 80);
   final task = await Socket.startConnect(pinned, port);
   if (!https) return task;
-  final secured = task.socket.then((s) => SecureSocket.secure(s, host: uri.host));
-  return ConnectionTask.fromSocket(secured, task.cancel);
+  // A download that gave up (its deadline, or `close(force: true)` cancelling this task) must
+  // not keep a TLS connection: a handshake that ends later is destroyed at once. While a
+  // server stalls the handshake itself, dart:io offers no way to close the socket that
+  // `SecureSocket.secure` took over (the VM's ConnectionTask.cancel is a no-op once TCP is
+  // connected); the handshake has the download's remaining time, so the download fails on
+  // time, and only that one connection lingers until the server or the app closes it.
+  var abandoned = false;
+  final secured = task.socket.then((s) {
+    if (abandoned) {
+      s.destroy();
+      throw const SocketException('Connection cancelled');
+    }
+    final handshaking = SecureSocket.secure(s, host: uri.host);
+    handshaking.then((ss) {
+      if (abandoned) ss.destroy();
+    }, onError: (_) {}).ignore();
+    return handshaking.timeout(
+      handshake,
+      onTimeout: () {
+        abandoned = true;
+        throw TimeoutException('TLS handshake timed out', handshake);
+      },
+    );
+  });
+  return ConnectionTask.fromSocket(secured, () {
+    abandoned = true;
+    task.cancel();
+  });
 }
 
 /// Safely downloads and parses a rhythm preset or pack JSON from [url].
@@ -3238,6 +3276,7 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
   if (ownsClient) {
     httpClient.connectionTimeout = timeout;
   }
+  final stopwatch = Stopwatch()..start();
   // Direct connections only, always to the address checked for that host.
   final pinned = <String, InternetAddress>{};
   httpClient.findProxy = (_) => 'DIRECT';
@@ -3246,10 +3285,13 @@ Future<List<RhythmPreset>> fetchRhythmPresetsFromUrl(
     if (addr == null || proxyHost != null) {
       return Future.error(RhythmError('blocked_host', 'Connection to an unchecked host refused'));
     }
-    return _pinnedConnection(uri, addr);
+    final left = timeout - stopwatch.elapsed;
+    if (left <= Duration.zero) {
+      return Future.error(RhythmError('timeout', 'Download timed out after ${timeout.inSeconds}s'));
+    }
+    return _pinnedConnection(uri, addr, left);
   };
 
-  final stopwatch = Stopwatch()..start();
   Duration remaining() {
     final left = timeout - stopwatch.elapsed;
     if (left <= Duration.zero) {

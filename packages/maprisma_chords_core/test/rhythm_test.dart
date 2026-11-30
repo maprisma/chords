@@ -858,6 +858,77 @@ void main() {
     });
   });
 
+  group('review 1.6.3 round 2', () {
+    test('local names with a root dot are refused before any lookup', () async {
+      for (final u in ['https://localhost./a.json', 'https://foo.localhost./a.json', 'https://printer.local./a.json', 'https://meta.internal./a.json']) {
+        await expectLater(
+          fetchRhythmPresetsFromUrl(Uri.parse(u)),
+          throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'blocked_host')),
+          reason: u,
+        );
+      }
+    });
+
+    test('a stored preset file keeps only a clean https source_url and a library-id source_song_id', () {
+      final base = builtInRhythmPresets.first.copyWith(id: 'user_1').toJson();
+      for (final bad in ['javascript:alert(1)', 'https://a.example/x y', 'https://a.example/\u0007', 'file:///etc/passwd', 'https://${'a' * 2100}.example/']) {
+        final p = RhythmPreset.fromJson({...base, 'source_url': bad});
+        expect(p.sourceUrl, isNull, reason: bad);
+      }
+      for (final bad in ['../../etc', 'A B', '\u202eevil', 'x' * 80]) {
+        final p = RhythmPreset.fromJson({...base, 'source_song_id': bad});
+        expect(p.sourceSongId, isNull, reason: bad);
+      }
+      final ok = RhythmPreset.fromJson({...base, 'source_song_id': 'mx3qt663-ywww2p', 'source_url': 'https://maprisma.com/chords/rhythms/funk-soul.json'});
+      expect(ok.sourceSongId, 'mx3qt663-ywww2p');
+      expect(ok.sourceUrl, 'https://maprisma.com/chords/rhythms/funk-soul.json');
+    });
+
+    test('a server that stalls the TLS handshake cannot stretch the deadline', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final accepted = <Socket>[];
+      addTearDown(() async {
+        for (final s in accepted) {
+          s.destroy();
+        }
+        await server.close();
+      });
+      server.listen((sock) {
+        // accept TCP, never answer the ClientHello
+        accepted.add(sock);
+        sock.listen((_) {}, onError: (_) {});
+        sock.done.catchError((_) {}).ignore();
+      });
+      final sw = Stopwatch()..start();
+      await expectLater(
+        fetchRhythmPresetsFromUrl(
+          Uri.parse('https://127.0.0.1:${server.port}/pack.json'),
+          allowLoopbackForTest: true,
+          timeout: const Duration(seconds: 1),
+        ),
+        throwsA(isA<RhythmError>().having((e) => e.code, 'code', 'timeout')),
+      );
+      expect(sw.elapsed, lessThan(const Duration(milliseconds: 2500)));
+    });
+
+    test('exports refuse a folder others can write to and drop invisible characters from the name', () {
+      final dir = Directory.systemTemp.createTempSync('rhythm-export2');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final shared = Directory(p.join(dir.path, 'shared'))..createSync();
+      Process.runSync('chmod', ['0777', shared.path]);
+      expect(() => saveRhythmExport(shared.path, builtInRhythmPresets.first), throwsA(isA<FileSystemException>()));
+      expect(rhythmExportStem('Groove\u202e\u200bnosj.exe'), 'Groovenosj.exe');
+    });
+
+    test('importInBackground drops a dirty source URL', () async {
+      final dir = Directory.systemTemp.createTempSync('rhythm-import2');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final lib = RhythmLibrary(p.join(dir.path, 'rhythms'));
+      final saved = await lib.importInBackground([builtInRhythmPresets.first], source: RhythmSource.web, sourceUrl: 'https://a.example/\u0007');
+      expect(saved.single.sourceUrl, isNull);
+    });
+  });
+
   group('review 1.6.3 hostile inputs', () {
     test('only global addresses pass: NAT64, 6to4, Teredo, documentation, ULA, mapped private are blocked', () {
       bool blocked(String a) => debugIsBlockedRhythmAddress(InternetAddress(a));
@@ -866,10 +937,12 @@ void main() {
         '2002:7f00:1::1', '2001:db8::1', '3fff::1', '::7f00:1', '::', '::1', 'fc00::1', 'fe80::1',
         'ff02::1', '100::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1', '198.51.100.7', '203.0.113.9',
         '192.88.99.1', '192.0.2.1', '240.0.0.1', '0.1.2.3',
+        // the whole 2001::/23 special block, not only 2001::/31
+        '2001:2::1', '2001:3::1', '2001:10::1', '2001:20::1', '2001:1ff::1',
       ]) {
         expect(blocked(a), isTrue, reason: a);
       }
-      for (final a in ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '2a00:1450:4001::1', '::ffff:8.8.8.8']) {
+      for (final a in ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '2a00:1450:4001::1', '::ffff:8.8.8.8', '2001:200::1']) {
         expect(blocked(a), isFalse, reason: a);
       }
     });

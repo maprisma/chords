@@ -13,15 +13,26 @@ Review fixes for the Rhythm and Tuner features (the same review as the Chords pl
     Teredo / `2001::/23`, documentation (`2001:db8::/32`, `3fff::/20`, `198.51.100.0/24`,
     `203.0.113.0/24`) and `192.88.99.0/24`.
   - At most 2048 printable ASCII characters for the URL and every redirect target; a non-ASCII host,
-    spaces or control characters are refused. Any other failure becomes a clear error (no exception
-    escapes). The 15 s deadline already covered headers and body; headers stay capped by `dart:io`.
-  - A stored `source_url` with spaces or control characters is dropped.
-- **Rhythm exports (`saveRhythmExport`):** a new private file (`0600`, folder `0700` when it is made)
-  named after the preset with spaces kept, `name (2).rhythm.json` … when the name is taken; never over
-  an existing file, never through a symlink, no leading dots.
+    spaces or control characters are refused, and `localhost.` / `*.local.` with a root dot count as
+    local names. Any other failure becomes a clear error (no exception escapes). The 15 s deadline
+    covers connect, TLS, headers and body; headers stay capped by `dart:io`. A TLS connection whose
+    handshake ends after the download gave up is closed at once (a server that stalls the handshake
+    itself keeps that one connection until it or the app closes it: `dart:io` cannot close it earlier).
+  - A preset's `source_url` (imported or stored on disk) keeps only a clean https URL, and
+    `source_song_id` only a library id.
+  - One download at a time (Enter pressed twice starts no second one).
+- **Exports:** the song's PDF and ChordPro (`ChordsModel.export`) and rhythm presets
+  (`saveRhythmExport`) are now written like the notes PDF: new private files (`0600`) in the export
+  folder (made `0700`, refused when it is not yours or others can write to it, pinned by its
+  descriptor), `name (2)…` when a name is taken; never over an existing file, never through a
+  symlink, never opening a FIFO. Rhythm export names keep spaces, lose leading dots and invisible
+  characters; a saved preset's name and style are clipped like imported ones.
 - **Tuner (`model.dart`):** leaving the page or hiding the window stops the microphone first (no
-  longer behind the reference tone's stop), and a `tuner_start` that fails or times out still sends
-  `tuner_stop`, so the microphone cannot stay open.
+  longer behind the reference tone's stop); a `tuner_start` that fails or times out still sends
+  `tuner_stop`; changing A4 while listening no longer reopens the microphone when it was stopped
+  (Stop listening, leaving the page, hiding the window) during the restart; after the engine ended or
+  the microphone stopped by itself, nothing is sent to a dead engine.
+- **Rhythm:** a start answered after a newer start no longer stops the newer rhythm.
 - **Imports off the UI:** dropped, chosen and downloaded rhythm files are saved on a background isolate
   (`RhythmLibrary.importInBackground`, up to 100 presets).
 - **Smaller bounds:** the rhythm URL field takes at most 2048 characters; a duplicated preset's name

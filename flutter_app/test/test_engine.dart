@@ -87,6 +87,9 @@ class TestEngine implements EngineBackend {
   /// tuner_start opens the microphone but then answers with a `timeout` error.
   bool tunerStartTimesOut = false;
 
+  /// tuner_stop takes this long to answer (the microphone thread is joined).
+  Duration tunerStopDelay = Duration.zero;
+
   /// stop_tone takes this long to answer.
   Duration stopToneDelay = Duration.zero;
 
@@ -386,6 +389,7 @@ class TestEngine implements EngineBackend {
   @override
   Future<void> tunerStop() async {
     calls.add('tuner_stop');
+    if (tunerStopDelay > Duration.zero) await Future<void>.delayed(tunerStopDelay);
     tuning = false;
   }
 

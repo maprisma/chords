@@ -456,6 +456,11 @@ void main() {
     expect(m.allRhythmPresets.length, initialCount + pack.previewPresets.length);
     expect(m.rhythms.list().any((p) => p.name == 'Blue Rondo 9/8' && p.source == RhythmSource.web), isTrue);
 
+    // A second download while one runs does nothing (Enter pressed twice).
+    m.rhythmImportingWeb = true;
+    expect(await m.importRhythmFromUrl('https://example.com/pack.json'), isEmpty);
+    m.rhythmImportingWeb = false;
+
     // An oversized paste into the URL field is cut to the URL limit.
     await tester.ensureVisible(find.byKey(const ValueKey('web-pack-url-field')));
     await tester.enterText(find.byKey(const ValueKey('web-pack-url-field')), 'https://example.com/${'x' * 5000}');

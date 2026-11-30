@@ -335,6 +335,28 @@ void main() {
     expect(cho, contains('{end_of_tab}'));
   });
 
+  testWidgets('review 1.6.3 r2: PDF/ChordPro exports are new private files, never through links or FIFOs', (tester) async {
+    late String id;
+    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    final m = w.state(tester).model;
+    await m.open(id);
+    final dir = m.services.exportDir;
+    final first = m.export([37, 80, 68, 70]);
+    final stem = first.substring(0, first.length - 4);
+    expect(File(first).statSync().mode & 0x1ff, 0x180);
+    expect(File('$stem.cho').statSync().mode & 0x1ff, 0x180);
+    expect(Directory(dir).statSync().mode & 0x1ff, 0x1c0);
+    // (2): a symlink as .pdf, (3): a FIFO as .cho: both skipped, nothing written through them
+    final victim = File('${w.dir.path}/victim.txt')..writeAsStringSync('keep');
+    Link('$stem (2).pdf').createSync(victim.path);
+    Process.runSync('mkfifo', ['$stem (3).cho']);
+    final next = m.export([37, 80, 68, 70]);
+    expect(next, '$stem (4).pdf');
+    expect(File('$stem (4).cho').existsSync(), isTrue);
+    expect(victim.readAsStringSync(), 'keep');
+    expect(File(first).readAsBytesSync(), [37, 80, 68, 70]);
+  });
+
   testWidgets('--song <id> opens a library song (with --page practice: Practice), at its saved loop', (tester) async {
     late String id;
     final w = await openWindow(

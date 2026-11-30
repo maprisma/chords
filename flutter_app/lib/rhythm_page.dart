@@ -1616,7 +1616,9 @@ class _WebRhythmPacksDialogState extends State<_WebRhythmPacksDialog> {
                                 hintText: 'https://maprisma.com/chords/rhythms/pack.json',
                                 counterText: '',
                               ),
-                              onSubmitted: (_) => unawaited(_importFromUrl()),
+                              onSubmitted: (_) {
+                                if (!m.rhythmImportingWeb) unawaited(_importFromUrl());
+                              },
                             ),
                           ),
                           const SizedBox(width: AppSpace.sm),

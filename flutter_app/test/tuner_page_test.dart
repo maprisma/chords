@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -192,6 +193,80 @@ void main() {
     final calls = List<String>.of(engine.calls);
     expect(calls.indexOf('tuner_stop'), lessThan(calls.indexOf('stop_tone')));
     await tester.pumpAndSettle(const Duration(seconds: 3));
+  });
+
+  testWidgets('review 1.6.3 r2: an A4 change racing with a stop never reopens the mic; engine exit clears it', (tester) async {
+    final engine = TestEngine();
+    final w = await openWindow(tester, engine: engine);
+    final m = w.state(tester).model;
+    w.state(tester).home.currentState!.open(Section.tuner);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tuner-listen-btn')));
+    await tester.pumpAndSettle();
+    expect(engine.tuning, isTrue);
+
+    // A4 changes while listening (restart), and the page is left while tuner_stop is pending
+    engine.tunerStopDelay = const Duration(milliseconds: 300);
+    m.setTunerA4Hz(442);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.tap(find.byKey(const ValueKey('nav-library')));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(m.tunerListening, isFalse);
+    expect(engine.tuning, isFalse);
+    expect(engine.calls.where((c) => c.startsWith('tuner_start')).length, 1); // no second start
+
+    // the same race with the window hidden
+    engine.tunerStopDelay = Duration.zero;
+    w.state(tester).home.currentState!.open(Section.tuner);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tuner-listen-btn')));
+    await tester.pumpAndSettle();
+    engine.tunerStopDelay = const Duration(milliseconds: 300);
+    m.setTunerA4Hz(432);
+    await tester.pump(const Duration(milliseconds: 20));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(m.tunerListening, isFalse);
+    expect(engine.tuning, isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    // an engine that dies while listening: leaving the page starts no new engine for a stop
+    engine.tunerStopDelay = Duration.zero;
+    await tester.tap(find.byKey(const ValueKey('nav-tuner')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tuner-listen-btn')));
+    await tester.pumpAndSettle();
+    expect(m.tunerListening, isTrue);
+    engine.die();
+    await tester.pumpAndSettle();
+    expect(m.tunerListening, isFalse);
+    engine.calls.clear();
+    await tester.tap(find.byKey(const ValueKey('nav-library')));
+    await tester.pumpAndSettle();
+    expect(engine.calls.where((c) => c == 'tuner_stop'), isEmpty);
+  });
+
+  testWidgets('review 1.6.3 r2: a late, stale rhythm start never stops the newer rhythm', (tester) async {
+    final engine = TestEngine()..rpcDelay = const Duration(milliseconds: 200);
+    final w = await openWindow(tester, engine: engine);
+    final m = w.state(tester).model;
+    unawaited(m.startRhythm()); // answered after 200 ms
+    await tester.pump(const Duration(milliseconds: 20));
+    await m.stopRhythm();
+    engine.rpcDelay = Duration.zero;
+    unawaited(m.startRhythm()); // the newer session, answered at once
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(m.rhythmPlaying, isTrue);
+    engine.calls.clear();
+    await tester.pump(const Duration(milliseconds: 300)); // the stale start answers now
+    await tester.pumpAndSettle();
+    expect(engine.calls.where((c) => c == 'rhythm_stop'), isEmpty);
+    expect(engine.rhythmPlaying, isTrue);
+    expect(m.rhythmPlaying, isTrue);
+    await m.stopRhythm();
   });
 
   testWidgets('M1 & M4: turning Repeat tone off still ends playing state; page keys work without hijacking focused buttons', (tester) async {

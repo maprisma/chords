@@ -603,6 +603,8 @@ class ChordsModel extends ChangeNotifier {
           notifyListeners();
         }
       case TunerStoppedEvent():
+        // the engine closed the microphone by itself: nothing left to stop
+        _tunerMayRun = false;
         if (tunerListening) {
           tunerListening = false;
           tunerEvent = null;
@@ -617,8 +619,12 @@ class ChordsModel extends ChangeNotifier {
         // nothing to tell the engine: it is gone (a request would start a new one)
         _loaded = null;
         practice?.enginePosition(practice!.position.value, false);
-        if (tunerListening || tunerPlayingString != null) {
+        // the microphone went with the engine: a later stop must not start a new engine
+        _tunerMayRun = false;
+        if (tunerListening || tunerBusy || tunerPlayingString != null) {
+          _tunerSessionSeq++;
           tunerListening = false;
+          tunerBusy = false;
           tunerEvent = null;
           tunerPlayingString = null;
           _tunerToneTimer?.cancel();
@@ -2427,17 +2433,48 @@ class ChordsModel extends ChangeNotifier {
 
   // --- export -------------------------------------------------------------------------------------
   /// [pdf] and the sheet as played (.cho) into the export folder; returns the PDF's path.
+  ///
+  /// Both are new private files (`0600`) in the private export folder (pinned by its
+  /// descriptor): `<title>.pdf`, else `<title> (2).pdf` …, never over a file, never through
+  /// a symlink and never opening a FIFO.
   String export(List<int> pdf) {
-    final dir = services.exportDir;
-    Directory(dir).createSync(recursive: true);
-    final name = _safeName(current?.title ?? 'song');
-    var stem = p.join(dir, name);
-    var n = 2;
-    while (File('$stem.pdf').existsSync() || File('$stem.cho').existsSync()) {
-      stem = p.join(dir, '$name ($n)');
-      n++;
+    final folder = PrivateFolder.open(services.exportDir);
+    try {
+      final name = _safeName(current?.title ?? 'song');
+      final cho = _exportChordPro();
+      for (var n = 1; n < 1000; n++) {
+        final stem = n == 1 ? name : '$name ($n)';
+        if (folder.taken('$stem.pdf') || (cho != null && folder.taken('$stem.cho'))) continue;
+        try {
+          folder.writeNew('$stem.pdf', pdf);
+        } on FileSystemException catch (e) {
+          if (e.osError?.errorCode == 17) continue; // made meanwhile: the next number
+          rethrow;
+        }
+        if (cho != null) {
+          try {
+            folder.writeNew('$stem.cho', utf8.encode(cho));
+          } on FileSystemException catch (e) {
+            // our own new PDF goes again, so no half pair is left
+            try {
+              File(p.join(folder.path, '$stem.pdf')).deleteSync();
+            } on FileSystemException {
+              // already gone
+            }
+            if (e.osError?.errorCode == 17) continue;
+            rethrow;
+          }
+        }
+        return p.join(folder.path, '$stem.pdf');
+      }
+      throw FileSystemException('too many files with this name', p.join(folder.path, '$name.pdf'));
+    } finally {
+      folder.close();
     }
-    File('$stem.pdf').writeAsBytesSync(pdf, flush: true);
+  }
+
+  /// The sheet as played, as ChordPro (with the solos as tab blocks), or null without a sheet.
+  String? _exportChordPro() {
     final s = sheet;
     if (s != null) {
       // the solos as tab blocks after the chords, played as the sheet is (the core's export)
@@ -2450,14 +2487,14 @@ class ChordsModel extends ChangeNotifier {
         simplifyTempoBpm: _easyTempo,
         barStarts: analysis?.downbeats ?? const [],
       );
-      File('$stem.cho').writeAsStringSync(cho);
+      return cho;
     }
-    return '$stem.pdf';
+    return null;
   }
 
   static String _safeName(String s) {
-    final t = s.replaceAll(RegExp(r'[/\\\x00-\x1f]'), ' ').trim();
-    return t.isEmpty || t.startsWith('.') ? 'song' : (t.length > 80 ? t.substring(0, 80) : t);
+    final t = dropInvisible(s).replaceAll(RegExp(r'[/\\\x00-\x1f\x7f-\x9f]'), ' ').trim();
+    return t.isEmpty || t.startsWith('.') ? 'song' : (t.length > 80 ? t.substring(0, 80).trimRight() : t);
   }
 
   // --- tuner (Stimmung / Tone Tuning) -----------------------------------------------------------
@@ -2531,8 +2568,12 @@ class ChordsModel extends ChangeNotifier {
   }
 
   Future<void> _restartTunerA4() async {
+    // stopTuner() moves the session on by one: any other stop (Stop listening, leaving the
+    // page, hiding the window) moves it further, and then the microphone stays closed
+    final expected = _tunerSessionSeq + 1;
     await stopTuner();
-    if (!_disposed) await startTuner();
+    if (_disposed || windowHidden || _tunerSessionSeq != expected) return;
+    await startTuner();
   }
 
   void setTunerLockedString(int? index) {
@@ -2880,7 +2921,8 @@ class ChordsModel extends ChangeNotifier {
         kit: p.kit,
       );
       if (_disposed || seq != _rhythmSeq) {
-        unawaited(_engine?.rhythmStop());
+        // a newer start is running or starting: its rhythm must not be stopped by this one
+        if (!rhythmPlaying && !rhythmBusy) unawaited(_engine?.rhythmStop().catchError((_) {}));
         return;
       }
       rhythmPlaying = true;
@@ -3132,8 +3174,10 @@ class ChordsModel extends ChangeNotifier {
     final makeNew = asNew || activeRhythm.isBuiltIn;
     final next = activeRhythm.copyWith(
       id: makeNew ? rhythms.generateId() : activeRhythm.id,
-      name: (name != null && name.trim().isNotEmpty) ? name.trim() : activeRhythm.name,
-      style: (style != null && style.trim().isNotEmpty) ? style.trim() : activeRhythm.style,
+      name: (name != null && clipLine(name, maxRhythmNameChars).isNotEmpty)
+          ? clipLine(name, maxRhythmNameChars)
+          : activeRhythm.name,
+      style: (style != null && clipLine(style, 32).isNotEmpty) ? clipLine(style, 32) : activeRhythm.style,
       source: makeNew && activeRhythm.isBuiltIn ? RhythmSource.custom : activeRhythm.source,
       addedAt: makeNew ? DateTime.now().toUtc() : activeRhythm.addedAt,
     );
@@ -3259,6 +3303,7 @@ class ChordsModel extends ChangeNotifier {
 
   /// Safely downloads and imports rhythm preset(s) from an HTTPS JSON URL.
   Future<List<RhythmPreset>> importRhythmFromUrl(String rawUrl) async {
+    if (rhythmImportingWeb) return const []; // one download at a time (Enter pressed twice)
     final uri = Uri.tryParse(rawUrl.trim());
     if (uri == null) {
       notice(tr('Enter a valid https:// rhythm preset URL.'));
