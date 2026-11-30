@@ -17,13 +17,11 @@ The three Lows left by the 1.6.4 review.
   path single-quoted for any POSIX shell (no `~`, `$` or backtick expansion). The case is recognised
   from the folder itself (not ours, or group/others can write), not from the message text, which
   is translated (8 languages; the kit's "not a private folder of yours" is now translated too).
-- **Rhythm-pack download:** a gzip filter error on a chunk ends the download at once with
-  `invalid_payload` (it no longer waits for the deadline).
 - **Rhythm-pack download:** a host that sends `Content-Encoding: gzip` anyway works again. The body is
   inflated one bounded block at a time (`RawZLibFilter`): the compressed input and the inflated
   output are each held to the 512 KiB cap, and the download stops as soon as either is exceeded, so a
-  gzip bomb never grows past it. Any other encoding is still refused; the request still asks for
-  `identity`.
+  gzip bomb never grows past it; a damaged gzip body ends the download at once with `invalid_payload`.
+  Any other encoding is still refused; the request still asks for `identity`.
 
 ## 1.6.4 (2026-11-30)
 

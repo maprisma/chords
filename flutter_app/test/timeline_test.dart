@@ -424,7 +424,8 @@ void main() {
     expect(msg, contains('chmod 700 ${shellQuote(dir.path)}'));
     // other permission errors in a private folder are not this case
     Process.runSync('chmod', ['0700', dir.path]);
-    expect(exportFolderProblem(e, dir.path), isNull);
+    final other = FileSystemException('open', dir.path, const OSError('Permission denied', 13));
+    expect(exportFolderProblem(other, dir.path), isNull);
     Process.runSync('chmod', ['0775', dir.path]);
     // running the suggested command fixes the folder
     expect(Process.runSync('sh', ['-c', 'chmod 700 ${shellQuote(dir.path)}']).exitCode, 0);
