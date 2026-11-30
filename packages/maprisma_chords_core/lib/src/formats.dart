@@ -216,6 +216,7 @@ abstract final class ChordPro {
     MusicalKey? key;
     var capo = 0;
     double? tempo;
+    TimeSignature? timeSignature;
 
     final sections = <SongSection>[];
     String? currentName;
@@ -270,6 +271,9 @@ abstract final class ChordPro {
             final parsedTempo = double.tryParse(value);
             // `Infinity` / `1e400` parse to infinity: never a tempo (JSON, round() and prompts fail on it)
             if (parsedTempo != null && parsedTempo.isFinite && parsedTempo > 0) tempo = parsedTempo;
+          case 'time' || 'time_signature':
+            final parsedTime = TimeSignature.tryParse(value);
+            if (parsedTime != null) timeSignature = parsedTime;
           case 'start_of_verse' || 'sov':
             flushSection();
             inExplicitSection = true;
@@ -377,6 +381,7 @@ abstract final class ChordPro {
       key: key,
       capo: capo,
       tempo: tempo,
+      timeSignature: timeSignature,
       sections: sections,
     );
   }
@@ -608,6 +613,9 @@ abstract final class ChordPro {
     if (song.tempo != null && song.tempo!.isFinite) {
       final t = song.tempo!;
       header('tempo', t == t.roundToDouble() ? '${t.round()}' : t.toStringAsFixed(1));
+    }
+    if (song.timeSignature != null) {
+      header('time', song.timeSignature!.label);
     }
 
     for (var sIdx = 0; sIdx < allSections.length; sIdx++) {
@@ -848,6 +856,7 @@ abstract final class ChordsOverLyrics {
     MusicalKey? key;
     var capo = 0;
     double? tempo;
+    TimeSignature? timeSignature;
 
     // Parse optional top metadata lines until first non-metadata content.
     var startIndex = 0;
@@ -874,6 +883,8 @@ abstract final class ChordsOverLyrics {
         case 'tempo' || 'bpm':
           final t = double.tryParse(RegExp(r'\d+(?:\.\d+)?').firstMatch(value)?.group(0) ?? '');
           if (t != null && t.isFinite && t > 0) tempo = t; // 400 nines parse to infinity
+        case 'time' || 'time_signature':
+          timeSignature = TimeSignature.tryParse(value) ?? timeSignature;
       }
       startIndex++;
     }
@@ -966,6 +977,7 @@ abstract final class ChordsOverLyrics {
       key: key,
       capo: capo,
       tempo: tempo,
+      timeSignature: timeSignature,
       sections: sections,
     );
   }

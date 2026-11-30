@@ -373,12 +373,13 @@ void main() {
       addTearDown(sub.cancel);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
-      await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit8);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.pumpAndSettle();
       expect(notices.single.text, 'Open a song from the Library first.');
       expect(find.byKey(const ValueKey('settings-page')), findsOneWidget);
-      expect(find.byTooltip('Settings (Ctrl+7)'), findsOneWidget);
+      expect(find.byTooltip('Settings (Ctrl+8)'), findsOneWidget);
+      expect(find.byTooltip('Rhythm (Ctrl+5)'), findsOneWidget);
       expect(find.byTooltip('Sheet: Open a song from the Library first.'), findsOneWidget);
     });
 

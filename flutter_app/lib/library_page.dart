@@ -12,6 +12,8 @@ import 'library_groups.dart';
 import 'model.dart';
 import 'notes_export.dart';
 import 'pdf_export.dart';
+import 'rhythm_page.dart' show showWebRhythmPacksDialog;
+import 'rhythm_painter.dart' show RhythmMiniStripPainter;
 import 'theme.dart';
 
 /// The start page: one calm, unified quick-add bar (YouTube link, Ask AI, audio file drop,
@@ -29,6 +31,8 @@ class LibraryPage extends StatefulWidget {
     required this.onSetting,
     required this.onHelp,
     this.onOpenFile,
+    this.onOpenRhythm,
+    this.onAskAiRhythm,
   });
   final ChordsModel model;
   final void Function(String key, Object? value) onSetting;
@@ -41,6 +45,8 @@ class LibraryPage extends StatefulWidget {
 
   /// "Open audio file…" (Ctrl+O): the desktop's file chooser.
   final Future<void> Function()? onOpenFile;
+  final VoidCallback? onOpenRhythm;
+  final VoidCallback? onAskAiRhythm;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -49,6 +55,9 @@ class LibraryPage extends StatefulWidget {
 class _LibraryPageState extends State<LibraryPage> {
   late final search = TextEditingController(text: widget.model.query);
   final askFocus = FocusNode(debugLabel: 'ask-field');
+  String _libraryTab = 'songs'; // 'songs' | 'rhythms'
+  RhythmSource? _rhythmSourceFilter;
+  bool _rhythmFavOnly = false;
   ChordsModel get model => widget.model;
 
   @override
@@ -228,7 +237,7 @@ class _LibraryPageState extends State<LibraryPage> {
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(AppSpace.lg, 0, AppSpace.lg, AppSpace.lg),
-                sliver: _songs(context),
+                sliver: _libraryTab == 'rhythms' ? _rhythms(context) : _songs(context),
               ),
             ],
           ),
@@ -513,48 +522,59 @@ class _LibraryPageState extends State<LibraryPage> {
   /// "Your songs", search, sort, the drop-downs and the filter chips.
   Widget _songsHeader(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final scheme = Theme.of(context).colorScheme;
     final entries = model.entries;
+    final rhythmsCount = model.allRhythmPresets.length;
     final hasSongs = model.allKinds.isNotEmpty;
+    final tabSwitch = SegmentedButton<String>(
+      key: const ValueKey('library-section-tab'),
+      showSelectedIcon: false,
+      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+      segments: [
+        ButtonSegment(
+          value: 'songs',
+          icon: const Icon(Icons.library_music_outlined, size: 15),
+          label: Text(entries.isEmpty ? tr('Songs') : '${tr('Songs')} (${entries.length})'),
+        ),
+        ButtonSegment(
+          value: 'rhythms',
+          icon: const Icon(Icons.graphic_eq_outlined, size: 15),
+          label: Text('${tr('Rhythms')} ($rhythmsCount)'),
+        ),
+      ],
+      selected: {_libraryTab},
+      onSelectionChanged: (s) => setState(() => _libraryTab = s.first),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LayoutBuilder(
           builder: (context, box) {
-            final narrow = box.maxWidth < 460 * MediaQuery.textScalerOf(context).scale(1);
-            final titleRow = Row(
-              mainAxisSize: narrow ? MainAxisSize.max : MainAxisSize.min,
+            final narrow = box.maxWidth < 680 * MediaQuery.textScalerOf(context).scale(1);
+            final titleRow = Wrap(
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Flexible(
-                  child: Text(
-                    tr('Your songs'),
-                    style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                Text(
+                  _libraryTab == 'rhythms' ? tr('Rhythm presets') : tr('Your songs'),
+                  style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                if (entries.isNotEmpty) ...[
-                  const SizedBox(width: AppSpace.sm),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '${entries.length}',
-                      style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()]),
-                    ),
-                  ),
-                ],
+                tabSwitch,
               ],
             );
             final searchField = TextField(
               key: const ValueKey('library-search'),
               controller: search,
-              onChanged: model.setQuery,
+              onChanged: (v) {
+                model.setQuery(v);
+                if (_libraryTab == 'rhythms') setState(() {});
+              },
               decoration: InputDecoration(
-                hintText: tr('Search title, artist, tags'),
+                hintText: _libraryTab == 'rhythms'
+                    ? tr('Search rhythm, meter, style')
+                    : tr('Search title, artist, tags'),
                 prefixIcon: const Icon(Icons.search, size: 18),
                 suffixIcon: search.text.isEmpty
                     ? null
@@ -564,6 +584,7 @@ class _LibraryPageState extends State<LibraryPage> {
                         onPressed: () {
                           search.clear();
                           model.setQuery('');
+                          if (_libraryTab == 'rhythms') setState(() {});
                         },
                       ),
               ),
@@ -586,7 +607,12 @@ class _LibraryPageState extends State<LibraryPage> {
                 children: [
                   titleRow,
                   const SizedBox(height: AppSpace.sm),
-                  Row(children: [Expanded(child: searchField), const SizedBox(width: AppSpace.xs), sortBtn]),
+                  Row(
+                    children: [
+                      Expanded(child: searchField),
+                      if (_libraryTab == 'songs') ...[const SizedBox(width: AppSpace.xs), sortBtn],
+                    ],
+                  ),
                 ],
               );
             }
@@ -594,14 +620,20 @@ class _LibraryPageState extends State<LibraryPage> {
               children: [
                 Expanded(child: titleRow),
                 const SizedBox(width: AppSpace.sm),
-                SizedBox(width: min(240.0, box.maxWidth * .45), child: searchField),
-                const SizedBox(width: AppSpace.xs),
-                sortBtn,
+                SizedBox(width: min(240.0, box.maxWidth * .42), child: searchField),
+                if (_libraryTab == 'songs') ...[
+                  const SizedBox(width: AppSpace.xs),
+                  sortBtn,
+                ],
               ],
             );
           },
         ),
         const SizedBox(height: AppSpace.sm),
+        if (_libraryTab == 'rhythms') ...[
+          _rhythmsControls(context),
+          const SizedBox(height: AppSpace.sm),
+        ] else ...[
         if (hasSongs || _filtering) ...[
           LibraryFilterBar(model: model, onManageCategories: () => unawaited(_manageCategories())),
           const SizedBox(height: AppSpace.xs),
@@ -639,8 +671,139 @@ class _LibraryPageState extends State<LibraryPage> {
               ),
           ],
         ),
+        ],
         const SizedBox(height: AppSpace.md),
       ],
+    );
+  }
+
+  static String _rhythmSourceLabel(RhythmSource s) => switch (s) {
+    RhythmSource.builtin => tr('Built-in'),
+    RhythmSource.song => tr('From song'),
+    RhythmSource.ai => tr('Ask AI'),
+    RhythmSource.web => tr('Web'),
+    RhythmSource.file => tr('File'),
+    RhythmSource.custom => tr('Custom'),
+  };
+
+  Widget _rhythmsControls(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: AppSpace.xs,
+          runSpacing: AppSpace.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.tonalIcon(
+              key: const ValueKey('library-rhythm-open-studio'),
+              onPressed: widget.onOpenRhythm,
+              style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+              icon: const Icon(Icons.graphic_eq_rounded, size: 16),
+              label: Text(tr('Open Rhythm Practice')),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('library-rhythm-ask-ai'),
+              onPressed: model.aiPossible ? widget.onAskAiRhythm : null,
+              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+              icon: const Icon(Icons.auto_awesome_outlined, size: 16),
+              label: Text(tr('Create with Ask AI')),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('library-rhythm-web-packs'),
+              onPressed: () => unawaited(showWebRhythmPacksDialog(context, model)),
+              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+              icon: const Icon(Icons.cloud_download_outlined, size: 16),
+              label: Text(tr('Web packs & import')),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpace.xs),
+        Wrap(
+          spacing: AppSpace.xs,
+          runSpacing: AppSpace.xs,
+          children: [
+            FilterChip(
+              key: const ValueKey('rhythm-filter-favourites'),
+              visualDensity: VisualDensity.compact,
+              avatar: const Icon(Icons.star_outline, size: 15),
+              label: Text(tr('Favourites')),
+              selected: _rhythmFavOnly,
+              onSelected: (v) => setState(() => _rhythmFavOnly = v),
+            ),
+            for (final src in RhythmSource.values)
+              if (model.allRhythmPresets.any((p) => p.source == src) || _rhythmSourceFilter == src)
+                FilterChip(
+                  key: ValueKey('rhythm-filter-${src.id}'),
+                  visualDensity: VisualDensity.compact,
+                  label: Text(_rhythmSourceLabel(src)),
+                  selected: _rhythmSourceFilter == src,
+                  onSelected: (v) => setState(() => _rhythmSourceFilter = v ? src : null),
+                ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _rhythms(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final list = model.filteredRhythmPresets(
+      query: search.text,
+      source: _rhythmSourceFilter,
+      favouritesOnly: _rhythmFavOnly,
+    );
+    if (list.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Container(
+          key: const ValueKey('rhythm-library-empty'),
+          padding: const EdgeInsets.symmetric(vertical: AppSpace.xl, horizontal: AppSpace.lg),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLowest,
+            borderRadius: BorderRadius.circular(corners(context)),
+            border: Border.all(color: scheme.outlineVariant.withValues(alpha: .6)),
+          ),
+          child: Column(
+            children: [
+              Icon(Icons.graphic_eq_outlined, size: 32, color: scheme.onSurfaceVariant.withValues(alpha: .6)),
+              const SizedBox(height: AppSpace.sm),
+              Text(tr('No rhythm preset matches.'), style: text.titleSmall),
+            ],
+          ),
+        ),
+      );
+    }
+    return SliverList.builder(
+      itemCount: list.length,
+      itemBuilder: (_, i) {
+        final preset = list[i];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: AppSpace.sm),
+          child: _RhythmRow(
+            key: ValueKey('rhythm-row-${preset.id}'),
+            preset: preset,
+            sourceLabel: _rhythmSourceLabel(preset.source),
+            onPractice: () {
+              model.selectRhythm(preset);
+              widget.onOpenRhythm?.call();
+            },
+            onFavourite: () => model.toggleRhythmFavourite(preset.id),
+            onDuplicate: () {
+              model.saveRhythmPreset(
+                preset.copyWith(
+                  id: model.rhythms.generateId(),
+                  name: '${preset.name} (Copy)',
+                  source: RhythmSource.custom,
+                  addedAt: DateTime.now().toUtc(),
+                ),
+              );
+            },
+            onExport: () => model.exportRhythmPreset(preset),
+            onDelete: preset.isBuiltIn ? null : () => model.deleteRhythmPreset(preset.id),
+          ),
+        );
+      },
     );
   }
 
@@ -727,6 +890,9 @@ class _LibraryPageState extends State<LibraryPage> {
         await widget.onOpen(e.id, Section.sheet);
       case 'practice':
         await widget.onOpen(e.id, Section.practice);
+      case 'extract-rhythm':
+        final preset = model.extractRhythmFromSong(e.id, openRhythmPage: false);
+        if (preset != null) widget.onOpenRhythm?.call();
       case 'open-video':
         final url = e.source.url?.trim();
         if (url != null && url.isNotEmpty) {
@@ -918,6 +1084,7 @@ class SongRow extends StatelessWidget {
                       return [
                         _item('open', Icons.article_outlined, tr('Open sheet')),
                         _item('practice', Icons.play_circle_outline, tr('Practice')),
+                        if (e.hasAudio) _item('extract-rhythm', Icons.graphic_eq_outlined, tr('Extract rhythm preset')),
                         if (canReanalyse) _item('reanalyse', Icons.refresh, tr('Find the chords again')),
                         if (hasVideoUrl) _item('open-video', Icons.smart_display_outlined, tr('Open original video')),
                         const PopupMenuDivider(),
@@ -952,6 +1119,155 @@ class SongRow extends StatelessWidget {
     value: value,
     child: Row(children: [Icon(icon, size: 18), const SizedBox(width: AppSpace.sm), Flexible(child: Text(label, overflow: TextOverflow.ellipsis))]),
   );
+}
+
+class _RhythmRow extends StatelessWidget {
+  const _RhythmRow({
+    super.key,
+    required this.preset,
+    required this.sourceLabel,
+    required this.onPractice,
+    required this.onFavourite,
+    required this.onDuplicate,
+    required this.onExport,
+    this.onDelete,
+  });
+
+  final RhythmPreset preset;
+  final String sourceLabel;
+  final VoidCallback onPractice;
+  final VoidCallback onFavourite;
+  final VoidCallback onDuplicate;
+  final VoidCallback onExport;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final r = cornerSizes(context).control;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(r),
+      child: InkWell(
+        onTap: onPractice,
+        borderRadius: BorderRadius.circular(r),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(r),
+            border: Border.all(color: scheme.outlineVariant.withValues(alpha: .7)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: .14),
+                  borderRadius: BorderRadius.circular(r * 0.75),
+                  border: Border.all(color: scheme.primary.withValues(alpha: .42)),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  preset.timeSignatureLabel,
+                  style: text.titleSmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      preset.name,
+                      style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Wrap(
+                      spacing: AppSpace.xs,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '${preset.bpm.round()} BPM · ${preset.style} · $sourceLabel',
+                          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                        if (preset.strumSummary.isNotEmpty)
+                          Text(
+                            preset.strumSummary,
+                            style: text.labelSmall?.copyWith(fontFamily: 'monospace', color: scheme.onSurfaceVariant),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    SizedBox(
+                      height: 16,
+                      width: 180,
+                      child: CustomPaint(
+                        painter: RhythmMiniStripPainter(preset: preset, scheme: scheme),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpace.sm),
+              FilledButton.tonalIcon(
+                key: ValueKey('practice-rhythm-${preset.id}'),
+                onPressed: onPractice,
+                style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                icon: const Icon(Icons.play_arrow, size: 18),
+                label: Text(tr('Practice')),
+              ),
+              IconButton(
+                key: ValueKey('fav-rhythm-${preset.id}'),
+                tooltip: preset.favourite ? tr('Remove from favourites') : tr('Add to favourites'),
+                icon: Icon(
+                  preset.favourite ? Icons.star : Icons.star_outline,
+                  color: preset.favourite ? markColors(context).fresh : null,
+                ),
+                onPressed: onFavourite,
+              ),
+              PopupMenuButton<String>(
+                key: ValueKey('menu-rhythm-${preset.id}'),
+                tooltip: tr('More'),
+                onSelected: (v) {
+                  switch (v) {
+                    case 'practice':
+                      onPractice();
+                    case 'duplicate':
+                      onDuplicate();
+                    case 'export':
+                      onExport();
+                    case 'delete':
+                      onDelete?.call();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'practice', child: Text(tr('Practice'))),
+                  PopupMenuItem(value: 'duplicate', child: Text(tr('Duplicate'))),
+                  PopupMenuItem(value: 'export', child: Text(tr('Export JSON'))),
+                  if (onDelete != null) ...[
+                    const PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Text(tr('Delete'), style: TextStyle(color: scheme.error)),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class RenameDialog extends StatefulWidget {

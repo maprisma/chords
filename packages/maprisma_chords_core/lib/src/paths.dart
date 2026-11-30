@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 ///
 /// - `~/.config/maprisma-chords/settings.json` (app settings)
 /// - `~/.local/share/maprisma-chords/library/` (saved song entries)
+/// - `~/.local/share/maprisma-chords/rhythms/` (user rhythm presets)
 final class ChordsPaths {
   ChordsPaths({required this.home, required this.config, required this.data});
 
@@ -28,6 +29,7 @@ final class ChordsPaths {
   String get settingsFile => p.join(config, 'settings.json');
   String get libraryDir => p.join(data, 'library');
   String get trashDir => p.join(libraryDir, '.trash');
+  String get rhythmsDir => p.join(data, 'rhythms');
 
   /// Creates the config and library folders privately (`0700`) when missing.
   void ensure() {

@@ -16,6 +16,7 @@ import 'help_page.dart';
 import 'library_page.dart';
 import 'model.dart';
 import 'practice_page.dart';
+import 'rhythm_page.dart';
 import 'settings_page.dart';
 import 'sheet_page.dart';
 import 'theme.dart';
@@ -23,7 +24,7 @@ import 'tuner_page.dart';
 import 'window.dart';
 
 /// The window's pages, in the sidebar's order.
-enum Section { library, sheet, practice, tuner, askAi, help, settings }
+enum Section { library, sheet, practice, tuner, rhythm, askAi, help, settings }
 
 /// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
 /// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
@@ -71,6 +72,7 @@ class ChordsHomeState extends State<ChordsHome> {
     }
     if (section == Section.practice) unawaited(model.practice?.pause());
     if (section == Section.tuner) unawaited(model.stopTunerSession());
+    if (section == Section.rhythm) unawaited(model.stopRhythmSession());
     section = section == Section.practice && model.hasSong ? Section.sheet : Section.library;
   });
 
@@ -80,6 +82,7 @@ class ChordsHomeState extends State<ChordsHome> {
     if (model.editing) model.setEditing(false);
     unawaited(model.practice?.hold());
     unawaited(model.stopTunerSession());
+    unawaited(model.stopRhythmSession());
   }
 
   /// A page; Sheet and Practice only with a song open (`--page sheet` without one stays put).
@@ -89,6 +92,7 @@ class ChordsHomeState extends State<ChordsHome> {
     setState(() {
       if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
       if (section == Section.tuner && s != Section.tuner) unawaited(model.stopTunerSession());
+      if (section == Section.rhythm && s != Section.rhythm) unawaited(model.stopRhythmSession());
       section = s;
     });
   }
@@ -158,6 +162,8 @@ class ChordsHomeState extends State<ChordsHome> {
   void openAskAi({String? prompt, String? category}) {
     setState(() {
       if (section == Section.practice) unawaited(model.practice?.pause());
+      if (section == Section.tuner) unawaited(model.stopTunerSession());
+      if (section == Section.rhythm) unawaited(model.stopRhythmSession());
       _askPrompt = prompt;
       _askCategory = category;
       _askTrigger++;
@@ -396,6 +402,20 @@ class ChordsHomeState extends State<ChordsHome> {
       return;
     }
     if (local.isNotEmpty) {
+      // Rhythm preset JSON files import directly into the Rhythm Library.
+      final first = local.first;
+      if (first.toLowerCase().endsWith('.rhythm.json') || first.toLowerCase().endsWith('.json')) {
+        try {
+          final raw = readRegularNoFollow(first, maxBytes: 512 * 1024);
+          final imported = model.importRhythmJson(raw);
+          if (imported.isNotEmpty) {
+            open(Section.rhythm);
+            return;
+          }
+        } on Object {
+          // fall through to normal file import
+        }
+      }
       // the note first, so a refusal (not audio, busy) is the message that stays
       if (local.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
       _showProgressPage();
@@ -426,6 +446,8 @@ class ChordsHomeState extends State<ChordsHome> {
       onSetting: widget.onSetting,
       onHelp: () => open(Section.help),
       onOpenFile: chooseAudioFile,
+      onOpenRhythm: () => open(Section.rhythm),
+      onAskAiRhythm: () => openAskAi(category: 'rhythm'),
     ),
     Section.sheet => SheetPage(
       key: const ValueKey('sheet-page'),
@@ -447,12 +469,19 @@ class ChordsHomeState extends State<ChordsHome> {
       model: model,
       noteNames: widget.settings['note_names'] as String? ?? 'letters',
     ),
+    Section.rhythm => RhythmPage(
+      key: const ValueKey('rhythm-page'),
+      model: model,
+      onBack: back,
+      onAskAiRhythm: () => openAskAi(category: 'rhythm'),
+    ),
     Section.askAi => AskAiPage(
       key: const ValueKey('ask-ai-page-view'),
       model: model,
       settings: widget.settings,
       onBack: back,
       onOpenSheet: () => open(Section.sheet),
+      onOpenRhythm: () => open(Section.rhythm),
       onOpenSettings: () => open(Section.settings),
       initialPrompt: _askPrompt,
       initialCategory: _askCategory,
@@ -631,6 +660,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.sheet => on ? Icons.article : Icons.article_outlined,
     Section.practice => on ? Icons.play_circle : Icons.play_circle_outline,
     Section.tuner => on ? Icons.tune : Icons.tune_outlined,
+    Section.rhythm => on ? Icons.graphic_eq : Icons.graphic_eq_outlined,
     Section.askAi => on ? Icons.auto_awesome : Icons.auto_awesome_outlined,
     Section.help => on ? Icons.help : Icons.help_outline,
     Section.settings => on ? Icons.settings : Icons.settings_outlined,
@@ -641,6 +671,7 @@ class ChordsSidebar extends StatelessWidget {
     Section.sheet => tr('Sheet'),
     Section.practice => tr('Practice'),
     Section.tuner => tr('Tuner'),
+    Section.rhythm => tr('Rhythm'),
     Section.askAi => tr('Ask AI'),
     Section.help => tr('Help'),
     Section.settings => tr('Settings'),
@@ -689,6 +720,7 @@ class ChordsSidebar extends StatelessWidget {
                   nav(Section.sheet, enabled: hasSong, detail: hasSong ? songTitle : null),
                   nav(Section.practice, enabled: hasSong),
                   nav(Section.tuner),
+                  nav(Section.rhythm),
                   nav(Section.askAi),
                 ],
               ),

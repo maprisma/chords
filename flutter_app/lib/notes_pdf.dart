@@ -118,6 +118,7 @@ class NotesSource {
     this.tempo,
     this.key,
     this.beatsPerBar = 4,
+    this.beatUnit = 4,
     this.timeline = const [],
     this.chordShift = 0,
     this.transpose = 0,
@@ -134,6 +135,7 @@ class NotesSource {
   final double? firstDownbeat, tempo;
   final MusicalKey? key;
   final int beatsPerBar;
+  final int beatUnit;
   final List<NotesMark> timeline;
 
   /// Semitones the chord names move (the capo for non-guitar parts: the sounding chords).
@@ -194,6 +196,8 @@ NotesSource? notesSource(ChordsModel m, String instrument, {NoteNaming naming = 
   final title = (m.current?.title.isNotEmpty ?? false) ? m.current!.title : (played.title.isNotEmpty ? played.title : tr('Untitled'));
   final tab = _guitars.contains(instrument) ? 'guitar' : (instrument == 'bass' ? 'bass' : null);
   final tempo = m.shownTempo ?? (a.tempoBpm.isFinite && a.tempoBpm > 0 ? a.tempoBpm : null);
+  final ts = m.effectiveTimeSignature;
+  final effDowns = m.effectiveDownbeats(beats);
   return NotesSource(
     title: title,
     artist: played.artist.isEmpty ? null : played.artist,
@@ -201,10 +205,11 @@ NotesSource? notesSource(ChordsModel m, String instrument, {NoteNaming naming = 
     instrumentName: notesInstrumentLabel(instrument),
     notes: notes,
     beats: beats,
-    firstDownbeat: downs.isEmpty ? null : downs.first,
+    firstDownbeat: effDowns.isEmpty ? (downs.isEmpty ? null : downs.first) : effDowns.first,
     tempo: tempo,
     key: sheet.soundingKey,
-    beatsPerBar: PracticeController.beatsPerBar,
+    beatsPerBar: ts.beatsPerBar,
+    beatUnit: ts.beatUnit,
     timeline: timeline,
     chordShift: tab == 'guitar' ? 0 : capo,
     transpose: transpose,
@@ -671,7 +676,7 @@ class _Painter {
     }
     if (s.first) {
       // the time signature: each digit fills two staff spaces
-      for (final (n, st) in [(lay.grid.beatsPerBar, 6), (4, 2)]) {
+      for (final (n, st) in [(lay.grid.beatsPerBar, 6), (lay.source.beatUnit, 2)]) {
         final size = gap * 2.15;
         final mid = y0 + _stepY(st);
         // the digits' height is about .73 of the size: centred on the step
@@ -975,7 +980,7 @@ void _drawPage(_Pen pen, NotesLayout lay, int n, _Painter painter) {
       source.instrumentName,
       if (source.key != null) trf('Key {0}', [keyName(source.key, source.naming)]),
       if (source.tempo case final t? when t.isFinite && t > 0) trf('{0} BPM', [t.round()]),
-      '${lay.grid.beatsPerBar}/4',
+      '${lay.grid.beatsPerBar}/${source.beatUnit}',
     ];
     pen.text(facts.join(' · '), _marginX, yy, 10.5, _ink, strong: true, maxWidth: lay.contentW);
     yy += 16;

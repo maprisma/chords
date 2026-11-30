@@ -32,9 +32,9 @@ final class InstrumentStageGeometry {
     };
     bottomY = math.max(nutY + 24.0, h - 18.0);
     neckHalfW = switch (instrument) {
-      TunerInstrument.guitar => _safeClamp(w * 0.145, 22.0, math.min(56.0, w * 0.22)),
-      TunerInstrument.violin => _safeClamp(w * 0.095, 16.0, math.min(40.0, w * 0.18)),
-      TunerInstrument.bass => _safeClamp(w * 0.140, 22.0, math.min(56.0, w * 0.22)),
+      TunerInstrument.guitar => _safeClamp(math.min(w * 0.145, h * 0.125), 22.0, math.min(82.0, w * 0.22)),
+      TunerInstrument.violin => _safeClamp(math.min(w * 0.095, h * 0.088), 16.0, math.min(58.0, w * 0.18)),
+      TunerInstrument.bass => _safeClamp(math.min(w * 0.140, h * 0.120), 22.0, math.min(80.0, w * 0.22)),
     };
     headTopY = switch (instrument) {
       TunerInstrument.violin => h * 0.10,
@@ -67,8 +67,8 @@ final class InstrumentStageGeometry {
       case TunerInstrument.guitar:
         // Classic 3+3 layout: left side bottom->top = strings 0, 1, 2 (E2, A2, D3);
         // right side top->bottom = strings 3, 4, 5 (G3, B3, E4).
-        final headHalfW = _safeClamp(neckHalfW * 1.48, 30.0, math.min(86.0, w * 0.30));
-        final pegOut = _safeClamp(headHalfW + 30.0, headHalfW + 14.0, w * 0.40);
+        final headHalfW = _safeClamp(neckHalfW * 1.48, 30.0, math.min(126.0, w * 0.30));
+        final pegOut = _safeClamp(headHalfW + 34.0, headHalfW + 14.0, w * 0.40);
         final rows = [
           nutY - (nutY - headTopY) * 0.24,
           nutY - (nutY - headTopY) * 0.54,
@@ -90,8 +90,8 @@ final class InstrumentStageGeometry {
         // Authentic violin pegbox layout:
         // Left (bass side): G3 (index 0, lower), D4 (index 1, upper).
         // Right (treble side): A4 (index 2, upper), E5 (index 3, lower).
-        final boxHalfW = _safeClamp(neckHalfW * 0.92, 16.0, math.min(38.0, w * 0.22));
-        final pegOut = _safeClamp(boxHalfW + 46.0, boxHalfW + 18.0, w * 0.38);
+        final boxHalfW = _safeClamp(neckHalfW * 0.92, 16.0, math.min(56.0, w * 0.22));
+        final pegOut = _safeClamp(boxHalfW + 52.0, boxHalfW + 18.0, w * 0.38);
         final boxTop = headTopY + (nutY - headTopY) * 0.34;
         final boxH = nutY - boxTop;
         final ys = [
@@ -503,7 +503,7 @@ class InstrumentTunerPainter extends CustomPainter {
 
     switch (instrument) {
       case TunerInstrument.guitar:
-        final hw = (nw * 1.48).clamp(48.0, 86.0);
+        final hw = _safeClamp(nw * 1.48, 30.0, math.min(126.0, g.size.width * 0.30));
         return Path()
           ..moveTo(g.cx - nw, nut)
           ..cubicTo(g.cx - nw * 1.15, nut - h * 0.14, g.cx - hw, nut - h * 0.22, g.cx - hw * 0.96, nut - h * 0.52)
@@ -516,7 +516,7 @@ class InstrumentTunerPainter extends CustomPainter {
           ..close();
 
       case TunerInstrument.violin:
-        final bw = (nw * 1.06).clamp(26.0, 44.0);
+        final bw = _safeClamp(nw * 1.06, 20.0, math.min(64.0, g.size.width * 0.24));
         final boxTop = top + h * 0.34;
         return Path()
           ..moveTo(g.cx - nw, nut)
@@ -527,8 +527,8 @@ class InstrumentTunerPainter extends CustomPainter {
           ..close();
 
       case TunerInstrument.bass:
-        final lw = (nw * 1.62).clamp(52.0, 88.0);
-        final rw = (nw * 1.24).clamp(40.0, 68.0);
+        final lw = _safeClamp(nw * 1.62, 34.0, math.min(126.0, g.size.width * 0.32));
+        final rw = _safeClamp(nw * 1.24, 28.0, math.min(96.0, g.size.width * 0.26));
         return Path()
           ..moveTo(g.cx - nw, nut)
           ..cubicTo(g.cx - lw * 0.98, nut - h * 0.10, g.cx - lw * 1.04, nut - h * 0.55, g.cx - lw * 0.72, top + h * 0.14)
@@ -1089,7 +1089,7 @@ class TunerGaugePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final cx = size.width * 0.5;
     final cy = size.height * 0.88;
-    final radius = math.min(size.width * 0.44, size.height * 0.78).clamp(48.0, 140.0);
+    final radius = _safeClamp(math.min(size.width * 0.44, size.height * 0.80), 46.0, 220.0);
     const sweepTotal = math.pi * 0.84; // ~151° arc
     const startAngle = -math.pi * 0.5 - sweepTotal / 2;
 
@@ -1130,7 +1130,7 @@ class TunerGaugePainter extends CustomPainter {
       final a = angleForCents(c.toDouble());
       final major = c % 25 == 0;
       final zero = c == 0;
-      final rIn = radius - (zero ? 15 : (major ? 12 : 7));
+      final rIn = radius - (zero ? 12 : (major ? 11 : 7));
       final rOut = radius + (zero ? 6 : 2);
       canvas.drawLine(
         Offset(cx + math.cos(a) * rIn, cy + math.sin(a) * rIn),
@@ -1155,7 +1155,7 @@ class TunerGaugePainter extends CustomPainter {
           ),
           textDirection: TextDirection.ltr,
         )..layout();
-        final rLbl = radius - 24;
+        final rLbl = radius - (zero ? 25 : 24);
         tp.paint(
           canvas,
           Offset(cx + math.cos(a) * rLbl - tp.width / 2, cy + math.sin(a) * rLbl - tp.height / 2),

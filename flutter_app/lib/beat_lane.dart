@@ -39,6 +39,18 @@ class _BeatTexts {
   }
 }
 
+/// Builds a dynamic beat-legend label for [beatsPerBar] (e.g. `'2 3 4 Beat'` for 4/4,
+/// `'2 3 4 5 Beat'` for 5/4, `'2 3 Beat'` for 3/4, `'2–6 Beat'` for 6/8+).
+String beatLegendLabel(int beatsPerBar) {
+  if (beatsPerBar == 4) return tr('2 3 4 Beat');
+  if (beatsPerBar <= 2) return trf('{0} Beat', ['2']);
+  if (beatsPerBar <= 5) {
+    final nums = [for (var b = 2; b <= beatsPerBar; b++) '$b'].join(' ');
+    return trf('{0} Beat', [nums]);
+  }
+  return trf('{0} Beat', ['2–$beatsPerBar']);
+}
+
 /// Optional Beat timeline lane synced to [TimelineClock].
 class BeatLanePainter extends CustomPainter {
   BeatLanePainter({
@@ -275,8 +287,8 @@ class BeatLanePainter extends CustomPainter {
         );
         numTp.paint(canvas, Offset(x - numTp.width / 2, runwayY - numTp.height / 2));
       } else {
-        // Beats 2, 3, 4: crisp circular pulse nodes (beat 3 slightly larger/brighter as secondary accent).
-        final isSecondary = numInBar == 3;
+        // Non-downbeat pulse nodes: honor time signature's musical secondary accent (e.g. Beat 3 in 4/4, Beat 4 in 5/4 or 6/8).
+        final isSecondary = numInBar == p.timeSignature.secondaryAccentBeat;
         final r = (isSecondary ? 9.6 : 8.4) + (active ? 1.4 : 0.0);
 
         if (proximity > 0) {
@@ -496,8 +508,10 @@ class BeatLanePainter extends CustomPainter {
 }
 
 /// Header trailing widget for the Beat timeline card:
+/// - Clickable Time Signature pill (e.g. `5/4 ▾`) to view/override the song's meter,
 /// - Current BPM pill (e.g. `120 BPM` when `bpm > 0`),
-/// - Live 4-dot mini beat meter (`1 2 3 4`) lighting up on the active beat,
+/// - Live mini beat meter (`1 .. N`) lighting up on the active beat,
+/// - Optional "Practice this rhythm" button to extract the song's groove into Rhythm Practice,
 /// - Compact `?` info button (`ValueKey('beat-lane-info')`) explaining what a beat is.
 class BeatLaneHeaderTrailing extends StatelessWidget {
   const BeatLaneHeaderTrailing({
@@ -505,11 +519,21 @@ class BeatLaneHeaderTrailing extends StatelessWidget {
     required this.clock,
     this.bpm,
     this.availableWidth = double.infinity,
+    this.timeSignature,
+    this.detectedTimeSignature,
+    this.isTimeSignatureOverride = false,
+    this.onTimeSignatureChanged,
+    this.onExtractRhythm,
   });
 
   final TimelineClock clock;
   final double? bpm;
   final double availableWidth;
+  final TimeSignature? timeSignature;
+  final TimeSignature? detectedTimeSignature;
+  final bool isTimeSignatureOverride;
+  final ValueChanged<TimeSignature?>? onTimeSignatureChanged;
+  final VoidCallback? onExtractRhythm;
 
   static String get _explanation =>
       tr('A beat is the steady pulse you tap your foot to. Beat 1 marks the start of each bar; & sits halfway between beats.');
@@ -519,12 +543,123 @@ class BeatLaneHeaderTrailing extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final scale = MediaQuery.textScalerOf(context).scale(1);
-    final showBpm = bpm != null && bpm!.isFinite && bpm! > 0 && availableWidth >= 290 * scale;
-    final showMeter = availableWidth >= 210 * scale;
+    final ts = timeSignature ?? clock.p.timeSignature;
+    final det = detectedTimeSignature ?? ts;
+    final showBpm = bpm != null && bpm!.isFinite && bpm! > 0 && availableWidth >= 320 * scale;
+    final showMeter = availableWidth >= 230 * scale;
+    final showSig = availableWidth >= 180 * scale;
+    final showExtract = onExtractRhythm != null && availableWidth >= 380 * scale;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (showSig) ...[
+          if (onTimeSignatureChanged != null)
+            Tooltip(
+              message: tr('Time signature'),
+              child: PopupMenuButton<String>(
+                key: const ValueKey('beat-lane-meter-sig'),
+                padding: EdgeInsets.zero,
+                tooltip: '',
+                onSelected: (v) {
+                  if (v == 'auto') {
+                    onTimeSignatureChanged!(null);
+                  } else {
+                    final parsed = TimeSignature.tryParse(v);
+                    if (parsed != null) onTimeSignatureChanged!(parsed);
+                  }
+                },
+                itemBuilder: (context) => [
+                  PopupMenuItem<String>(
+                    value: 'auto',
+                    child: Row(
+                      children: [
+                        Icon(
+                          !isTimeSignatureOverride ? Icons.check : Icons.auto_awesome,
+                          size: 16,
+                          color: !isTimeSignatureOverride ? scheme.primary : scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: AppSpace.sm),
+                        Text(trf('Auto ({0})', [det.label])),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuDivider(),
+                  for (final preset in TimeSignature.presets)
+                    PopupMenuItem<String>(
+                      value: preset.label,
+                      child: Row(
+                        children: [
+                          Icon(
+                            isTimeSignatureOverride && ts == preset ? Icons.check : Icons.music_note_outlined,
+                            size: 16,
+                            color: isTimeSignatureOverride && ts == preset ? scheme.primary : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: AppSpace.sm),
+                          Text(preset.label),
+                        ],
+                      ),
+                    ),
+                ],
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: isTimeSignatureOverride
+                        ? scheme.primary.withValues(alpha: .16)
+                        : scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: isTimeSignatureOverride
+                          ? scheme.primary.withValues(alpha: .65)
+                          : scheme.outlineVariant,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        ts.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: text.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: isTimeSignatureOverride ? scheme.primary : scheme.onSurface,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(width: 1),
+                      Icon(
+                        Icons.arrow_drop_down,
+                        size: 14,
+                        color: isTimeSignatureOverride ? scheme.primary : scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
+            Container(
+              key: const ValueKey('beat-lane-meter-sig'),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Text(
+                ts.label,
+                maxLines: 1,
+                softWrap: false,
+                style: text.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onSurface,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          const SizedBox(width: AppSpace.xs),
+        ],
         if (showBpm) ...[
           Container(
             key: const ValueKey('beat-lane-bpm'),
@@ -550,6 +685,30 @@ class BeatLaneHeaderTrailing extends StatelessWidget {
         if (showMeter) ...[
           _LiveBeatMeter(clock: clock),
           const SizedBox(width: AppSpace.xs),
+        ],
+        if (showExtract) ...[
+          Tooltip(
+            message: tr('Practice this rhythm'),
+            child: InkWell(
+              key: const ValueKey('beat-lane-extract-rhythm'),
+              onTap: onExtractRhythm,
+              borderRadius: BorderRadius.circular(999),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Container(
+                  width: max(22.0, 20.0 * min(scale, 1.35)),
+                  height: max(22.0, 20.0 * min(scale, 1.35)),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHigh,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(Icons.graphic_eq_rounded, size: 13, color: scheme.primary),
+                ),
+              ),
+            ),
+          ),
         ],
         Tooltip(
           message: _explanation,
@@ -628,7 +787,7 @@ class BeatLaneHeaderTrailing extends StatelessWidget {
                         border: Border.all(color: scheme.primary.withValues(alpha: .78), width: 1.4),
                       ),
                     ),
-                    label: tr('2 3 4 Beat'),
+                    label: beatLegendLabel(clock.p.beatsPerBar),
                   ),
                   _legendBadge(
                     context,
@@ -696,6 +855,7 @@ class _LiveBeatMeter extends StatefulWidget {
 
 class _LiveBeatMeterState extends State<_LiveBeatMeter> {
   int _beatInBar = 0;
+  int _beatsPerBar = 4;
   bool _hasBeats = false;
 
   @override
@@ -730,9 +890,11 @@ class _LiveBeatMeterState extends State<_LiveBeatMeter> {
     final has = p.beats.isNotEmpty;
     final idx = has ? p.beatAt(widget.clock.highlight) : -1;
     final bib = idx < 0 ? 0 : p.beatInBar(idx);
-    if (has == _hasBeats && bib == _beatInBar) return false;
+    final bpb = p.beatsPerBar;
+    if (has == _hasBeats && bib == _beatInBar && bpb == _beatsPerBar) return false;
     _hasBeats = has;
     _beatInBar = bib;
+    _beatsPerBar = bpb;
     return true;
   }
 
@@ -758,7 +920,7 @@ class _LiveBeatMeterState extends State<_LiveBeatMeter> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (var b = 1; b <= PracticeController.beatsPerBar; b++) ...[
+          for (var b = 1; b <= _beatsPerBar; b++) ...[
             if (b > 1) const SizedBox(width: 2),
             Builder(
               builder: (_) {

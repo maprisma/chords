@@ -68,6 +68,74 @@ pub fn strummed(chords: &[(Vec<i32>, usize)], bpm: f32, rate: u32) -> Vec<f32> {
     x
 }
 
+/// Drum hits of one beat (velocities 0…1).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hits {
+    pub kick: f32,
+    pub snare: f32,
+    pub hat: f32,
+}
+
+/// Simple kick (pitch drop 120→50 Hz), snare (190 Hz shell + noise) and
+/// closed hat (differentiated noise) one-shots.
+fn drum(kind: u8, rate: u32, seed: &mut u32) -> Vec<f32> {
+    let n = (0.15 * rate as f32) as usize;
+    let mut phase = 0.0f32;
+    let mut prev = 0.0f32;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let r = (*seed >> 9) as f32 / (1u32 << 23) as f32 * 2.0 - 1.0;
+            let hp = r - prev;
+            prev = r;
+            match kind {
+                0 => {
+                    phase += 2.0 * PI * (50.0 + 70.0 * (-t / 0.03).exp()) / rate as f32;
+                    0.9 * phase.sin() * (-t / 0.12).exp()
+                }
+                1 => 0.35 * (2.0 * PI * 190.0 * t).sin() * (-t / 0.05).exp() + 0.3 * hp * (-t / 0.06).exp(),
+                _ => 0.25 * hp * (-t / 0.012).exp(),
+            }
+        })
+        .collect()
+}
+
+/// A band groove: per beat a chord (re-attacked like [`strummed`], quieter)
+/// and drum hits; `sub` hats per beat (the extra ones at half the beat's hat
+/// velocity) for an even subdivision.
+pub fn groove(beats: &[(Vec<i32>, Hits)], bpm: f32, rate: u32, sub: usize) -> Vec<f32> {
+    let beat = 60.0 / bpm;
+    let len = (beat * rate as f32) as usize;
+    let mut x = vec![0.0f32; ((beats.len() as f32 * beat + 0.5) * rate as f32) as usize];
+    let mut seed: u32 = 777;
+    for (b, (notes, hits)) in beats.iter().enumerate() {
+        let t0 = (b as f32 * beat * rate as f32) as usize;
+        let amp = 0.35 / notes.len().max(1) as f32;
+        let tone: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let env = (-t * 3.0).exp();
+                notes.iter().map(|&m| amp * env * (2.0 * PI * midi_hz(m as f32) * t).sin()).sum()
+            })
+            .collect();
+        mix_at(&mut x, &tone, t0);
+        for (kind, v) in [(0u8, hits.kick), (1, hits.snare), (2, hits.hat)] {
+            if v > 0.0 {
+                let d: Vec<f32> = drum(kind, rate, &mut seed).iter().map(|s| s * v).collect();
+                mix_at(&mut x, &d, t0);
+            }
+        }
+        for k in 1..sub.max(1) {
+            if hits.hat > 0.0 {
+                let d: Vec<f32> = drum(2, rate, &mut seed).iter().map(|s| s * 0.5 * hits.hat).collect();
+                mix_at(&mut x, &d, t0 + k * len / sub);
+            }
+        }
+    }
+    x
+}
+
 /// Click track: 10 ms decaying 1.5 kHz bursts at `bpm`.
 pub fn click_track(bpm: f32, secs: f32, rate: u32) -> Vec<f32> {
     let n = (secs * rate as f32) as usize;

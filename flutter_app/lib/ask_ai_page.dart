@@ -11,6 +11,7 @@ import 'app_look.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
+import 'rhythm_painter.dart' show RhythmMiniStripPainter;
 import 'suggested_videos_card.dart';
 import 'theme.dart';
 
@@ -42,6 +43,7 @@ class AskAiPage extends StatefulWidget {
     required this.settings,
     required this.onBack,
     required this.onOpenSheet,
+    this.onOpenRhythm,
     this.onOpenSettings,
     this.initialPrompt,
     this.initialCategory,
@@ -52,6 +54,7 @@ class AskAiPage extends StatefulWidget {
   final Map<String, dynamic> settings;
   final VoidCallback onBack;
   final VoidCallback onOpenSheet;
+  final VoidCallback? onOpenRhythm;
   final VoidCallback? onOpenSettings;
   final String? initialPrompt;
   final String? initialCategory;
@@ -139,10 +142,10 @@ class _AskAiPageState extends State<AskAiPage> {
       (Icons.tune, tr('Best key or capo position to play this song easily')),
     ],
     'rhythm' => [
-      (Icons.music_note_outlined, tr('Easy rhythm and comping pattern for this song')),
-      (Icons.graphic_eq, tr('Groove ideas for guitar, piano and bass in 4/4')),
-      (Icons.waves, tr('Simple walking bass line for this chord progression')),
-      (Icons.timer_outlined, tr('How to keep steady rhythm during chord changes')),
+      (Icons.graphic_eq, tr('Create a 5/4 Take Five jazz groove preset')),
+      (Icons.music_note_outlined, tr('Create a playable rhythm preset for this song')),
+      (Icons.waves, tr('Reggae off-beat skank strumming preset at 84 BPM')),
+      (Icons.timer_outlined, tr('6/8 Irish folk ballad strumming pattern preset')),
     ],
     _ => [
       (Icons.school_outlined, tr('Give me a 10-minute practice plan for this song')),
@@ -668,6 +671,98 @@ class _AskAiPageState extends State<AskAiPage> {
                   ],
                 ),
               ),
+          ],
+          if (res.rhythmPreset case final preset?) ...[
+            const SizedBox(height: AppSpace.md),
+            Container(
+              key: const ValueKey('ask-ai-rhythm-preset'),
+              padding: const EdgeInsets.all(AppSpace.md),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh.withValues(alpha: .65),
+                borderRadius: BorderRadius.circular(r),
+                border: Border.all(color: scheme.primary.withValues(alpha: .35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.graphic_eq_rounded, size: 18, color: scheme.primary),
+                      const SizedBox(width: AppSpace.xs),
+                      Expanded(
+                        child: Text(
+                          preset.name,
+                          style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: .15),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${preset.timeSignatureLabel} · ${preset.bpm.round()} BPM',
+                          style: text.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (preset.description.isNotEmpty) ...[
+                    const SizedBox(height: AppSpace.xs),
+                    Text(preset.description, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                  ],
+                  if (preset.strumSummary.isNotEmpty) ...[
+                    const SizedBox(height: AppSpace.xs),
+                    Text(
+                      preset.strumSummary,
+                      style: text.labelMedium?.copyWith(fontFamily: 'monospace', color: scheme.onSurface),
+                    ),
+                  ],
+                  const SizedBox(height: AppSpace.xs),
+                  SizedBox(
+                    height: 20,
+                    width: double.infinity,
+                    child: CustomPaint(
+                      painter: RhythmMiniStripPainter(preset: preset, scheme: scheme),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpace.sm),
+                  Wrap(
+                    spacing: AppSpace.sm,
+                    runSpacing: AppSpace.xs,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const ValueKey('ask-ai-rhythm-audition'),
+                        onPressed: () => unawaited(m.auditionRhythmPreset(preset)),
+                        icon: Icon(
+                          m.rhythmPlaying && m.activeRhythm.id == preset.id ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                          size: 18,
+                        ),
+                        label: Text(m.rhythmPlaying && m.activeRhythm.id == preset.id ? tr('Stop') : tr('Preview')),
+                      ),
+                      OutlinedButton.icon(
+                        key: const ValueKey('ask-ai-rhythm-save'),
+                        onPressed: () => m.saveAiRhythmPreset(preset, openPage: false),
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: Text(tr('Save to Library')),
+                      ),
+                      FilledButton.icon(
+                        key: const ValueKey('ask-ai-rhythm-practice'),
+                        onPressed: () {
+                          m.saveAiRhythmPreset(preset, openPage: false);
+                          widget.onOpenRhythm?.call();
+                        },
+                        icon: const Icon(Icons.graphic_eq_rounded, size: 18),
+                        label: Text(tr('Save & Practice')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ],
         ],
       ),

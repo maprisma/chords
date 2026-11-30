@@ -41,8 +41,8 @@ Build needs the ALSA and PipeWire headers (`alsa-lib`, `libpipewire`) and clang
 - Exits on stdin EOF, on `quit`, and when the parent dies (`PR_SET_PDEATHSIG` = `SIGTERM`;
   checked again right after setting it). A broken stdout pipe also ends the process.
   On EOF, `quit` and a broken pipe, half-written temporary files are removed first.
-  On EOF and `quit` the tuner's microphone stream and the reference-tone output are
-  closed and their threads joined first (`quit` answers after that).
+  On EOF and `quit` the tuner's microphone stream, the reference-tone output and the
+  rhythm output are closed and their threads joined first (`quit` answers after that).
 - Job threads (load/analyse) are panic-guarded: a panic answers `internal` and frees the
   job slot. `cancel` and the job's final commit are atomic: once `cancel` answered
   `cancelled: true`, the job answers `cancelled` (also when it fails afterwards, e.g.
@@ -51,8 +51,9 @@ Build needs the ALSA and PipeWire headers (`alsa-lib`, `libpipewire`) and clang
   `{"id":null,"ok":false,"error":{"code":"bad_request",…}}`.
 - The stdin loop never blocks. `load` and `analyse` run on a job thread (one job at a time),
   playback commands go to the player thread, which owns the audio stream and answers them.
-  `play_tone` / `stop_tone` go to the tone thread the same way. Only `tuner_stop` (and
-  `quit`) wait briefly, until the microphone stream is closed.
+  `play_tone` / `stop_tone` go to the tone thread the same way, the `rhythm_*` commands to
+  the rhythm thread. Only `tuner_stop`, `rhythm_start` while the tuner runs (and `quit`)
+  wait briefly, until the microphone stream is closed.
 - Replies may arrive out of order (a `seek` reply can come before an earlier `load` reply).
   Match them by `id`.
 
@@ -75,19 +76,23 @@ Events (no id): `{"event":"…", …fields}`.
 | `analyse` (also `analyze`) | – (current track) | see *Analysis result*; cached per track, a second call answers at once (but `busy` while a load runs) |
 | `melody` | optional `beats` (s[]), `key` (`{root, mode}`) | `notes`, `sections` (see *Melody*): re-runs only the melody step (uses the given `beats`/`key` or the cached ones when `analyse` ran) and updates the cached analysis; progress stage `melody`; `busy` / `no_track` like `analyse` |
 | `band` | optional `beats` (s[]), `chords`, `sections`, `tuning_cents` | `is_band`, `instruments`, `bass`, `drums` (see *Band*): re-runs only the band/instrument separation step (uses the given `beats` or the cached ones) and updates the cached analysis; progress stage `band`; `busy` / `no_track` like `analyse` |
-| `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs. Stops a playing reference tone |
+| `play` | – | `position` (s). From the end it restarts at 0 (or at loop A). `busy` while a capture runs. Stops a playing reference tone and the rhythm |
 | `pause` | – | `position` (s) |
 | `seek` | `position` (s, clamped to 0…duration) | `position` (s) |
 | `speed` | `factor` 0.4…1.2 (40–120 %) | `factor`. Works without a track (kept for the next one) |
 | `loop` | `a`, `b` (s, `b > a`) to set; both missing or `null` to clear | `loop`: `{"a":…, "b":…}` or `null`. Setting a loop jumps to `a` when the position is outside A–B |
 | `cancel` | – | `cancelled`: `true` when a load/analyse/melody/band was running, or a `capture_stop` was saving. The cancelled request then answers with error `cancelled` (a cancelled `capture_stop` leaves no `audio.wav`) |
-| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first. `busy` while the tuner runs |
+| `capture_start` | `dest_dir` (absolute, required), `max_seconds` (default 1800, max 7200), `stop_on_silence` (bool, default `true`) | `rate`, `channels` of the recording (PipeWire delivers 48000 / 2). Pauses our own playback first (song, tone, rhythm). `busy` while the tuner runs |
 | `capture_stop` | – | saves `dest_dir/audio.wav` and loads it as the current track: same fields as `load` (`duration`, `sample_rate`, `channels`, `audio_path`) plus `source: "capture"`. Saving holds the job slot; a `cancel` meanwhile answers it with `cancelled`, and `audio.wav` appears only when the save is committed |
 | `capture_cancel` | – | `cancelled: true`; nothing is saved |
-| `tuner_start` | optional `a4_hz` (415…466, default 440) | `rate` (48000), `a4_hz`. Pauses the song, opens the default microphone, then sends `tuner` events. `busy` while a capture or the tuner runs; `no_audio_device` without PipeWire |
+| `tuner_start` | optional `a4_hz` (415…466, default 440) | `rate` (48000), `a4_hz`. Pauses the song and stops the rhythm, opens the default microphone, then sends `tuner` events. `busy` while a capture or the tuner runs; `no_audio_device` without PipeWire |
 | `tuner_stop` | – | `stopped`: `true` if the tuner ran (the microphone is closed when this answers), `false` otherwise |
 | `play_tone` | `hz` (25…2000, required), optional `instrument` (`"guitar"` \| `"violin"` \| `"bass"`, default `"guitar"`), `duration` (s, 0.2…5, default 2.2) | `hz`, `instrument`, `duration`. Works with or without a track and while the tuner runs; replaces a playing tone (10 ms fade). `busy` while a capture runs; `no_audio_device` without an output |
 | `stop_tone` | – | `stopped`: `true` if a tone was playing (it fades out in 10 ms), `false` otherwise |
+| `rhythm_start` | `bpm` (30…240), `beats_per_bar` (2…12), `subdivision` (steps per beat, 1…4), `steps` (1…192 × `{strum, kick, snare, hat, click, accent?, hat_open?}`), optional `beat_unit` (4 \| 8, default 4), `swing` (0…0.5, default 0), `count_in_bars` (0…2, default 0), `mutes`, `volumes`, `chord_freqs`, `ramp` (see *Rhythm trainer*) | `bpm`, `total_steps`. Starts (or restarts) the sequencer at bar 1 after the count-in, then sends `rhythm_tick` events. Pauses the song, stops a reference tone and the tuner. `busy` while a capture runs; `no_audio_device` without an output |
+| `rhythm_update` | any subset of the `rhythm_start` fields; `"ramp": null` clears the ramp | `updated`: `true` when the rhythm runs (changed live: the bar, beat and progress of the current step are kept), `false` when it is stopped (also when its output just failed: then `rhythm_stopped` is sent first and the output is not reopened) |
+| `rhythm_stop` | – | `stopped`: `true` if the rhythm was running (it fades out in 10 ms), `false` otherwise |
+| `rhythm_preview_hit` | `kind` (`kick` \| `snare` \| `hat` \| `hat_open` \| `click_accent` \| `click` \| `click_sub` \| `strum_d` \| `strum_u` \| `strum_x`), optional `velocity` (0…1, default 1), `chord_freqs` | `played: true`. One hit on the rhythm output, with or without a running rhythm. `busy` while a capture runs |
 | `quit` | – | `{}`, then the process exits |
 
 The `beats`, `chords` and `sections` lists of `melody` / `band` hold at most 40 000 entries
@@ -118,6 +123,8 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `capture_stopped` | `reason` (`max_seconds` \| `silence` \| `source_ended`), `seconds` | the recording stopped by itself; send `capture_stop` to save and load it (or `capture_cancel`) |
 | `tuner` | `hz` (2 decimals or `null`), `midi` (int or `null`), `cents` (−50…+50, 1 decimal, or `null`), `clarity` (0…1, 3 decimals), `rms` (0…1, 3 decimals) | every 45 ms of microphone audio (≈22/s) while the tuner runs; `hz`/`midi`/`cents` are `null` for silence or an unclear pitch |
 | `tuner_stopped` | `reason` (`source_ended` \| `error`) | the microphone stream ended by itself (not after `tuner_stop`); the tuner is free again |
+| `rhythm_tick` | `playing` (bool), `counting_in` (bool), `bar` (1-based; 0 while counting in), `beat` (1-based; within the count-in bar while counting in), `step` (0-based step of the whole pattern, `0…total_steps - 1` across all of its bars; while counting in, the step within the count-in bar), `step_progress` (0…1, 3 decimals), `bpm` (1 decimal; follows the ramp) | on every step and at least every 25 ms while the rhythm runs; one last tick with `playing: false` after it stopped |
+| `rhythm_stopped` | `reason` (`audio_error`) | the rhythm output failed while playing (device gone); the rhythm stopped. Not sent after `rhythm_stop`, `play`, `tuner_start` or `capture_start` |
 
 ### Analysis result
 
@@ -126,6 +133,7 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
  "key":{"root":"G","mode":"major","confidence":0.82},
  "tempo_bpm":120.0,
  "tempo_alternatives":[60.0,240.0],
+ "time_signature":"4/4",
  "beats":[0.51,1.01,…],
  "downbeats":[0.51,2.51,…],
  "chords":[{"start":0.0,"end":2.01,"label":"G","confidence":0.97},…],
@@ -146,7 +154,12 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 - `tempo_alternatives`: half and double tempo (only values within 40…240 BPM). Slow strummed
   songs are often tracked at double tempo (Knockin' on Heaven's Door: 139.8 instead of ~70);
   the window can offer "half time".
-- `downbeats` is every 4th beat (4/4 assumed); the phase is where chord changes happen most.
+- `time_signature`: the detected metre, `"4/4"`, `"3/4"`, `"2/4"`, `"5/4"`, `"6/8"`,
+  `"7/8"` (7 beats at ≥ 140 BPM, else `"7/4"`); see *Metre* below. For `x/8` the beats
+  are eighth notes.
+- `downbeats` is every `beats_per_bar`-th beat of the time signature; the phase is where chord
+  changes happen most (weighted by the length of the chord they start and the tonic) plus
+  the kick / low-band accent when the track has drums.
 - `tuning_cents` is the estimated offset of the recording from A4 = 440 Hz (−50…+50).
 - `melody`: see *Melody* below.
 - `band`: see *Band & instruments* below.
@@ -160,12 +173,12 @@ files are removed on errors, `cancel`, `quit` and stdin EOF.
 | `youtube_unavailable` | video private, deleted, live, no m4a stream, or YouTube cut the download (see below) |
 | `network` | connection, timeout, HTTP error |
 | `too_long` | longer than `max_seconds` (default 30 minutes, up to 120 minutes), or a YouTube download over 250 MB |
-| `no_audio_device` | no output device / stream could not be opened or started (`play`, `play_tone`); for `capture_start` / `tuner_start`: PipeWire not running or no capture stream |
+| `no_audio_device` | no output device / stream could not be opened or started (`play`, `play_tone`, `rhythm_start`, `rhythm_preview_hit`); for `capture_start` / `tuner_start`: PipeWire not running or no capture stream |
 | `cancelled` | the job was cancelled |
 | `bad_request` | invalid JSON, missing/wrong parameter, `http://` or non-YouTube URL, line too long |
 | `unknown_cmd` | unknown `cmd` |
 | `no_track` | `analyse`, `melody`, `band`, `play`, `pause`, `seek`, `loop` before a successful `load` |
-| `busy` | `load`/`analyse`/`melody`/`band` while another job is running (send `cancel` first); `capture_start` while recording or tuning; `play` / `play_tone` while recording; `tuner_start` while recording or tuning |
+| `busy` | `load`/`analyse`/`melody`/`band` while another job is running (send `cancel` first); `capture_start` while recording or tuning; `play` / `play_tone` / `rhythm_start` / `rhythm_preview_hit` while recording; `tuner_start` while recording or tuning |
 | `not_capturing` | `capture_stop` / `capture_cancel` without a running capture |
 | `nothing_captured` | `capture_stop` but the desktop played no sound (all silent) |
 | `io` | file not found / not readable / cannot write `dest_dir` |
@@ -246,6 +259,59 @@ on the first `play_tone` and closed after 1 s of silence, so it never touches th
 stream. A new tone or `stop_tone` fades the old one out over 10 ms (no click). `play`
 stops the tone; `quit` / EOF close the output and join the thread.
 
+## Rhythm trainer (`src/rhythm.rs`)
+
+A step sequencer for practising strumming and timing, on its own cpal output (default
+device, opened on `rhythm_start` / `rhythm_preview_hit`, closed after 1 s of silence) and
+thread, like the reference tone.
+
+- **Clock:** sample-accurate inside the audio callback. A step lasts
+  `rate · 60 / bpm / subdivision` frames (fractional, carried over: no drift); every hit
+  of a step starts on its exact frame, also across callback boundaries. **Swing** (0…0.5)
+  lengthens the even step of each pair within the bar by `swing` and shortens the odd one
+  as much (0.33 ≈ triplet feel); an unpaired last step of an odd bar stays plain, so bars
+  keep their length. `beats_per_bar` 2…12, `beat_unit` 4 or 8, `subdivision` 1…4; the
+  `steps` (at most 192) loop independently of the bar (e.g. two bars of eighths = 16 steps).
+- **Steps:** `strum` `"-"` (none), `"D"` (down), `"U"` (up), `"X"` (muted chuck);
+  `kick`, `snare`, `hat`, `hat_open`, `click` velocities 0…1 (or booleans); `accent`
+  (bool) multiplies the step's velocities by 1.25 and uses the accent click. The click is
+  `click_accent` on beat 1, `click` on beats (in compound x/8 with 6, 9 or 12 beats: on the
+  dotted-quarter pulse), `click_sub` in between.
+- **Count-in:** `count_in_bars` (0…2) bars of beat clicks (accent on each count-in bar's
+  beat 1, even with the click channel muted) before bar 1, step 0.
+- **BPM trainer:** `ramp: {target_bpm, step_bpm, every_bars}` moves the tempo by `step_bpm`
+  (0…60] towards `target_bpm` after every `every_bars` (1…64) completed bars, ending
+  exactly on the target. `"ramp": null` in `rhythm_update` clears it.
+- **Mixer:** `mutes` (`{"strum"|"kick"|"snare"|"hat"|"click": bool}`) and `volumes` (the same
+  channels plus `master`, 0…1; master default 0.9) apply to the following hits.
+  `chord_freqs` (1…6 frequencies, 25…2000 Hz, low to high) is the strummed chord; the
+  default is open E major, later requests without it keep the last chord.
+- **Live update:** `rhythm_update` changes any field without a restart: the current step
+  keeps its progress (a new tempo rescales the rest of the step), the bar keeps its place
+  (a new metre or subdivision maps the position into the new grid).
+- **Sounds** (pure Rust, mono, rendered at the output rate on the rhythm thread when the
+  output opens; the strums again when `chord_freqs` change, never under the audio lock):
+  `kick` (sine with a 150 → 48 Hz pitch drop, 4 ms click transient, soft-clipped),
+  `snare` (190 / 330 Hz shell + band-passed noise), `hat` (40 ms) and `hat_open` (260 ms;
+  choked by a closed hat): six 808-style square partials + noise, high-passed;
+  `click_accent` (1500 + 2800 Hz), `click` (1000 Hz), `click_sub` (720 Hz): 22 ms woodblock
+  bursts; `strum_d` (Karplus–Strong strings of `tone.rs`, low → high 9 ms apart),
+  `strum_u` (high → low 7 ms apart, brighter, lighter on the bass strings), `strum_x`
+  (heavily damped strings + pick transient). A new strum chokes the ringing one (10 ms
+  crossfade).
+- **Mixing:** a fixed pool of 24 voices (a full pool steals the voice furthest along), a
+  soft limiter above 0.8, front left/right only. The audio callback never allocates or
+  frees: voices share the bank's sample buffers, a replaced bank is kept alive on the
+  rhythm thread until no voice plays its buffers any more, and a stopped or replaced
+  pattern (and the steps / chord an update replaces) is freed there too, outside the audio
+  lock. `rhythm_stop` ends the sequencer at once and fades the ringing voices out over
+  10 ms; a restart (`rhythm_start` while playing) fades the old pattern's voices the same
+  way. A preview hit during that fade never restarts the sequencer.
+- **Exclusion:** `rhythm_start` pauses the song and stops the tone and the tuner;
+  `play`, `tuner_start` and `capture_start` stop the rhythm; `rhythm_start` and
+  `rhythm_preview_hit` are `busy` while recording. A failing output stream sends
+  `rhythm_stopped` (`audio_error`).
+
 ## Chord detection (own code, `src/analysis/`)
 
 0. Decoded samples are sanitised (NaN/Inf → 0, clamped to −1…1); sample rates outside
@@ -283,11 +349,30 @@ stops the tone; `quit` / EOF close the output and join the thread.
    the key +0.05 for triads, +0.03 for 7th/sus chords; other chords −0.06; all × key
    confidence, none below confidence 0.5; minor keys also accept the major IV and V).
    `N` scores 0.55, or 1.5 on silent beats. **Viterbi HMM**, two passes: pass 1 (switching
-   cost 2.5) finds the bar lines (downbeat phase); pass 2 makes changes on a bar line cheap
-   (1.5) and inside a bar dear (5.0). Emissions 15 × score (weighted by beat length); equal
-   neighbours merged; spans shorter than ¾ beat join a neighbour (minimum one beat).
+   cost 2.5) gives the chords for the **metre** (step 7) and the bar lines (downbeat phase);
+   pass 2 makes changes on a bar line cheap (1.5) and inside a bar dear (5.0). Emissions
+   15 × score (weighted by beat length); equal neighbours merged; spans shorter than ¾ beat
+   join a neighbour (minimum one beat).
 6. **Key:** Krumhansl–Schmuckler (Krumhansl–Kessler profiles, Pearson correlation) on the
    duration-weighted beat chroma (treble + ½ bass).
+7. **Metre** (`src/analysis/meter.rs`, no extra FFT): per beat, the beat chroma, the pass-1
+   chord changes, the onset envelope and the band extraction's kick, snare, hat, low-band
+   and level (maximum within ±50 ms of the beat). For each bar length M = 2…7 a **comb
+   contrast** — the mean of a lag curve at the multiples of M (up to lag 16) minus its mean
+   at the other lags — of (a) the positive prominence of the chroma self-similarity
+   `sim(beat i, beat i+L)` (a repeating progression peaks at its period; a long dwell is a
+   smooth ramp with none), (b) the zero-mean normalised autocorrelation of chord changes +
+   ½ chroma novelty (an asymmetric 3+2 or 2+2+3 bar still repeats exactly every bar),
+   (c) the same autocorrelation of each accent series, weighted by its unevenness (a series
+   that is equal on every beat carries no metre). Score = 1.5·(a) + 0.6·(b) (× change count
+   / 6, at most 1) + 0.6·(c) + a prior (4: +0.25, 3: +0.08). 2 must beat 4 by 0.35, 6 must
+   beat 3 by 0.25, and any metre must beat 4/4 by 0.12; fewer than 16 beats are 4/4. Unit:
+   6 → 6/8, 7 → 7/8 from 140 BPM (else 7/4), the rest quarter notes. Synthetic grooves are
+   found as 5/4 (Take Five vamp: Ebm 3 + Bbm 2 beats, beat 1 on Ebm), 3/4 (waltz), 6/8
+   (ballad, eighths at 132 BPM), 7/8 (2+2+3 at 144 BPM eighths) and 4/4 (rock); the plain
+   strummed test songs stay 4/4. The beat tracker counts what it hears as the pulse: x/8
+   metres are found when it tracks the eighths (a slow x/8 tracked at the dotted quarter
+   comes out as 2/4 or 3/4). The melody's bars (`sections`) use the detected bar length.
 
 ## Melody (lead line, `src/analysis/melody.rs`)
 
@@ -411,11 +496,12 @@ src/capture.rs        Listen: recorder state machine, PipeWire backend (also the
                       microphone stream), WAV output, session
 src/tuner.rs          tuner: YIN pitch detector, 45 ms readings, microphone session
 src/tone.rs           reference tones: guitar/violin/bass synthesis, cpal tone output thread
+src/rhythm.rs         rhythm trainer: sound bank, sample-accurate step sequencer, cpal output thread
 src/fsutil.rs         safe file writing (no symlinks, O_EXCL temp + rename, cleanup on exit)
 src/player.rs         cpal output, play/pause/seek/speed/loop, position events
 src/wsola.rs          WSOLA time stretch
 src/analysis/         spectrum.rs (STFT, peaks, tuning, chroma), beats.rs, chords.rs (templates,
-                      Viterbi, key), melody.rs (lead line, sections), band.rs (HPSS band/bass/drums),
-                      mod.rs (pipeline), synth.rs (test signals: chords, clicks, Karplus–Strong,
-                      speech-like)
+                      Viterbi, key, downbeat phase), meter.rs (time signature), melody.rs (lead
+                      line, sections), band.rs (HPSS band/bass/drums), mod.rs (pipeline),
+                      synth.rs (test signals: chords, clicks, grooves, Karplus–Strong, speech-like)
 ```

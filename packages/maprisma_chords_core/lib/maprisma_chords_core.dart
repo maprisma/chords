@@ -22,6 +22,7 @@ export 'src/band.dart';
 export 'src/melody.dart';
 export 'src/notes_quantise.dart';
 export 'src/paths.dart';
+export 'src/rhythm.dart';
 export 'src/shapes.dart';
 export 'src/simplifier.dart';
 export 'src/song.dart';

@@ -141,7 +141,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
         _cancelCountIn();
         return;
       }
-      if (countBeat >= PracticeController.beatsPerBar) {
+      if (countBeat >= p.beatsPerBar) {
         _cancelCountIn();
         unawaited(p.play());
         return;
@@ -349,7 +349,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     final beatsLeft = next == null ? 0 : (untilNext / beatLen).ceil();
     final progress = cur == null ? 0.0 : ((t - cur.start) / max(.001, cur.duration)).clamp(0.0, 1.0);
     final beat = p.beatAt(t);
-    final beatInBar = beat < 0 ? -1 : beat % PracticeController.beatsPerBar;
+    final beatInBar = beat < 0 ? -1 : p.beatInBar(beat) - 1;
     final beatFrac = beat < 0 ? 0.0 : ((t - p.beats[beat]) / beatLen).clamp(0.0, .999);
     return LayoutBuilder(
       builder: (context, box) {
@@ -398,6 +398,8 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                   painter: ChordLanePainter(
                     timeline: p.timeline,
                     beats: p.beats,
+                    beatsPerBar: p.beatsPerBar,
+                    beatPhase: p.beatPhase,
                     t: t,
                     loopA: p.loopPreview?.$1 ?? p.loopA,
                     loopB: p.loopPreview?.$2 ?? p.loopB,
@@ -517,50 +519,62 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
   Widget _beatsAndStrum(BuildContext context, PracticeController p, int beatInBar, double beatFrac) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final pattern = p.strum.padRight(8).substring(0, 8);
-    final slot = beatInBar < 0 ? -1 : beatInBar * 2 + (beatFrac >= .5 ? 1 : 0);
+    final bpb = p.beatsPerBar;
+    final compound = p.beatUnit == 8;
+    final totalSlots = compound ? bpb : bpb * 2;
+    final pattern = p.strum.padRight(totalSlots).substring(0, totalSlots);
+    final slot = beatInBar < 0 ? -1 : (compound ? beatInBar : beatInBar * 2 + (beatFrac >= .5 ? 1 : 0));
     return Column(
       children: [
-        Row(
-          key: const ValueKey('beat-dots'),
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            for (var b = 0; b < PracticeController.beatsPerBar; b++)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
-                child: AnimatedContainer(
-                  duration: _reduced ? Duration.zero : const Duration(milliseconds: 90),
-                  width: (b == 0 ? 20.0 : 14.0) * (b == beatInBar && !_reduced ? 1.25 : 1),
-                  height: (b == 0 ? 20.0 : 14.0) * (b == beatInBar && !_reduced ? 1.25 : 1),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: b == beatInBar ? scheme.primary : (b < beatInBar ? scheme.primary.withValues(alpha: .35) : scheme.surfaceContainerHighest),
-                    border: Border.all(color: b == 0 ? scheme.primary : scheme.outlineVariant, width: b == 0 ? 2 : 1),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            key: const ValueKey('beat-dots'),
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var b = 0; b < bpb; b++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+                  child: AnimatedContainer(
+                    duration: _reduced ? Duration.zero : const Duration(milliseconds: 90),
+                    width: (b == 0 ? 20.0 : 14.0) * (b == beatInBar && !_reduced ? 1.25 : 1),
+                    height: (b == 0 ? 20.0 : 14.0) * (b == beatInBar && !_reduced ? 1.25 : 1),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: b == beatInBar ? scheme.primary : (b < beatInBar ? scheme.primary.withValues(alpha: .35) : scheme.surfaceContainerHighest),
+                      border: Border.all(color: b == 0 ? scheme.primary : scheme.outlineVariant, width: b == 0 ? 2 : 1),
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: AppSpace.sm),
-        Row(
-          key: const ValueKey('strum-arrows'),
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            for (var s = 0; s < 8; s++)
-              SizedBox(
-                width: 34,
-                child: Column(
-                  children: [
-                    Icon(
-                      pattern[s] == 'D' ? Icons.arrow_downward : (pattern[s] == 'U' ? Icons.arrow_upward : Icons.remove),
-                      size: s == slot && !_reduced ? 28 : 22,
-                      color: pattern[s] == ' ' ? scheme.outlineVariant : (s == slot ? scheme.primary : scheme.onSurfaceVariant),
-                    ),
-                    Text(s.isEven ? '${s ~/ 2 + 1}' : '&', style: text.labelSmall?.copyWith(color: s == slot ? scheme.primary : scheme.onSurfaceVariant)),
-                  ],
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            key: const ValueKey('strum-arrows'),
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var s = 0; s < totalSlots; s++)
+                SizedBox(
+                  width: totalSlots > 10 ? 26 : 34,
+                  child: Column(
+                    children: [
+                      Icon(
+                        pattern[s] == 'D' ? Icons.arrow_downward : (pattern[s] == 'U' ? Icons.arrow_upward : Icons.remove),
+                        size: s == slot && !_reduced ? 28 : 22,
+                        color: pattern[s] == ' ' ? scheme.outlineVariant : (s == slot ? scheme.primary : scheme.onSurfaceVariant),
+                      ),
+                      Text(
+                        compound ? '${s + 1}' : (s.isEven ? '${s ~/ 2 + 1}' : '&'),
+                        style: text.labelSmall?.copyWith(color: s == slot ? scheme.primary : scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ],
     );
@@ -845,6 +859,8 @@ class ChordLanePainter extends CustomPainter {
   ChordLanePainter({
     required this.timeline,
     required this.beats,
+    this.beatsPerBar = 4,
+    this.beatPhase = 0,
     required this.t,
     required this.names,
     required this.scheme,
@@ -857,6 +873,8 @@ class ChordLanePainter extends CustomPainter {
   static const defaultPixelsPerSecond = 110.0;
   final List<TimedChord> timeline;
   final List<double> beats;
+  final int beatsPerBar;
+  final int beatPhase;
   final double t;
   final List<String> names;
   final ColorScheme scheme;
@@ -927,7 +945,7 @@ class ChordLanePainter extends CustomPainter {
     for (var b = 0; b < beats.length; b++) {
       final x = xOf(beats[b], size);
       if (x < 0 || x > size.width) continue;
-      final down = b % PracticeController.beatsPerBar == 0;
+      final down = ((b - beatPhase) % beatsPerBar + beatsPerBar) % beatsPerBar == 0;
       canvas.drawLine(Offset(x, lane.bottom + 4), Offset(x, lane.bottom + (down ? 16 : 9)), tick..strokeWidth = down ? 2 : 1);
     }
     canvas.restore();
@@ -950,7 +968,14 @@ class ChordLanePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(ChordLanePainter old) => old.t != t || old.timeline != timeline || old.loopA != loopA || old.loopB != loopB || old.scheme != scheme;
+  bool shouldRepaint(ChordLanePainter old) =>
+      old.t != t ||
+      old.timeline != timeline ||
+      old.loopA != loopA ||
+      old.loopB != loopB ||
+      old.scheme != scheme ||
+      old.beatsPerBar != beatsPerBar ||
+      old.beatPhase != beatPhase;
 }
 
 /// A ring that fills as the current chord runs out (amber on the last beat).

@@ -337,12 +337,16 @@ void main() {
       expect(find.byKey(const ValueKey('timeline-notation')), findsOneWidget);
 
       // Collapse Notation
+      await tester.ensureVisible(find.byKey(const ValueKey('toggle-lane-notation')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('toggle-lane-notation')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('timeline-notation')), findsNothing);
       expect(w.services.settings.read()['timeline_notation'], isFalse);
 
       // Collapse Solo
+      await tester.ensureVisible(find.byKey(const ValueKey('toggle-lane-solo')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('toggle-lane-solo')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('timeline-solo')), findsNothing);

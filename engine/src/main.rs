@@ -12,6 +12,7 @@ mod fsutil;
 mod mixer;
 mod player;
 mod protocol;
+mod rhythm;
 mod tone;
 mod tuner;
 mod wsola;
@@ -58,7 +59,7 @@ fn main() {
             Ok(Line::Eof) | Err(_) => break,
         }
     }
-    // Release the microphone (tuner) and the reference-tone output.
+    // Release the microphone (tuner), the reference-tone and rhythm outputs.
     engine.shutdown();
     // Remove half-written downloads / recordings before leaving.
     fsutil::cleanup_all();

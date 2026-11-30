@@ -4,7 +4,7 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
 import 'dart:io';
-import 'dart:math' show max, min;
+import 'dart:math' show max, min, pow;
 
 import 'package:flutter/foundation.dart';
 import 'package:maprisma_core_kit/ai.dart' show resolveSharedHelper;
@@ -196,7 +196,7 @@ class ChordsModel extends ChangeNotifier {
     showNotationLane = s['timeline_notation'] != false;
     showBassLane = s['timeline_bass'] != false;
     showDrumsLane = s['timeline_drums'] != false;
-    showBeatLane = s['timeline_beat'] == true;
+    showBeatLane = s['timeline_beat'] != false;
     tunerInstrument = TunerInstrument.parse(s['tuner_instrument'] as String?);
     final savedPreset = presetById(s['tuner_preset'] as String?, fallbackInstrument: tunerInstrument);
     tunerPreset = savedPreset.instrument == tunerInstrument ? savedPreset : defaultPresetFor(tunerInstrument);
@@ -222,13 +222,20 @@ class ChordsModel extends ChangeNotifier {
     } on Object {
       // the trash stays until next time
     }
+    try {
+      rhythms.emptyTrash();
+    } on Object {
+      // ignore
+    }
     refresh();
+    refreshRhythms();
     // Ask AI's automatic state needs to know whether a helper is ready
     unawaited(refreshAiHelpers());
   }
 
   final ChordsServices services;
   SongLibrary get library => services.library;
+  RhythmLibrary get rhythms => services.rhythms;
 
   /// Settings › Note names, for parsing pasted sheets and spelling chords.
   NoteNaming get naming => namingOf(services.settings.read()['note_names'] as String?);
@@ -601,6 +608,10 @@ class ChordsModel extends ChangeNotifier {
           tunerError = tr('Microphone stopped responding.');
           notifyListeners();
         }
+      case RhythmTickEvent():
+        _onRhythmTick(e);
+      case RhythmStoppedEvent():
+        _onRhythmStopped(e);
       case EngineExitedEvent():
         // nothing to tell the engine: it is gone (a request would start a new one)
         _loaded = null;
@@ -611,6 +622,12 @@ class ChordsModel extends ChangeNotifier {
           tunerPlayingString = null;
           _tunerToneTimer?.cancel();
           _tunerToneTimer = null;
+          notifyListeners();
+        }
+        if (rhythmPlaying || rhythmBusy) {
+          rhythmPlaying = false;
+          rhythmBusy = false;
+          rhythmTick.value = null;
           notifyListeners();
         }
         final j = job;
@@ -968,7 +985,16 @@ class ChordsModel extends ChangeNotifier {
   static bool _tooLong(Object e) => e is EngineError && e.code == 'too_long';
 
   static Song _fromAnalysis(AnalysisResult a, LibraryEntry e) =>
-      Simplifier.fromTimeline(a.chords, a.beats, downbeats: a.downbeats, title: e.title, artist: e.artist, key: a.key?.key ?? e.key, tempo: a.tempoBpm > 0 ? a.tempoBpm : null);
+      Simplifier.fromTimeline(
+        a.chords,
+        a.beats,
+        downbeats: a.downbeats,
+        beatsPerBar: a.effectiveTimeSignature.beatsPerBar,
+        title: e.title,
+        artist: e.artist,
+        key: a.key?.key ?? e.key,
+        tempo: a.tempoBpm > 0 ? a.tempoBpm : null,
+      ).copyWith(timeSignature: a.timeSignature);
 
   /// The song's sheet was changed by hand since the detection made it (words, or other chords):
   /// "Find the chords again" asks before it replaces it.
@@ -1517,6 +1543,44 @@ class ChordsModel extends ChangeNotifier {
     _savePractice(practiceState.copyWith(tempoFactor: f));
     practice?.retime(this);
     notifyListeners();
+  }
+
+  /// Auto-detected (or sheet-declared) time signature for the open song, defaulting to 4/4.
+  TimeSignature get detectedTimeSignature =>
+      analysis?.effectiveTimeSignature ?? base?.timeSignature ?? TimeSignature.common;
+
+  /// Active time signature for the open song (user per-song override if set, else detected).
+  TimeSignature get effectiveTimeSignature =>
+      practiceState.timeSignature ?? detectedTimeSignature;
+
+  /// Sets a per-song time signature override (`null` reverts to Auto / detected).
+  void setTimeSignature(TimeSignature? ts) {
+    if (ts == practiceState.timeSignature) return;
+    _savePractice(
+      ts == null
+          ? practiceState.copyWith(clearTimeSignature: true)
+          : practiceState.copyWith(timeSignature: ts),
+    );
+    practice?.retime(this);
+    notifyListeners();
+  }
+
+  /// Computes effective downbeat timestamps for [scaledBeats] honoring [effectiveTimeSignature].
+  List<double> effectiveDownbeats(List<double> scaledBeats) {
+    if (scaledBeats.isEmpty) return const [];
+    final ts = effectiveTimeSignature;
+    final bpb = ts.beatsPerBar;
+    final det = analysis?.effectiveTimeSignature ?? TimeSignature.common;
+    final rawDownbeats = analysis?.downbeats ?? const <double>[];
+    final phase = (rawDownbeats.isNotEmpty && bpb == det.beatsPerBar)
+        ? downbeatPhase(scaledBeats, rawDownbeats, beatsPerBar: bpb)
+        : downbeatPhaseFromChords(
+            scaledBeats,
+            base?.timeline ?? analysis?.chords ?? const [],
+            beatsPerBar: bpb,
+            key: sheet?.soundingKey ?? analysis?.key?.key,
+          );
+    return [for (var i = phase; i < scaledBeats.length; i += bpb) scaledBeats[i]];
   }
 
   /// Practice's view of the open song (Timeline or Big chord), kept per song.
@@ -2593,6 +2657,648 @@ class ChordsModel extends ChangeNotifier {
     await stopTuner();
   }
 
+  // --- Rhythm Practice & Rhythm Presets Library --------------------------------------------------
+
+  /// All available rhythm presets (built-in examples + user/extracted/AI/web presets).
+  List<RhythmPreset> allRhythmPresets = List<RhythmPreset>.unmodifiable(builtInRhythmPresets);
+
+  /// Active rhythm preset loaded in the Rhythm Practice page (may carry unsaved live edits).
+  RhythmPreset activeRhythm = builtInRhythmPresets.first;
+
+  /// Whether [activeRhythm] has been modified since selecting/saving.
+  bool rhythmDirty = false;
+
+  /// High-frequency sequencer tick notifier (~40 Hz) consumed ONLY by the Rhythm stage painter
+  /// so the rest of the app never rebuilds while a groove plays.
+  final ValueNotifier<RhythmTickEvent?> rhythmTick = ValueNotifier<RhythmTickEvent?>(null);
+
+  bool rhythmPlaying = false;
+  bool rhythmBusy = false;
+  String? rhythmError;
+  int rhythmCountInBars = 0;
+  bool rhythmRampEnabled = false;
+  double rhythmRampTargetBpm = 140.0;
+  double rhythmRampStepBpm = 5.0;
+  int rhythmRampEveryBars = 4;
+  String rhythmChordName = 'Em';
+  final Map<String, bool> rhythmMutes = {
+    'strum': false,
+    'kick': false,
+    'snare': false,
+    'hat': false,
+    'click': false,
+  };
+  final Map<String, double> rhythmVolumes = {
+    'strum': 0.85,
+    'kick': 0.90,
+    'snare': 0.85,
+    'hat': 0.65,
+    'click': 0.55,
+  };
+  int _rhythmSeq = 0;
+  bool rhythmImportingWeb = false;
+
+  /// Practice chord options for guitar strumming synthesis on the Rhythm page.
+  static const rhythmChordChoices = <String>['Em', 'G', 'Am', 'C', 'D', 'A', 'E', 'Dm', 'Ebm'];
+
+  /// Standard guitar open-string MIDI pitches (E2 A2 D3 G3 B3 E4) mapped to Hz for [rhythmChordName].
+  List<double> get rhythmChordFreqs {
+    const openMidi = [40, 45, 50, 55, 59, 64];
+    final chord = Chord.tryParse(rhythmChordName);
+    final shape = chord == null ? null : GuitarShapes.shapeFor(chord);
+    if (shape == null) {
+      return const [82.41, 123.47, 164.81, 196.0, 246.94, 329.63]; // open Em
+    }
+    final freqs = <double>[];
+    for (var i = 0; i < 6 && i < shape.frets.length; i++) {
+      final fret = shape.frets[i];
+      if (fret < 0) continue;
+      final midi = openMidi[i] + fret;
+      freqs.add(440.0 * pow(2.0, (midi - 69) / 12.0));
+    }
+    return freqs.isEmpty ? const [82.41, 123.47, 164.81, 196.0, 246.94, 329.63] : freqs;
+  }
+
+  Map<String, Object?>? get _rhythmRampPayload {
+    if (!rhythmRampEnabled) return null;
+    if ((rhythmRampTargetBpm - activeRhythm.bpm).abs() < 1.0) return null;
+    return {
+      'target_bpm': rhythmRampTargetBpm.clamp(rhythmBpmMin, rhythmBpmMax),
+      'step_bpm': rhythmRampStepBpm.clamp(1.0, 40.0),
+      'every_bars': rhythmRampEveryBars.clamp(1, 16),
+    };
+  }
+
+  /// Refreshes [allRhythmPresets] from disk + built-in examples.
+  void refreshRhythms() {
+    try {
+      allRhythmPresets = List<RhythmPreset>.unmodifiable(rhythms.list());
+    } on Object {
+      allRhythmPresets = List<RhythmPreset>.unmodifiable(builtInRhythmPresets);
+    }
+    // Keep activeRhythm in sync with library favourite flag if unmodified.
+    if (!rhythmDirty) {
+      final match = allRhythmPresets.where((p) => p.id == activeRhythm.id).firstOrNull;
+      if (match != null) activeRhythm = match;
+    }
+    notifyListeners();
+  }
+
+  /// Filters [allRhythmPresets] using query, source, style, and favourites (used by Library).
+  List<RhythmPreset> filteredRhythmPresets({
+    String query = '',
+    RhythmSource? source,
+    String? style,
+    bool favouritesOnly = false,
+  }) {
+    final q = query.trim().toLowerCase();
+    final st = style?.trim().toLowerCase();
+    return [
+      for (final p in allRhythmPresets)
+        if ((!favouritesOnly || p.favourite) &&
+            (source == null || p.source == source) &&
+            (st == null || st.isEmpty || p.style.toLowerCase() == st) &&
+            (q.isEmpty ||
+                p.name.toLowerCase().contains(q) ||
+                p.description.toLowerCase().contains(q) ||
+                p.style.toLowerCase().contains(q) ||
+                p.timeSignatureLabel.contains(q) ||
+                p.tags.any((t) => t.toLowerCase().contains(q))))
+          p,
+    ];
+  }
+
+  void selectRhythm(RhythmPreset preset, {bool openPage = false}) {
+    activeRhythm = preset;
+    rhythmDirty = false;
+    rhythmError = null;
+    if (rhythmRampTargetBpm < preset.bpm) {
+      rhythmRampTargetBpm = (preset.bpm + 20).clamp(rhythmBpmMin, rhythmBpmMax);
+    }
+    try {
+      rhythms.touchPlayed(preset.id);
+    } on Object {
+      // ignore
+    }
+    if (rhythmPlaying) {
+      unawaited(_pushRhythmUpdate(full: true));
+    }
+    notifyListeners();
+    if (openPage) onOpenPage?.call('rhythm');
+  }
+
+  void _onRhythmTick(RhythmTickEvent e) {
+    if (!e.playing) {
+      if (rhythmPlaying && !rhythmBusy) {
+        rhythmPlaying = false;
+        rhythmTick.value = null;
+        notifyListeners();
+      }
+      return;
+    }
+    if (!rhythmPlaying) return;
+    rhythmTick.value = e;
+    // If BPM ramped on the engine, reflect the new BPM in the active UI state cleanly.
+    if ((e.bpm - activeRhythm.bpm).abs() >= 0.4 && e.bpm >= rhythmBpmMin && e.bpm <= rhythmBpmMax) {
+      activeRhythm = activeRhythm.copyWith(bpm: e.bpm);
+      notifyListeners();
+    }
+  }
+
+  void _onRhythmStopped(RhythmStoppedEvent e) {
+    if (!rhythmPlaying) return;
+    rhythmPlaying = false;
+    rhythmTick.value = null;
+    rhythmError = tr('Audio output stopped responding.');
+    notifyListeners();
+  }
+
+  Future<void> startRhythm() async {
+    if (rhythmPlaying || rhythmBusy || _disposed) return;
+    final seq = ++_rhythmSeq;
+    rhythmBusy = true;
+    rhythmError = null;
+    notifyListeners();
+    try {
+      if (practice?.playing == true) await practice!.pause();
+      if (tunerListening || tunerPlayingString != null) await stopTunerSession();
+      if (_disposed || seq != _rhythmSeq) return;
+      final p = activeRhythm;
+      await engine.rhythmStart(
+        bpm: p.bpm,
+        beatsPerBar: p.beatsPerBar,
+        beatUnit: p.beatUnit,
+        subdivision: p.subdivision,
+        swing: p.swing,
+        countInBars: rhythmCountInBars,
+        steps: p.toEngineStepsJson(),
+        mutes: Map<String, bool>.of(rhythmMutes),
+        volumes: Map<String, double>.of(rhythmVolumes),
+        chordFreqs: rhythmChordFreqs,
+        ramp: _rhythmRampPayload,
+      );
+      if (_disposed || seq != _rhythmSeq) {
+        unawaited(_engine?.rhythmStop());
+        return;
+      }
+      rhythmPlaying = true;
+      rhythmTick.value = RhythmTickEvent(
+        playing: true,
+        countingIn: rhythmCountInBars > 0,
+        bar: rhythmCountInBars > 0 ? 0 : 1,
+        beat: 1,
+        step: 0,
+        stepProgress: 0.0,
+        bpm: p.bpm,
+      );
+    } on EngineError catch (e) {
+      if (_disposed || seq != _rhythmSeq) return;
+      rhythmPlaying = false;
+      rhythmError = switch (e.code) {
+        'no_audio_device' => tr('No audio output device is available.'),
+        'busy' => tr('Another audio recording is running right now.'),
+        _ => e.message.isNotEmpty ? e.message : tr('Could not start rhythm playback.'),
+      };
+    } on Object {
+      if (_disposed || seq != _rhythmSeq) return;
+      rhythmPlaying = false;
+      rhythmError = tr('Could not start rhythm playback.');
+    } finally {
+      if (seq == _rhythmSeq) rhythmBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> stopRhythm() async {
+    final wasActive = rhythmPlaying || rhythmBusy;
+    _rhythmSeq++;
+    rhythmPlaying = false;
+    rhythmBusy = false;
+    rhythmTick.value = null;
+    if (wasActive && !_disposed) notifyListeners();
+    try {
+      await _engine?.rhythmStop();
+    } on Object {
+      // engine may not be started yet
+    }
+  }
+
+  Future<void> toggleRhythm() => rhythmPlaying ? stopRhythm() : startRhythm();
+
+  Future<void> stopRhythmSession() => stopRhythm();
+
+  Future<void> _pushRhythmUpdate({
+    bool full = false,
+    bool includeBpm = false,
+    bool includeSwing = false,
+    bool includeSteps = false,
+    bool includeMutes = false,
+    bool includeChord = false,
+    bool includeRamp = false,
+  }) async {
+    if (!rhythmPlaying || _disposed) return;
+    final p = activeRhythm;
+    try {
+      final rampPayload = _rhythmRampPayload;
+      final ok = await engine.rhythmUpdate(
+        bpm: (full || includeBpm) ? p.bpm : null,
+        beatsPerBar: full ? p.beatsPerBar : null,
+        beatUnit: full ? p.beatUnit : null,
+        subdivision: full ? p.subdivision : null,
+        swing: (full || includeSwing) ? p.swing : null,
+        steps: (full || includeSteps) ? p.toEngineStepsJson() : null,
+        mutes: (full || includeMutes) ? Map<String, bool>.of(rhythmMutes) : null,
+        volumes: full ? Map<String, double>.of(rhythmVolumes) : null,
+        chordFreqs: (full || includeChord) ? rhythmChordFreqs : null,
+        ramp: (full || includeRamp) ? rampPayload : null,
+        clearRamp: (full || includeRamp) && rampPayload == null,
+      );
+      if (!ok && rhythmPlaying && !rhythmBusy && !_disposed) {
+        rhythmPlaying = false;
+        rhythmTick.value = null;
+        notifyListeners();
+      }
+    } on Object {
+      // ignore transient update failure
+    }
+  }
+
+  void setRhythmBpm(double bpm) {
+    final clamped = bpm.clamp(rhythmBpmMin, rhythmBpmMax);
+    if ((activeRhythm.bpm - clamped).abs() < 0.05) return;
+    activeRhythm = activeRhythm.copyWith(bpm: clamped);
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(includeBpm: true));
+  }
+
+  void setRhythmSwing(double swing) {
+    final clamped = swing.clamp(0.0, 0.5);
+    if ((activeRhythm.swing - clamped).abs() < 0.005) return;
+    activeRhythm = activeRhythm.copyWith(swing: clamped);
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(includeSwing: true));
+  }
+
+  void setRhythmCountIn(int bars) {
+    final c = bars.clamp(0, 2);
+    if (rhythmCountInBars == c) return;
+    rhythmCountInBars = c;
+    notifyListeners();
+  }
+
+  void setRhythmRamp({bool? enabled, double? targetBpm, double? stepBpm, int? everyBars}) {
+    if (enabled != null) rhythmRampEnabled = enabled;
+    if (targetBpm != null) rhythmRampTargetBpm = targetBpm.clamp(rhythmBpmMin, rhythmBpmMax);
+    if (stepBpm != null) rhythmRampStepBpm = stepBpm.clamp(1.0, 40.0);
+    if (everyBars != null) rhythmRampEveryBars = everyBars.clamp(1, 16);
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(includeRamp: true));
+  }
+
+  void setRhythmChord(String chordName) {
+    if (rhythmChordName == chordName) return;
+    rhythmChordName = chordName;
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(includeChord: true));
+  }
+
+  void toggleRhythmMute(String lane) {
+    if (!rhythmMutes.containsKey(lane)) return;
+    rhythmMutes[lane] = !(rhythmMutes[lane] ?? false);
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(includeMutes: true));
+  }
+
+  void setRhythmTimeSignature(TimeSignature ts) {
+    if (activeRhythm.beatsPerBar == ts.beatsPerBar && activeRhythm.beatUnit == ts.beatUnit) return;
+    final sub = ts.beatUnit == 8
+        ? 1
+        : (activeRhythm.beatUnit == 8 ? 2 : activeRhythm.subdivision);
+    final oldPerBar = activeRhythm.stepsPerBar;
+    final newPerBar = ts.beatsPerBar * sub;
+    final old = activeRhythm.steps;
+    final nextSteps = <RhythmStep>[];
+    for (var bar = 0; bar < activeRhythm.bars; bar++) {
+      for (var inBar = 0; inBar < newPerBar; inBar++) {
+        final isDownbeat = inBar == 0;
+        final isBeat = inBar % sub == 0;
+        final srcIdx = bar * oldPerBar + inBar;
+        if (inBar < oldPerBar && srcIdx < old.length) {
+          nextSteps.add(old[srcIdx]);
+        } else {
+          final isSecondary = isBeat && (inBar ~/ sub) + 1 == ts.secondaryAccentBeat;
+          nextSteps.add(
+            RhythmStep(
+              strum: isDownbeat ? StrumStroke.down : StrumStroke.rest,
+              kick: isDownbeat ? 0.9 : 0.0,
+              hat: isBeat ? 0.6 : 0.0,
+              click: isDownbeat ? 1.0 : (isBeat ? (isSecondary ? 0.8 : 0.65) : 0.0),
+              accent: isDownbeat || isSecondary,
+            ),
+          );
+        }
+      }
+    }
+    activeRhythm = activeRhythm.copyWith(
+      beatsPerBar: ts.beatsPerBar,
+      beatUnit: ts.beatUnit,
+      subdivision: sub,
+      steps: nextSteps,
+    );
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(full: true));
+  }
+
+  void setRhythmSubdivision(int sub) {
+    final c = sub.clamp(1, 4);
+    if (activeRhythm.subdivision == c) return;
+    final newPerBar = activeRhythm.beatsPerBar * c;
+    final oldSub = activeRhythm.subdivision;
+    final oldPerBar = activeRhythm.stepsPerBar;
+    final oldSteps = activeRhythm.steps;
+    final nextSteps = <RhythmStep>[];
+    for (var bar = 0; bar < activeRhythm.bars; bar++) {
+      for (var inBar = 0; inBar < newPerBar; inBar++) {
+        final beatIdx = inBar ~/ c;
+        final subIdx = inBar % c;
+        if ((subIdx * oldSub) % c == 0) {
+          final srcSub = (subIdx * oldSub) ~/ c;
+          final mappedOld = bar * oldPerBar + beatIdx * oldSub + srcSub;
+          if (mappedOld < oldSteps.length) {
+            nextSteps.add(oldSteps[mappedOld]);
+            continue;
+          }
+        }
+        nextSteps.add(RhythmStep(click: 0.0));
+      }
+    }
+    activeRhythm = activeRhythm.copyWith(subdivision: c, steps: nextSteps);
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) unawaited(_pushRhythmUpdate(full: true));
+  }
+
+  void updateRhythmStep(int index, RhythmStep step, {String? previewKind}) {
+    if (index < 0 || index >= activeRhythm.steps.length) return;
+    final list = List<RhythmStep>.of(activeRhythm.steps);
+    list[index] = step;
+    activeRhythm = activeRhythm.copyWith(steps: list);
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) {
+      unawaited(_pushRhythmUpdate(includeSteps: true));
+    } else if (previewKind != null) {
+      unawaited(previewRhythmHit(previewKind));
+    }
+  }
+
+  Future<void> previewRhythmHit(String kind, {double velocity = 0.85}) async {
+    if (_disposed || !rhythmPreviewKinds.contains(kind)) return;
+    try {
+      await engine.rhythmPreviewHit(kind: kind, velocity: velocity, chordFreqs: rhythmChordFreqs);
+    } on Object {
+      // ignore if audio unavailable
+    }
+  }
+
+  /// Saves [activeRhythm] to [RhythmLibrary] (creating a new user copy when saving over a built-in
+  /// or when [asNew] is true).
+  RhythmPreset? saveActiveRhythm({String? name, String? style, bool asNew = false}) {
+    final makeNew = asNew || activeRhythm.isBuiltIn;
+    final next = activeRhythm.copyWith(
+      id: makeNew ? rhythms.generateId() : activeRhythm.id,
+      name: (name != null && name.trim().isNotEmpty) ? name.trim() : activeRhythm.name,
+      style: (style != null && style.trim().isNotEmpty) ? style.trim() : activeRhythm.style,
+      source: makeNew && activeRhythm.isBuiltIn ? RhythmSource.custom : activeRhythm.source,
+      addedAt: makeNew ? DateTime.now().toUtc() : activeRhythm.addedAt,
+    );
+    try {
+      final saved = rhythms.save(next);
+      activeRhythm = saved;
+      rhythmDirty = false;
+      refreshRhythms();
+      notice(trf('Saved rhythm preset “{0}”.', [saved.name]));
+      return saved;
+    } on Object {
+      notice(tr('Could not save the setting.'));
+      return null;
+    }
+  }
+
+  RhythmPreset? saveRhythmPreset(RhythmPreset preset, {bool openPage = false}) {
+    final next = preset.isBuiltIn
+        ? preset.copyWith(id: rhythms.generateId(), source: RhythmSource.custom, addedAt: DateTime.now().toUtc())
+        : preset;
+    try {
+      final saved = rhythms.save(next);
+      activeRhythm = saved;
+      rhythmDirty = false;
+      refreshRhythms();
+      if (openPage) onOpenPage?.call('rhythm');
+      return saved;
+    } on Object {
+      notice(tr('Could not save the setting.'));
+      return null;
+    }
+  }
+
+  void deleteRhythmPreset(String id) {
+    final target = allRhythmPresets.where((p) => p.id == id).firstOrNull;
+    if (target == null || target.isBuiltIn) return;
+    rhythms.delete(id);
+    if (activeRhythm.id == id) {
+      activeRhythm = builtInRhythmPresets.first;
+      rhythmDirty = false;
+    }
+    refreshRhythms();
+    notice(
+      trf('Removed “{0}”.', [target.name]),
+      action: tr('Undo'),
+      onAction: () {
+        try {
+          rhythms.restore(id);
+          refreshRhythms();
+        } on Object {
+          // ignore if already purged
+        }
+      },
+    );
+  }
+
+  void toggleRhythmFavourite(String id) {
+    rhythms.toggleFavourite(id);
+    refreshRhythms();
+  }
+
+  /// Extracts a playable Rhythm Preset from song [songId]'s analysis and saves it to Library.
+  RhythmPreset? extractRhythmFromSong(String songId, {bool openRhythmPage = true}) {
+    final entry = library.get(songId);
+    final a = library.readAnalysis(songId);
+    if (entry == null || a == null) {
+      notice(tr('No beat analysis is available for this song yet.'));
+      return null;
+    }
+    final ps = library.readPractice(songId);
+    final ts = ps.timeSignature ?? a.timeSignature;
+    final extracted = extractRhythmPreset(
+      title: entry.title,
+      analysis: a,
+      songId: entry.id,
+      style: entry.style,
+      existingStrum: ps.strum,
+      tempoFactor: ps.tempoFactor,
+      overrideBeatsPerBar: ts?.beatsPerBar,
+      overrideBeatUnit: ts?.beatUnit,
+    );
+    final saved = rhythms.save(extracted.copyWith(id: rhythms.generateId()));
+    activeRhythm = saved;
+    rhythmDirty = false;
+    refreshRhythms();
+    notice(trf('Extracted rhythm “{0}” ({1}, {2} BPM).', [saved.name, saved.timeSignatureLabel, saved.bpm.round()]));
+    if (openRhythmPage) onOpenPage?.call('rhythm');
+    return saved;
+  }
+
+  RhythmPreset? extractRhythmFromCurrentSong({bool openRhythmPage = true}) {
+    final id = currentId;
+    if (id == null) return null;
+    return extractRhythmFromSong(id, openRhythmPage: openRhythmPage);
+  }
+
+  /// Installs all presets from a curated [WebRhythmPack] into the user's Library.
+  List<RhythmPreset> installWebRhythmPack(WebRhythmPack pack) {
+    final installed = <RhythmPreset>[];
+    try {
+      for (final p in pack.previewPresets) {
+        final saved = rhythms.save(
+          p.copyWith(
+            id: rhythms.generateId(),
+            source: RhythmSource.web,
+            sourceUrl: pack.url,
+            addedAt: DateTime.now().toUtc(),
+          ),
+        );
+        installed.add(saved);
+      }
+    } on Object {
+      notice(tr('Could not save the setting.'));
+    }
+    if (installed.isNotEmpty) {
+      activeRhythm = installed.first;
+      rhythmDirty = false;
+      refreshRhythms();
+      notice(trf('Added {0} rhythm presets from “{1}”.', [installed.length, pack.name]));
+    }
+    return installed;
+  }
+
+  /// Safely downloads and imports rhythm preset(s) from an HTTPS JSON URL.
+  Future<List<RhythmPreset>> importRhythmFromUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) {
+      notice(tr('Enter a valid https:// rhythm preset URL.'));
+      return const [];
+    }
+    rhythmImportingWeb = true;
+    notifyListeners();
+    try {
+      final fetched = await fetchRhythmPresetsFromUrl(uri);
+      final saved = <RhythmPreset>[];
+      for (final p in fetched) {
+        saved.add(rhythms.save(p.copyWith(id: rhythms.generateId(), source: RhythmSource.web, sourceUrl: uri.toString())));
+      }
+      if (saved.isNotEmpty) {
+        activeRhythm = saved.first;
+        rhythmDirty = false;
+        refreshRhythms();
+        notice(trf('Imported {0} rhythm preset(s) from web.', [saved.length]));
+      }
+      return saved;
+    } on RhythmError catch (e) {
+      notice(e.message);
+      return const [];
+    } on Object {
+      notice(tr('Could not download rhythm presets from that URL.'));
+      return const [];
+    } finally {
+      rhythmImportingWeb = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Imports one or more rhythm presets from a JSON string (file drop / file picker / paste).
+  List<RhythmPreset> importRhythmJson(String rawJson, {RhythmSource source = RhythmSource.file}) {
+    try {
+      final parsed = parseRhythmImportJson(rawJson, defaultSource: source);
+      final saved = <RhythmPreset>[];
+      for (final p in parsed) {
+        saved.add(rhythms.save(p.copyWith(id: rhythms.generateId(), source: source)));
+      }
+      if (saved.isNotEmpty) {
+        activeRhythm = saved.first;
+        rhythmDirty = false;
+        refreshRhythms();
+        notice(trf('Imported {0} rhythm preset(s).', [saved.length]));
+      }
+      return saved;
+    } on Object {
+      notice(tr('That file is not a valid rhythm preset JSON.'));
+      return const [];
+    }
+  }
+
+  /// Exports a rhythm preset to `~/Documents/Maprisma Chords/<name>.rhythm.json`.
+  String? exportRhythmPreset(RhythmPreset preset) {
+    try {
+      final dir = Directory(services.exportDir);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final safe = preset.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+      final file = p.join(dir.path, '${safe.isEmpty ? 'rhythm' : safe}.rhythm.json');
+      atomicPrivateWrite(file, '${exportPresetJson(preset)}\n');
+      notice(trf('Exported rhythm to {0}', [file]));
+      return file;
+    } on Object {
+      notice(tr('Could not export the rhythm preset.'));
+      return null;
+    }
+  }
+
+  /// Auditions an Ask AI-generated rhythm preset directly without saving yet.
+  Future<void> auditionRhythmPreset(RhythmPreset preset) async {
+    if (rhythmPlaying && activeRhythm.id == preset.id) {
+      await stopRhythm();
+      return;
+    }
+    activeRhythm = preset;
+    rhythmDirty = true;
+    notifyListeners();
+    if (rhythmPlaying) {
+      await _pushRhythmUpdate(full: true);
+    } else {
+      await startRhythm();
+    }
+  }
+
+  /// Saves an Ask AI-generated rhythm preset to Library and optionally opens Rhythm Practice.
+  RhythmPreset saveAiRhythmPreset(RhythmPreset preset, {bool openPage = true}) {
+    final saved = rhythms.save(
+      preset.copyWith(
+        id: rhythms.generateId(),
+        source: RhythmSource.ai,
+        addedAt: DateTime.now().toUtc(),
+      ),
+    );
+    activeRhythm = saved;
+    rhythmDirty = false;
+    refreshRhythms();
+    notice(trf('Saved rhythm preset “{0}”.', [saved.name]));
+    if (openPage) onOpenPage?.call('rhythm');
+    return saved;
+  }
+
   bool _disposed = false;
 
   @override
@@ -2601,6 +3307,7 @@ class ChordsModel extends ChangeNotifier {
     _outsideCooling?.cancel();
     _tunerToneTimer?.cancel();
     _tunerTailTimer?.cancel();
+    rhythmTick.dispose();
     practice?.dispose();
     _engineEvents?.cancel();
     unawaited(_engine?.dispose());
@@ -2715,8 +3422,14 @@ class PracticeController extends ChangeNotifier {
   List<bool> violinInTalk = const [];
   final Map<String, List<(double, double)>> _activitySpansCache = {};
 
-  /// Beats per bar (4/4).
-  static const beatsPerBar = 4;
+  /// Active time signature of the open song (e.g. 4/4, 3/4, 5/4, 6/8, 7/8).
+  TimeSignature timeSignature = TimeSignature.common;
+
+  /// Beats per bar for the open song (dynamic: 2..12).
+  int get beatsPerBar => timeSignature.beatsPerBar;
+
+  /// Beat unit denominator (4 or 8).
+  int get beatUnit => timeSignature.beatUnit;
 
   /// Beat-index offset (`0 .. beatsPerBar - 1`) of beat 1 (bar start), aligned to detected downbeats.
   int beatPhase = 0;
@@ -2741,6 +3454,7 @@ class PracticeController extends ChangeNotifier {
     final s = m.sheet;
     final id = m.currentId;
     if (s == null || id == null) return;
+    timeSignature = m.effectiveTimeSignature;
     // the detection as shown (main chords only when chosen)
     final recorded = m.analysis == null ? const <TimedChord>[] : (m.base!.timeline ?? const <TimedChord>[]);
     hasAudio = m.library.audioFilePath(id) != null && recorded.isNotEmpty;
@@ -2762,7 +3476,15 @@ class PracticeController extends ChangeNotifier {
     }
     // the recording's beats read at half or double time (the clock's are already)
     if (hasAudio) beats = scaleBeats(beats, m.tempoFactor);
-    beatPhase = hasAudio ? downbeatPhase(beats, m.analysis?.downbeats ?? const [], beatsPerBar: beatsPerBar) : 0;
+    if (hasAudio) {
+      final rawDownbeats = m.analysis?.downbeats ?? const <double>[];
+      final detBpb = (m.analysis?.effectiveTimeSignature ?? TimeSignature.common).beatsPerBar;
+      beatPhase = (rawDownbeats.isNotEmpty && beatsPerBar == detBpb)
+          ? downbeatPhase(beats, rawDownbeats, beatsPerBar: beatsPerBar)
+          : downbeatPhaseFromChords(beats, recorded, beatsPerBar: beatsPerBar, key: s.soundingKey);
+    } else {
+      beatPhase = 0;
+    }
     _retimeSolo(m, s);
     if (position.value > duration) position.value = 0;
     // a loop saved for a longer version of the song is dropped

@@ -408,18 +408,18 @@ class NotationLanePainter extends CustomPainter {
     int barOf(double t) {
       if (p.beats.isNotEmpty) {
         final b = p.beatAt(t);
-        return b < 0 ? -1 : b ~/ PracticeController.beatsPerBar;
+        return b < 0 ? -1 : p.barNumber(b) - 1;
       }
-      return (t / max(0.25, beatLen * PracticeController.beatsPerBar)).floor();
+      return (t / max(0.25, beatLen * p.beatsPerBar)).floor();
     }
 
     // Start scanning from the beginning of the bar containing g.from so earlier accidentals
     // in the first visible bar are active.
-    var scanFrom = g.from - max(4.0, beatLen * PracticeController.beatsPerBar * 2);
+    var scanFrom = g.from - max(4.0, beatLen * p.beatsPerBar * 2);
     if (p.beats.isNotEmpty) {
       final b0 = p.beatAt(g.from);
       if (b0 >= 0) {
-        final barStartBeat = (b0 ~/ PracticeController.beatsPerBar) * PracticeController.beatsPerBar;
+        final barStartBeat = max(0, b0 - (p.beatInBar(b0) - 1));
         scanFrom = min(scanFrom, p.beats[barStartBeat] - 0.01);
       }
     }

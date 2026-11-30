@@ -7,6 +7,7 @@ use crate::decode::{self, ANALYSIS_RATE, FORMATS};
 use crate::mixer;
 use crate::player::{self, MAX_SPEED, MIN_SPEED, PlayAudio, PlayerHandle, PlayerMsg};
 use crate::protocol::{EResult, EngineError, ErrorCode, Out, Request, err, event, parse_request};
+use crate::rhythm::{self, PreviewHit, RhythmConfig, RhythmDeviceFactory, RhythmHandle, RhythmMsg, RhythmUpdate};
 use crate::tone::{self, Instrument, ToneDeviceFactory, ToneHandle, ToneMsg, ToneRequest};
 use crate::tuner::{self, Reading, TunerSink, TunerStop};
 use crate::youtube;
@@ -30,15 +31,17 @@ pub struct Devices {
     pub capture: BackendFactory,
     pub tuner: BackendFactory,
     pub tone: ToneDeviceFactory,
+    pub rhythm: RhythmDeviceFactory,
 }
 
 impl Devices {
-    /// PipeWire desktop monitor, PipeWire microphone, cpal output.
+    /// PipeWire desktop monitor, PipeWire microphone, cpal outputs.
     pub fn real() -> Self {
         Devices {
             capture: Arc::new(|| Box::new(capture::PipeWireBackend::new()) as Box<dyn Backend>),
             tuner: Arc::new(|| Box::new(capture::PipeWireBackend::microphone()) as Box<dyn Backend>),
             tone: tone::cpal_device_factory(),
+            rhythm: rhythm::cpal_device_factory(),
         }
     }
 }
@@ -127,6 +130,7 @@ pub struct Engine {
     tuner: Arc<Mutex<Option<TunerSession>>>,
     tuner_backend: BackendFactory,
     tone: ToneHandle,
+    rhythm: RhythmHandle,
 }
 
 /// Share of a stage's progress taken by the first tagging of a track.
@@ -179,6 +183,13 @@ fn tag_for_job_inner(
 /// cached chords. The 2 MiB request line bounds the bytes anyway.
 const MAX_LIST_ENTRIES: usize = 40_000;
 
+/// Beats per bar of an analysis `time_signature` (`"5/4"` → 5); `None` when
+/// missing or outside the detected range (2…12).
+fn beats_per_bar_of(v: &Value) -> Option<usize> {
+    let (n, _) = v.as_str()?.split_once('/')?;
+    n.trim().parse::<usize>().ok().filter(|n| (2..=12).contains(n))
+}
+
 /// Throttled `progress` events for one stage.
 fn progress_sender(out: Out, stage: &'static str) -> impl FnMut(f64) {
     let mut last = -1.0f64;
@@ -212,6 +223,7 @@ impl Engine {
     pub fn with_devices(out: Out, devices: Devices) -> Self {
         let player = player::spawn(out.clone());
         let tone = tone::spawn(out.clone(), devices.tone);
+        let rhythm = rhythm::spawn(out.clone(), devices.rhythm);
         Engine {
             out,
             player,
@@ -225,6 +237,7 @@ impl Engine {
             tuner: Arc::new(Mutex::new(None)),
             tuner_backend: devices.tuner,
             tone,
+            rhythm,
         }
     }
 
@@ -236,11 +249,12 @@ impl Engine {
         self.tuner.lock().unwrap_or_else(|p| p.into_inner()).is_some()
     }
 
-    /// Stop the tuner and the reference tone and join their threads
-    /// (`quit`, stdin EOF; idempotent).
+    /// Stop the tuner, the reference tone and the rhythm and join their
+    /// threads (`quit`, stdin EOF; idempotent).
     pub fn shutdown(&self) {
         self.stop_tuner();
         self.tone.shutdown();
+        self.rhythm.shutdown();
     }
 
     pub fn handle_line(&self, line: &str) -> Control {
@@ -284,10 +298,38 @@ impl Engine {
                 err(ErrorCode::Busy, "a capture is running; stop it before playing"),
             ),
             "play" => {
-                // The song replaces a reference tone.
+                // The song replaces a reference tone and the rhythm trainer.
                 self.tone.send(ToneMsg::Stop(None));
+                self.rhythm.send(RhythmMsg::Stop(None));
                 self.player.send(PlayerMsg::Play(req.id))
             }
+            "rhythm_start" => match RhythmConfig::from_params(&req.params) {
+                Ok(_) if self.capturing() => self.out.reply(
+                    &req.id,
+                    err(ErrorCode::Busy, "a capture is running; stop it before starting the rhythm"),
+                ),
+                Ok(cfg) => {
+                    // The rhythm replaces the song, a reference tone and the tuner.
+                    self.player.send(PlayerMsg::PauseQuiet);
+                    self.tone.send(ToneMsg::Stop(None));
+                    self.stop_tuner();
+                    self.rhythm.send(RhythmMsg::Start(req.id, cfg));
+                }
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
+            "rhythm_update" => match RhythmUpdate::from_params(&req.params) {
+                Ok(u) => self.rhythm.send(RhythmMsg::Update(req.id, u)),
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
+            "rhythm_stop" => self.rhythm.send(RhythmMsg::Stop(Some(req.id))),
+            "rhythm_preview_hit" => match PreviewHit::from_params(&req.params) {
+                Ok(_) if self.capturing() => self.out.reply(
+                    &req.id,
+                    err(ErrorCode::Busy, "a capture is running; stop it before previewing a sound"),
+                ),
+                Ok(p) => self.rhythm.send(RhythmMsg::Preview(req.id, p)),
+                Err(e) => self.out.reply(&req.id, Err(e)),
+            },
             "tuner_start" => {
                 if let Err(e) = self.start_tuner(&req) {
                     self.out.reply(&req.id, Err(e));
@@ -430,8 +472,9 @@ impl Engine {
             }
             *slot = Some(TunerSession { serial, ctl: ctl_tx, thread: None });
         }
-        // The microphone should hear the instrument, not the song.
+        // The microphone should hear the instrument, not the song or the rhythm.
         self.player.send(PlayerMsg::PauseQuiet);
+        self.rhythm.send(RhythmMsg::Stop(None));
         let sink = TunerEvents { out: self.out.clone(), slot: self.tuner.clone(), serial };
         let (factory, id) = (self.tuner_backend.clone(), req.id.clone());
         let spawned = std::thread::Builder::new().name("tuner".into()).spawn(move || {
@@ -653,9 +696,10 @@ impl Engine {
             }
             *slot = Some(CapState::Running(ctl_tx));
         }
-        // Our own playback (song or reference tone) must not end up in the recording.
+        // Our own playback (song, reference tone, rhythm) must not end up in the recording.
         self.player.send(PlayerMsg::PauseQuiet);
         self.tone.send(ToneMsg::Stop(None));
+        self.rhythm.send(RhythmMsg::Stop(None));
         let sink = CaptureSink {
             out: self.out.clone(),
             dest_dir: dir,
@@ -781,11 +825,13 @@ impl Engine {
         }
         let track = self.track.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let Some(track) = track else { return err(ErrorCode::NoTrack, "no track loaded") };
-        let (cached_beats, cached_key) = {
+        let (cached_beats, cached_key, beats_per_bar) = {
             let guard = track.analysis.lock().unwrap_or_else(|p| p.into_inner());
             let b = guard.as_ref().and_then(|a| serde_json::from_value(a["beats"].clone()).ok());
             let k = guard.as_ref().and_then(|a| Self::parse_scale_key(&a["key"]));
-            (b, k)
+            // The detected metre lays out the sections (4 without an analysis).
+            let bpb = guard.as_ref().and_then(|a| beats_per_bar_of(&a["time_signature"])).unwrap_or(4);
+            (b, k, bpb)
         };
         let beats = req_beats.or(cached_beats);
         let key = req_key.or(cached_key);
@@ -805,6 +851,7 @@ impl Engine {
                     &track.mono,
                     ANALYSIS_RATE,
                     beats,
+                    beats_per_bar,
                     key,
                     tag.as_deref(),
                     stereo,
@@ -1755,6 +1802,7 @@ mod tests {
             capture: fake(capture, Format { rate: 8000, channels: 2 }),
             tuner: fake(mic, Format { rate: 48000, channels: 1 }),
             tone: crate::tone::tests::null_factory(tone_fails),
+            rhythm: crate::rhythm::tests::pump_factory(tone_fails, None).0,
         };
         Harness { engine: Engine::with_devices(out, devices), lines }
     }
@@ -1884,6 +1932,7 @@ mod tests {
             capture: Arc::new(|| Box::new(BadBackend(Bad::ZeroChannels)) as Box<dyn Backend>),
             tuner: Arc::new(|| Box::new(BadBackend(Bad::FailAfter(Duration::from_millis(50)))) as Box<dyn Backend>),
             tone: crate::tone::tests::null_factory(false),
+            rhythm: crate::rhythm::tests::pump_factory(false, None).0,
         };
         let h = Harness { engine: Engine::with_devices(out, devices), lines };
         h.send(r#"{"id":1,"cmd":"tuner_start"}"#);
@@ -1965,6 +2014,150 @@ mod tests {
         h.engine.shutdown();
         h.send(r#"{"id":4,"cmd":"tuner_stop"}"#);
         assert_eq!(h.reply(4)["stopped"], json!(false));
+    }
+
+    /// A 5/4 Take Five comping pattern at `bpm` (3 + 2, eighths).
+    fn rhythm_start(id: i64, bpm: f64) -> String {
+        let steps: Vec<Value> = (0..10)
+            .map(|i| {
+                let strum = match i {
+                    0 | 6 => "D",
+                    3 | 8 => "U",
+                    _ => "-",
+                };
+                json!({"strum": strum, "kick": if i == 0 { 1.0 } else { 0.0 }, "snare": if i == 6 { 0.8 } else { 0.0 },
+                       "hat": 0.5, "click": if i % 2 == 0 { 1.0 } else { 0.0 }})
+            })
+            .collect();
+        json!({"id": id, "cmd": "rhythm_start", "bpm": bpm, "beats_per_bar": 5, "subdivision": 2, "swing": 0.2,
+               "steps": steps, "chord_freqs": [77.78, 116.54, 155.56, 185.0, 233.08, 311.13]})
+        .to_string()
+    }
+
+    #[test]
+    fn rhythm_start_update_stop_and_validation() {
+        let h = tuner_harness(vec![], vec![], false);
+        for (id, bad) in [
+            (1, r#"{"id":1,"cmd":"rhythm_start"}"#),
+            (2, r#"{"id":2,"cmd":"rhythm_start","bpm":300,"beats_per_bar":4,"subdivision":1,"steps":[{}]}"#),
+            (3, r#"{"id":3,"cmd":"rhythm_start","bpm":120,"beats_per_bar":13,"subdivision":1,"steps":[{}]}"#),
+            (4, r#"{"id":4,"cmd":"rhythm_start","bpm":120,"beats_per_bar":4,"subdivision":1,"steps":[{"strum":"Z"}]}"#),
+            (5, r#"{"id":5,"cmd":"rhythm_update","swing":0.9}"#),
+            (6, r#"{"id":6,"cmd":"rhythm_preview_hit","kind":"cowbell"}"#),
+            (7, r#"{"id":7,"cmd":"rhythm_preview_hit"}"#),
+        ] {
+            h.send(bad);
+            assert_eq!(h.reply(id)["error"]["code"], json!("bad_request"), "{bad}");
+        }
+        h.send(r#"{"id":8,"cmd":"rhythm_update","bpm":100}"#);
+        assert_eq!(h.reply(8)["updated"], json!(false));
+        h.send(r#"{"id":9,"cmd":"rhythm_stop"}"#);
+        assert_eq!(h.reply(9)["stopped"], json!(false));
+        h.send(&rhythm_start(10, 220.0));
+        assert_eq!(h.reply(10), json!({"id":10,"ok":true,"bpm":220.0,"total_steps":10}));
+        // 5/4: the beats go 1..5, then bar 2.
+        wait_for("bar 2", || h.events("rhythm_tick").iter().any(|t| t["bar"] == json!(2)));
+        let beats: Vec<i64> = h
+            .events("rhythm_tick")
+            .iter()
+            .filter(|t| t["bar"] == json!(1))
+            .map(|t| t["beat"].as_i64().unwrap())
+            .collect();
+        assert_eq!(*beats.iter().max().unwrap(), 5, "{beats:?}");
+        // Live update: new tempo and ramp, no restart.
+        h.send(r#"{"id":11,"cmd":"rhythm_update","bpm":180,"ramp":{"target_bpm":200,"step_bpm":5,"every_bars":1},"mutes":{"click":true}}"#);
+        assert_eq!(h.reply(11)["updated"], json!(true));
+        wait_for("180+ BPM", || h.events("rhythm_tick").last().is_some_and(|t| t["bpm"].as_f64().unwrap() >= 180.0 && t["bpm"].as_f64().unwrap() < 220.0));
+        assert!(h.events("rhythm_tick").last().unwrap()["bar"].as_i64().unwrap() >= 2, "restarted");
+        h.send(r#"{"id":12,"cmd":"rhythm_update","ramp":null}"#);
+        assert_eq!(h.reply(12)["updated"], json!(true));
+        h.send(r#"{"id":13,"cmd":"rhythm_preview_hit","kind":"hat_open","velocity":0.5}"#);
+        assert_eq!(h.reply(13), json!({"id":13,"ok":true,"played":true}));
+        h.send(r#"{"id":14,"cmd":"rhythm_stop"}"#);
+        assert_eq!(h.reply(14)["stopped"], json!(true));
+        wait_for("final tick", || h.events("rhythm_tick").last().is_some_and(|t| t["playing"] == json!(false)));
+        assert!(h.events("rhythm_stopped").is_empty());
+    }
+
+    #[test]
+    fn rhythm_excludes_song_tuner_tone_and_capture() {
+        let capture: Vec<Vec<f32>> = (0..5000).map(|_| stereo_tone(0.1, 0.5)).collect();
+        let h = tuner_harness(capture, mic_blocks(110.0, 30.0), false);
+        let dir = temp_dir("rhythm-cap");
+        // rhythm_start stops the tuner and the reference tone.
+        h.send(r#"{"id":1,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(r#"{"id":2,"cmd":"play_tone","hz":110,"duration":5}"#);
+        assert_eq!(h.reply(2)["ok"], json!(true));
+        h.send(&rhythm_start(3, 120.0));
+        assert_eq!(h.reply(3)["ok"], json!(true));
+        assert!(!h.engine.tuning(), "tuner still running");
+        h.send(r#"{"id":4,"cmd":"stop_tone"}"#);
+        assert_eq!(h.reply(4)["stopped"], json!(false));
+        // tuner_start stops the rhythm.
+        h.send(r#"{"id":5,"cmd":"tuner_start"}"#);
+        assert_eq!(h.reply(5)["ok"], json!(true));
+        h.send(r#"{"id":6,"cmd":"rhythm_stop"}"#);
+        assert_eq!(h.reply(6)["stopped"], json!(false));
+        // (The fake microphone's script was used up by the first session:
+        // this one may already have ended on its own.)
+        h.send(r#"{"id":7,"cmd":"tuner_stop"}"#);
+        assert_eq!(h.reply(7)["ok"], json!(true));
+        // play stops the rhythm (and answers no_track here).
+        h.send(&rhythm_start(8, 120.0));
+        assert_eq!(h.reply(8)["ok"], json!(true));
+        h.send(r#"{"id":9,"cmd":"play"}"#);
+        assert_eq!(h.reply(9)["error"]["code"], json!("no_track"));
+        h.send(r#"{"id":10,"cmd":"rhythm_stop"}"#);
+        assert_eq!(h.reply(10)["stopped"], json!(false));
+        // capture_start stops the rhythm; while capturing, rhythm_start is busy.
+        h.send(&rhythm_start(11, 120.0));
+        assert_eq!(h.reply(11)["ok"], json!(true));
+        h.send(&json!({"id":12,"cmd":"capture_start","dest_dir":dir}).to_string());
+        assert_eq!(h.reply(12)["ok"], json!(true));
+        h.send(r#"{"id":13,"cmd":"rhythm_stop"}"#);
+        assert_eq!(h.reply(13)["stopped"], json!(false));
+        h.send(&rhythm_start(14, 120.0));
+        assert_eq!(h.reply(14)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":15,"cmd":"rhythm_preview_hit","kind":"kick"}"#);
+        assert_eq!(h.reply(15)["error"]["code"], json!("busy"));
+        h.send(r#"{"id":16,"cmd":"capture_cancel"}"#);
+        assert_eq!(h.reply(16)["cancelled"], json!(true));
+        wait_for("capture slot freed", || !h.engine.capturing());
+        h.send(&rhythm_start(17, 120.0));
+        assert_eq!(h.reply(17)["ok"], json!(true));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn quit_stops_the_rhythm_before_replying() {
+        let h = tuner_harness(vec![], vec![], false);
+        h.send(&rhythm_start(1, 200.0));
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        wait_for("ticks", || h.events("rhythm_tick").len() > 3);
+        assert!(matches!(h.engine.handle_line(r#"{"id":2,"cmd":"quit"}"#), Control::Quit));
+        // Joined before the reply: no tick comes after it.
+        assert!(h.engine.rhythm.is_shut_down());
+        let after_reply = {
+            let lines = h.lines.lock().unwrap();
+            let at = lines.iter().position(|v| v["id"] == json!(2)).expect("quit reply");
+            lines[at + 1..].iter().filter(|v| v["event"] == json!("rhythm_tick")).count()
+        };
+        assert_eq!(after_reply, 0);
+        let n = h.events("rhythm_tick").len();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(h.events("rhythm_tick").len(), n, "ticks after quit");
+        assert!(h.events("rhythm_stopped").is_empty());
+        h.engine.shutdown();
+    }
+
+    #[test]
+    fn missing_output_device_fails_the_rhythm() {
+        let h = tuner_harness(vec![], vec![], true);
+        h.send(&rhythm_start(1, 120.0));
+        assert_eq!(h.reply(1)["error"]["code"], json!("no_audio_device"));
+        h.send(r#"{"id":2,"cmd":"rhythm_preview_hit","kind":"strum_d","chord_freqs":[110,165,220]}"#);
+        assert_eq!(h.reply(2)["error"]["code"], json!("no_audio_device"));
     }
 
     fn stereo_tone(secs: f64, amp: f32) -> Vec<f32> {
@@ -2482,5 +2675,15 @@ mod tests {
         assert_eq!(r5["ok"], json!(true), "{r5}");
         assert_eq!(r5["muted"], json!([]));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn melody_uses_the_detected_beats_per_bar() {
+        assert_eq!(beats_per_bar_of(&json!("5/4")), Some(5));
+        assert_eq!(beats_per_bar_of(&json!("6/8")), Some(6));
+        assert_eq!(beats_per_bar_of(&json!("3/4")), Some(3));
+        for bad in [json!(null), json!("4"), json!("x/4"), json!("1/4"), json!("13/8"), json!(5)] {
+            assert_eq!(beats_per_bar_of(&bad), None, "{bad}");
+        }
     }
 }

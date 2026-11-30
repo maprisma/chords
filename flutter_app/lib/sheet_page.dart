@@ -274,6 +274,7 @@ class _SheetPageState extends State<SheetPage> {
               ),
             ),
           if (model.base?.tempo != null) TempoChoice(model: model),
+          TimeSignatureChoice(model: model),
           if (sheet.capo > 0 && sheet.soundingKey != null)
             Text(trf('Capo {0}: you play these shapes, it sounds in {1}.', [sheet.capo, keyName(sheet.soundingKey, noteNames)]), style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ],
@@ -731,6 +732,77 @@ class TempoChoice extends StatelessWidget {
       ],
       selected: {model.tempoFactor},
       onSelectionChanged: (v) => model.setTempoFactor(v.first),
+    );
+  }
+}
+
+/// Time signature choice (`4/4`, `3/4`, `5/4`, `6/8`, `7/8`, …) for the open song; kept per song.
+class TimeSignatureChoice extends StatelessWidget {
+  const TimeSignatureChoice({super.key, required this.model});
+  final ChordsModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final ts = model.effectiveTimeSignature;
+    final det = model.detectedTimeSignature;
+    final isOverride = model.practiceState.timeSignature != null;
+    return Tooltip(
+      message: tr('Time signature'),
+      child: PopupMenuButton<String>(
+        key: const ValueKey('time-signature-choice'),
+        tooltip: '',
+        onSelected: (v) {
+          if (v == 'auto') {
+            model.setTimeSignature(null);
+          } else {
+            final parsed = TimeSignature.tryParse(v);
+            if (parsed != null) model.setTimeSignature(parsed);
+          }
+        },
+        itemBuilder: (context) => [
+          PopupMenuItem<String>(
+            value: 'auto',
+            child: Row(
+              children: [
+                Icon(
+                  !isOverride ? Icons.check : Icons.auto_awesome,
+                  size: 16,
+                  color: !isOverride ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: AppSpace.sm),
+                Text(trf('Auto ({0})', [det.label])),
+              ],
+            ),
+          ),
+          const PopupMenuDivider(),
+          for (final preset in TimeSignature.presets)
+            PopupMenuItem<String>(
+              value: preset.label,
+              child: Row(
+                children: [
+                  Icon(
+                    isOverride && ts == preset ? Icons.check : Icons.music_note_outlined,
+                    size: 16,
+                    color: isOverride && ts == preset ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: AppSpace.sm),
+                  Text(preset.label),
+                ],
+              ),
+            ),
+        ],
+        child: Chip(
+          avatar: Icon(
+            Icons.av_timer_rounded,
+            size: 16,
+            color: isOverride ? scheme.primary : scheme.onSurfaceVariant,
+          ),
+          label: Text(ts.label),
+          visualDensity: VisualDensity.compact,
+          side: isOverride ? BorderSide(color: scheme.primary.withValues(alpha: .65)) : null,
+        ),
+      ),
     );
   }
 }

@@ -33,7 +33,7 @@ const settingDefaults = <String, Object?>{
   'timeline_notation': true,
   'timeline_bass': true,
   'timeline_drums': true,
-  'timeline_beat': false,
+  'timeline_beat': true,
   'timeline_split': false,
   'timeline_tooltips': true,
   'timeline_seconds': 8,

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.0 (2026-11-30)
+
+Adds real **time signature detection** (fixing 5/4 songs like *Take Five*, 3/4 waltzes, 6/8 folk, 7/4 & 7/8 grooves), makes the **Beat timeline open and second by default** (right beneath Chords), and introduces a dedicated **Rhythm Practice** page (`Rhythm` / `Rhythmus`, `Ctrl+5`) plus **Rhythm Preset management in Library** and **Ask AI**.
+
+- **Automatic time signature detection & per-song override (`engine/src/analysis/meter.rs`, `chords.rs`, `song.dart`, `beat_lane.dart`, `sheet_page.dart`, `notation_lane.dart`, `notes_pdf.dart`):**
+  - Detects `2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `7/4`, and `7/8` using beat-synchronous chroma self-similarity, chord-change periodicity, and drum/onset autocorrelation; aligns Beat 1 across the detected meter (`downbeat_phase`).
+  - Clickable time signature selector (`5/4 ▾`) in the Beat lane header and Sheet page lets you override any existing song immediately (persisted in `practice.json`), updating Beat, Practice, Notation, and Notes PDF dynamically.
+  - Beat timeline is now **open and second by default** (right beneath Chords).
+- **Rhythm Practice page & real-time Rust sequencer (`engine/src/rhythm.rs`, `packages/maprisma_chords_core/lib/src/rhythm.dart`, `flutter_app/lib/rhythm_painter.dart`, `flutter_app/lib/rhythm_page.dart`):**
+  - Sample-accurate pure-Rust `cpal` rhythm sequencer with synthesized Kick, Snare, Closed/Open Hi-Hat (with choke), Accent/Beat/Sub Click, and Karplus–Strong Guitar `D` / `U` / `X` strums with live chord voicings, swing, count-in bars, Speed Trainer BPM ramp, click-free fade-out on stop/restart, and hot live updates (`rhythm_update`, `rhythm_preview_hit`).
+  - Responsive full-page stage featuring an animated Circular Groove Wheel / Beat Radar and Strumming Hand Pendulum, Tap Tempo (`T`), interactive 5-lane step sequencer, 14 built-in rhythm presets (including *Take Five 5/4*, *Waltz 3/4*, *Folk 6/8*, *Balkan 7/8*, *Reggae*, *Bossa Nova*, *Funk 16ths*, *Blues Shuffle*), Save As, and `.rhythm.json` import/export.
+  - **Song rhythm extraction:** extract a playable rhythm preset directly from any imported video/song via the Beat lane header or Library song menu.
+  - **Ask AI rhythm presets:** rhythm coaching answers can include a playable preset card with Audition, Save to Library, and Save & Practice.
+  - **Web Rhythm Packs & URL import:** 4 curated downloadable rhythm packs plus safe HTTPS URL import (HTTPS-only, loopback/private-IP blocking, 512 KiB streaming cap).
+  - **Extended Library (`library_page.dart`):** `Songs` | `Rhythms` segmented switcher with mini groove strip previews, source/favourite filters, play/delete/undo, and export.
+  - Note: inserting **Rhythm** after Tuner shifts `Ask AI` → `Ctrl+6`, `Help` → `Ctrl+7`, `Settings` → `Ctrl+8` (updated in Help › Keyboard shortcuts).
+- **Full-page responsive Tuner polish (`tuner_page.dart`, `tuner_painter.dart`):** cards and instrument animations expand to fill the page and auto-adjust smoothly on smaller windows.
+- **Translations:** 81 new UI strings across all 8 languages (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`).
+- **Tests:** engine 234 (0 clippy warnings), core 261 (0 analyzer issues), app 305 (0 analyzer issues).
+
 ## 1.5.0 (2026-11-30)
 
 Adds an optional **Beat timeline lane** in Practice (with bar starts, beat numbers, off-beat `&` markers, and a plain-language "What is a beat?" guide) and a new **Tuner** (`Stimmen`) category page with bespoke animated instrument tuning stages for **Guitar**, **Violin**, and **Bass** backed by live PipeWire microphone pitch detection and synthesized reference tones.

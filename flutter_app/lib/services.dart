@@ -13,6 +13,7 @@ class ChordsServices {
   ChordsServices({
     required this.settings,
     required this.library,
+    RhythmLibrary? rhythms,
     required this.engineFactory,
     required this.ai,
     required this.readLook,
@@ -21,7 +22,7 @@ class ChordsServices {
     this.chooseFile = chooseFileWithPortal,
     this.notify = notifyWithDbus,
     this.environment = const {},
-  });
+  }) : rhythms = rhythms ?? RhythmLibrary(p.join(p.dirname(library.rootDir), 'rhythms'));
 
   /// "Open audio file…": the desktop portal's file chooser (tests: a fake).
   final FileChooser chooseFile;
@@ -34,6 +35,7 @@ class ChordsServices {
 
   final SettingsStore settings;
   final SongLibrary library;
+  final RhythmLibrary rhythms;
 
   /// A new engine (started on first use; one per window).
   final EngineBackend Function() engineFactory;
@@ -48,10 +50,12 @@ class ChordsServices {
 
   factory ChordsServices.start({Map<String, String>? environment}) {
     final env = environment ?? Platform.environment;
+    final paths = ChordsPaths.fromEnvironment(env);
     final settings = SettingsStore(SettingsStore.defaultFile(env));
     return ChordsServices(
       settings: settings,
-      library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
+      library: SongLibrary(paths.libraryDir),
+      rhythms: RhythmLibrary(paths.rhythmsDir),
       engineFactory: () => EngineClient(executable: findEngine(env) ?? 'maprisma-chords-engine'),
       // the last guard of the Ask AI rule: off (or automatic with no helper ready) sends nothing
       ai: ChordsAi(environment: env, helperOverride: () => settings.read()['ai_helper'] as String?, aiEnabled: () => settings.read()['ai_enabled']),

@@ -4,6 +4,7 @@ pub mod band;
 pub mod beats;
 pub mod chords;
 pub mod melody;
+pub mod meter;
 pub mod spectrum;
 pub mod tagger;
 mod tagger_mel;
@@ -120,6 +121,9 @@ pub struct Analysis {
     /// Half and double tempo (40…240 BPM) for a "half time / double time"
     /// choice: slow strummed songs are often tracked at double tempo.
     pub tempo_alternatives: Vec<f64>,
+    /// Detected time signature: `"4/4"`, `"3/4"`, `"5/4"`, `"6/8"`, `"7/8"`,
+    /// `"7/4"` or `"2/4"`; the `downbeats` are every `beats_per_bar`-th beat.
+    pub time_signature: String,
     pub beats: Vec<f64>,
     pub downbeats: Vec<f64>,
     pub chords: Vec<ChordOut>,
@@ -161,14 +165,17 @@ pub fn analyse_melody_with_context(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<melody::Melody> {
-    analyse_melody_with_capture(x, rate, beats, key, tag, stereo_pcm, melody::CaptureLevel::Max, cancel, progress)
+    analyse_melody_with_capture(x, rate, beats, 4, key, tag, stereo_pcm, melody::CaptureLevel::Max, cancel, progress)
 }
 
+/// Only the melody step: the sections are laid out in bars of
+/// `beats_per_bar` beats (the detected metre of the track, 4 when unknown).
 #[allow(clippy::too_many_arguments)]
 pub fn analyse_melody_with_capture(
     x: &[f32],
     rate: u32,
     beats: Option<Vec<f64>>,
+    beats_per_bar: usize,
     key: Option<melody::ScaleKey>,
     tag: Option<&tagger::TagTrack>,
     stereo_pcm: Option<(&[f32], usize, u32)>,
@@ -190,7 +197,7 @@ pub fn analyse_melody_with_capture(
     if cancel.load(Ordering::Relaxed) {
         return err(ErrorCode::Cancelled, "cancelled");
     }
-    let m = t.with_sections(&beats, key);
+    let m = t.with_sections_in_meter(&beats, key, beats_per_bar.max(1));
     progress(1.0);
     Ok(m)
 }
@@ -347,20 +354,35 @@ pub fn analyse_with_capture(
         }
     }
     let key = chords::find_key(&sum);
-    let mel = trans.with_sections(&br.beats, key.as_ref().map(|k| melody::ScaleKey { root: k.root, minor: k.minor }));
-    // Pass 1 finds the bar lines, pass 2 prefers chord changes on them.
+    // Pass 1 finds the metre and the bar lines, pass 2 prefers chord changes on them.
     let (spans1, _) = chords::decode(&segs, key.as_ref(), None);
-    let phase1 = chords::downbeat_phase(&br.beats, &spans1, &segs);
+    // Beat-level drum/bass levels from the band extraction (no extra FFT).
+    let levels = band_raw.beat_levels(&br.beats);
+    let (beats_per_bar, beat_unit) =
+        meter::detect_meter(&br.beats, &segs, &spans1, &br.onset, &levels, br.tempo_bpm);
+    // Bar phase from the chord changes, plus the kick / low band when they vary.
+    let accents = meter::downbeat_accents(&levels, br.beats.len());
+    let phase_of = |spans: &[chords::ChordSpan]| match accents.as_deref() {
+        Some(a) => chords::downbeat_phase_with_accents(&br.beats, spans, &segs, beats_per_bar, Some(a)),
+        None => chords::downbeat_phase(&br.beats, spans, &segs, beats_per_bar),
+    };
+    let phase1 = phase_of(&spans1);
+    let mel = trans.with_sections_in_meter(
+        &br.beats,
+        key.as_ref().map(|k| melody::ScaleKey { root: k.root, minor: k.minor }),
+        beats_per_bar,
+    );
     // The beat a segment starts on (binary search; a scan per segment was
     // O(beats²) on long tracks).
     let beats_sorted = chords::sorted_by(&br.beats, |b| *b);
     let on_bar: Vec<bool> = segs
         .iter()
         .map(|s| {
-            chords::first_near(&br.beats, |b| *b, beats_sorted, s.start, 1e-6).is_some_and(|j| j % 4 == phase1)
+            chords::first_near(&br.beats, |b| *b, beats_sorted, s.start, 1e-6)
+                .is_some_and(|j| j % beats_per_bar == phase1)
         })
         .collect();
-    let (mut spans, _) = if br.beats.len() >= 8 {
+    let (mut spans, _) = if br.beats.len() >= 2 * beats_per_bar {
         chords::decode(&segs, key.as_ref(), Some(&on_bar))
     } else {
         (spans1, Vec::new())
@@ -400,9 +422,9 @@ pub fn analyse_with_capture(
 
     let flats = key.as_ref().map(|k| k.uses_flats()).unwrap_or(false);
 
-    let phase = chords::downbeat_phase(&br.beats, &spans, &segs);
+    let phase = phase_of(&spans);
     let downbeats: Vec<f64> =
-        br.beats.iter().enumerate().filter(|(i, _)| i % 4 == phase).map(|(_, b)| r3(*b)).collect();
+        br.beats.iter().enumerate().filter(|(i, _)| i % beats_per_bar == phase).map(|(_, b)| r3(*b)).collect();
 
     let chords_out: Vec<ChordOut> = spans
         .iter()
@@ -430,6 +452,7 @@ pub fn analyse_with_capture(
             .filter(|t| br.tempo_bpm > 0.0 && (40.0..=240.0).contains(t))
             .map(|t| (t * 10.0).round() / 10.0)
             .collect(),
+        time_signature: meter::label(beats_per_bar, beat_unit),
         beats: br.beats.iter().map(|b| r3(*b)).collect(),
         downbeats,
         chords: chords_out,
@@ -699,6 +722,122 @@ mod tests {
         let mut n = 0;
         analyse_melody(&x, RATE, None, None, &AtomicBool::new(false), &mut |_| n += 1).unwrap();
         assert!(n > 5, "{n} melody reports");
+    }
+
+    /// `bars` bars of the drum pattern `bar` (one entry per beat), one chord
+    /// per bar from the progression `roots` (root, minor).
+    fn bars(roots: &[(i32, bool)], bar: &[(usize, synth::Hits)], bars: usize) -> Vec<(Vec<i32>, synth::Hits)> {
+        let mut out = Vec::new();
+        for b in 0..bars {
+            let (root, minor) = roots[b % roots.len()];
+            for &(_, hits) in bar {
+                out.push((voicing(root, if minor { &[0, 3, 7] } else { &[0, 4, 7] }), hits));
+            }
+        }
+        out
+    }
+
+    fn hits(kick: f32, snare: f32, hat: f32) -> synth::Hits {
+        synth::Hits { kick, snare, hat }
+    }
+
+    fn analyse_groove(beats: &[(Vec<i32>, synth::Hits)], bpm: f32, sub: usize) -> Analysis {
+        let x = synth::groove(beats, bpm, RATE, sub);
+        analyse(&x, RATE, &AtomicBool::new(false), &mut |_| {}).unwrap()
+    }
+
+    /// Bar lines every `bpb` beats of the true grid (beat period `p`).
+    fn downbeats_on_grid(a: &Analysis, p: f64, bpb: usize, first: usize) {
+        assert!(a.downbeats.len() >= 4, "{:?}", a.downbeats);
+        for d in &a.downbeats {
+            let k = (d / p).round() as i64;
+            assert!((d - k as f64 * p).abs() < 0.08, "downbeat {d} off the beat grid");
+            assert_eq!((k as usize + bpb - first) % bpb, 0, "downbeat {d} is beat {} of the bar", k as usize % bpb);
+        }
+    }
+
+    /// Take Five: Ebm 3 beats + Bbm 2 beats, kick on 1, snare on 4, ride on
+    /// every beat (swung pairs) → 5/4 with beat 1 on Ebm.
+    #[test]
+    fn take_five_vamp_is_five_four_with_beat_one_on_ebm() {
+        let ebm = voicing(3, &[0, 3, 7]);
+        let bbm = voicing(10, &[0, 3, 7]);
+        let bar = [
+            (ebm.clone(), hits(1.0, 0.0, 0.6)),
+            (ebm.clone(), hits(0.0, 0.0, 0.4)),
+            (ebm.clone(), hits(0.0, 0.0, 0.4)),
+            (bbm.clone(), hits(0.5, 0.8, 0.5)),
+            (bbm.clone(), hits(0.0, 0.0, 0.4)),
+        ];
+        let seq: Vec<_> = (0..16).flat_map(|_| bar.iter().cloned()).collect();
+        let a = analyse_groove(&seq, 150.0, 2);
+        assert_eq!(a.time_signature, "5/4", "tempo {} downbeats {:?}", a.tempo_bpm, a.downbeats);
+        downbeats_on_grid(&a, 0.4, 5, 0);
+        // (The last downbeat may fall on the silent tail.)
+        for d in a.downbeats.iter().filter(|d| **d < 16.0 * 5.0 * 0.4 - 0.5) {
+            let l = at(&a, d + 0.1);
+            assert!(l == "Ebm" || l == "D#m", "beat 1 at {d} is {l}: {:?}", a.chords);
+        }
+    }
+
+    #[test]
+    fn waltz_is_three_four() {
+        let bar = [(0, hits(1.0, 0.0, 0.4)), (1, hits(0.0, 0.5, 0.4)), (2, hits(0.0, 0.5, 0.4))];
+        let roots = [(0, false), (7, false), (7, false), (0, false), (5, false), (0, false), (7, false), (0, false)];
+        let a = analyse_groove(&bars(&roots, &bar, 16), 132.0, 1);
+        assert_eq!(a.time_signature, "3/4", "tempo {}", a.tempo_bpm);
+        downbeats_on_grid(&a, 60.0 / 132.0, 3, 0);
+    }
+
+    #[test]
+    fn compound_ballad_is_six_eight() {
+        let bar = [
+            (0, hits(1.0, 0.0, 0.4)),
+            (1, hits(0.0, 0.0, 0.3)),
+            (2, hits(0.0, 0.0, 0.3)),
+            (3, hits(0.3, 0.8, 0.4)),
+            (4, hits(0.0, 0.0, 0.3)),
+            (5, hits(0.0, 0.0, 0.3)),
+        ];
+        // Eighths at 132 BPM (dotted quarter 44): the beat tracker counts eighths.
+        let roots = [(9, true), (5, false), (0, false), (7, false)];
+        let a = analyse_groove(&bars(&roots, &bar, 12), 132.0, 1);
+        assert_eq!(a.time_signature, "6/8", "tempo {}", a.tempo_bpm);
+        downbeats_on_grid(&a, 60.0 / 132.0, 6, 0);
+    }
+
+    #[test]
+    fn two_two_three_groove_is_seven_eight() {
+        let bar = [
+            (0, hits(1.0, 0.0, 0.5)),
+            (1, hits(0.0, 0.0, 0.3)),
+            (2, hits(0.0, 0.7, 0.5)),
+            (3, hits(0.0, 0.0, 0.3)),
+            (4, hits(0.6, 0.0, 0.5)),
+            (5, hits(0.0, 0.6, 0.3)),
+            (6, hits(0.0, 0.0, 0.3)),
+        ];
+        let roots = [(2, true), (0, false), (10, false), (9, false)];
+        // Eighths at 144 BPM with sixteenth hats: the tracker counts eighths (≥ 140 → 7/8).
+        let a = analyse_groove(&bars(&roots, &bar, 12), 144.0, 2);
+        assert_eq!(a.time_signature, "7/8", "tempo {}", a.tempo_bpm);
+        downbeats_on_grid(&a, 60.0 / 144.0, 7, 0);
+    }
+
+    #[test]
+    fn rock_groove_is_four_four() {
+        let bar = [
+            (0, hits(1.0, 0.0, 0.5)),
+            (1, hits(0.0, 0.9, 0.5)),
+            (2, hits(0.8, 0.0, 0.5)),
+            (3, hits(0.0, 0.9, 0.5)),
+        ];
+        let roots = [(0, false), (7, false), (9, true), (5, false)];
+        let a = analyse_groove(&bars(&roots, &bar, 16), 120.0, 2);
+        assert_eq!(a.time_signature, "4/4", "tempo {}", a.tempo_bpm);
+        downbeats_on_grid(&a, 0.5, 4, 0);
+        // The plain strummed songs (no drums) are 4/4 too.
+        assert_eq!(analyse(&song(4), RATE, &AtomicBool::new(false), &mut |_| {}).unwrap().time_signature, "4/4");
     }
 
     #[test]

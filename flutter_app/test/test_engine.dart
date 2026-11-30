@@ -72,6 +72,7 @@ class TestEngine implements EngineBackend {
     capturing = false;
     playing = false;
     tuning = false;
+    rhythmPlaying = false;
     playingToneHz = null;
     _emit(EngineExitedEvent(code));
   }
@@ -87,6 +88,11 @@ class TestEngine implements EngineBackend {
   double? playingToneHz;
   String? playingToneInstrument;
 
+  /// Rhythm sequencer fake state.
+  bool rhythmPlaying = false;
+  double rhythmBpm = 120.0;
+  String? failRhythmStart;
+
   void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.94, double rms = 0.14}) {
     _emit(TunerEvent(hz: hz, midi: midi, cents: cents, clarity: clarity, rms: rms));
   }
@@ -94,6 +100,35 @@ class TestEngine implements EngineBackend {
   void emitTunerStopped({String reason = 'source_ended'}) {
     tuning = false;
     _emit(TunerStoppedEvent(reason: reason));
+  }
+
+  void emitRhythmTick({
+    bool playing = true,
+    bool countingIn = false,
+    int bar = 1,
+    int beat = 1,
+    int step = 0,
+    double stepProgress = 0.0,
+    double? bpm,
+  }) {
+    rhythmPlaying = playing;
+    if (bpm != null) rhythmBpm = bpm;
+    _emit(
+      RhythmTickEvent(
+        playing: playing,
+        countingIn: countingIn,
+        bar: bar,
+        beat: beat,
+        step: step,
+        stepProgress: stepProgress,
+        bpm: bpm ?? rhythmBpm,
+      ),
+    );
+  }
+
+  void emitRhythmStopped({String reason = 'audio_error'}) {
+    rhythmPlaying = false;
+    _emit(RhythmStoppedEvent(reason: reason));
   }
 
   /// Levels reported while listening (cycled).
@@ -126,6 +161,8 @@ class TestEngine implements EngineBackend {
   Stream<PositionEvent> get positionEvents => events.where((e) => e is PositionEvent).cast<PositionEvent>();
   @override
   Stream<TunerEvent> get tunerEvents => events.where((e) => e is TunerEvent).cast<TunerEvent>();
+  @override
+  Stream<RhythmTickEvent> get rhythmTickEvents => events.where((e) => e is RhythmTickEvent).cast<RhythmTickEvent>();
 
   @override
   Future<EngineHello> hello() async => EngineHello(version: 'test', formats: const ['wav', 'mp3'], youtube: true);
@@ -353,6 +390,64 @@ class TestEngine implements EngineBackend {
     calls.add('stop_tone');
     playingToneHz = null;
     playingToneInstrument = null;
+  }
+
+  @override
+  Future<void> rhythmStart({
+    required double bpm,
+    required int beatsPerBar,
+    int beatUnit = 4,
+    int subdivision = 2,
+    double swing = 0.0,
+    int countInBars = 0,
+    required List<Map<String, Object?>> steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+  }) async {
+    calls.add('rhythm_start ${bpm.round()} $beatsPerBar/$beatUnit');
+    if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
+    if (failRhythmStart != null) throw EngineError(failRhythmStart!, 'rhythm unavailable');
+    playing = false;
+    tuning = false;
+    playingToneHz = null;
+    rhythmPlaying = true;
+    rhythmBpm = bpm;
+  }
+
+  @override
+  Future<bool> rhythmUpdate({
+    double? bpm,
+    int? beatsPerBar,
+    int? beatUnit,
+    int? subdivision,
+    double? swing,
+    List<Map<String, Object?>>? steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+    bool clearRamp = false,
+  }) async {
+    calls.add('rhythm_update');
+    if (bpm != null) rhythmBpm = bpm;
+    return rhythmPlaying;
+  }
+
+  @override
+  Future<void> rhythmStop() async {
+    calls.add('rhythm_stop');
+    rhythmPlaying = false;
+  }
+
+  @override
+  Future<void> rhythmPreviewHit({
+    required String kind,
+    double velocity = 0.85,
+    List<double>? chordFreqs,
+  }) async {
+    calls.add('rhythm_preview_hit $kind');
   }
 
   @override

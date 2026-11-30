@@ -1060,6 +1060,37 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           ),
         ),
       ),
+      (
+        id: 'beat',
+        icon: Icons.av_timer_rounded,
+        title: tr('Beat'),
+        badge: null,
+        open: showBeat,
+        minH: BeatLanePainter.minHeight(scaler),
+        weight: 0.72,
+        maxH: max(120.0, BeatLanePainter.minHeight(scaler)),
+        onToggle: () => m.toggleLane('beat'),
+        buildBody: (w) => scrubbable(
+          w,
+          CustomPaint(
+            key: const ValueKey('timeline-beat'),
+            size: Size.infinite,
+            painter: BeatLanePainter(
+              clock: clock,
+              seconds: seconds,
+              scheme: scheme,
+              radius: 0,
+              scaler: scaler,
+              labelStyle: text.labelSmall!,
+              barLabel: tr('Bar'),
+              legendDownbeat: tr('1 Bar start'),
+              legendBeat: beatLegendLabel(p.beatsPerBar),
+              legendOffbeat: tr('& Off-beat'),
+              noBeatsLabel: tr('No beats detected'),
+            ),
+          ),
+        ),
+      ),
       if (!multiInst)
         (
           id: 'solo',
@@ -1203,37 +1234,6 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
             ),
           ),
         ),
-      (
-        id: 'beat',
-        icon: Icons.av_timer_rounded,
-        title: tr('Beat'),
-        badge: null,
-        open: showBeat,
-        minH: BeatLanePainter.minHeight(scaler),
-        weight: 0.72,
-        maxH: 120.0,
-        onToggle: () => m.toggleLane('beat'),
-        buildBody: (w) => scrubbable(
-          w,
-          CustomPaint(
-            key: const ValueKey('timeline-beat'),
-            size: Size.infinite,
-            painter: BeatLanePainter(
-              clock: clock,
-              seconds: seconds,
-              scheme: scheme,
-              radius: 0,
-              scaler: scaler,
-              labelStyle: text.labelSmall!,
-              barLabel: tr('Bar'),
-              legendDownbeat: tr('1 Bar start'),
-              legendBeat: tr('2 3 4 Beat'),
-              legendOffbeat: tr('& Off-beat'),
-              noBeatsLabel: tr('No beats detected'),
-            ),
-          ),
-        ),
-      ),
     ];
 
     // Apply persisted user drag-and-drop lane order while preserving default relative order for new lanes.
@@ -1292,6 +1292,11 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                                 clock: clock,
                                 bpm: bpm,
                                 availableWidth: colWidth,
+                                timeSignature: m.effectiveTimeSignature,
+                                detectedTimeSignature: m.detectedTimeSignature,
+                                isTimeSignatureOverride: m.practiceState.timeSignature != null,
+                                onTimeSignatureChanged: m.setTimeSignature,
+                                onExtractRhythm: m.currentId == null ? null : () => m.extractRhythmFromCurrentSong(),
                               )
                             : null)),
           ),
@@ -1302,23 +1307,20 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
     final openMinH = [for (final s in specs) if (s.open) s.minH].fold(0.0, max);
 
     if (split) {
-      // Balance open cards across both columns so collapsed optional cards (like Beat) don't skew open heights.
-      var cut = (specs.length / 2).ceil();
-      (int, int, int)? bestScore;
-      for (var c = 1; c < specs.length; c++) {
-        final lo = specs.take(c).where((s) => s.open).length;
-        final ro = specs.skip(c).where((s) => s.open).length;
-        final score = ((lo - ro).abs(), (c - (specs.length - c)).abs(), lo < ro ? 1 : 0);
-        if (bestScore == null ||
-            score.$1 < bestScore.$1 ||
-            (score.$1 == bestScore.$1 && score.$2 < bestScore.$2) ||
-            (score.$1 == bestScore.$1 && score.$2 == bestScore.$2 && score.$3 < bestScore.$3)) {
-          bestScore = score;
-          cut = c;
-        }
-      }
-      final leftIdx = [for (var i = 0; i < cut; i++) i];
-      final rightIdx = [for (var i = cut; i < specs.length; i++) i];
+      // Balance open cards across both columns first and tuck collapsed cards beneath so open rows align flush.
+      final openIds = [for (var i = 0; i < specs.length; i++) if (specs[i].open) i];
+      final closedIds = [for (var i = 0; i < specs.length; i++) if (!specs[i].open) i];
+      final openCut = (openIds.length / 2).ceil();
+      final leftIdx = <int>[
+        ...openIds.take(openCut),
+        for (var k = 0; k < closedIds.length; k++)
+          if (k.isOdd) closedIds[k],
+      ];
+      final rightIdx = <int>[
+        ...openIds.skip(openCut),
+        for (var k = 0; k < closedIds.length; k++)
+          if (k.isEven) closedIds[k],
+      ];
       final colWidth = (width - AppSpace.sm) / 2;
       final leftOpen = leftIdx.where((i) => specs[i].open).length;
       final rightOpen = rightIdx.where((i) => specs[i].open).length;

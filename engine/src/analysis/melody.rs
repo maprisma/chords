@@ -384,8 +384,13 @@ pub struct Transcription {
 
 impl Transcription {
     pub fn with_sections(self, beats: &[f64], key: Option<ScaleKey>) -> Melody {
+        self.with_sections_in_meter(beats, key, 4)
+    }
+
+    /// [`Transcription::with_sections`] with `beats_per_bar` beats per bar.
+    pub fn with_sections_in_meter(self, beats: &[f64], key: Option<ScaleKey>, beats_per_bar: usize) -> Melody {
         let key = key.or_else(|| key_from_notes(&self.notes));
-        let mut sections = sections(&self.notes, &self.speech, beats, self.duration, key);
+        let mut sections = sections(&self.notes, &self.speech, beats, self.duration, key, beats_per_bar);
         // Assign dominant instrument to each solo section and summarize present instruments.
         for s in &mut sections {
             if s.kind == "solo" {
@@ -1176,7 +1181,14 @@ fn steady(run: &[Note]) -> bool {
 }
 
 /// Contiguous sections over 0…duration.
-fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64, key: Option<ScaleKey>) -> Vec<Section> {
+fn sections(
+    notes: &[Note],
+    speech: &[(f64, f64)],
+    beats: &[f64],
+    duration: f64,
+    key: Option<ScaleKey>,
+    beats_per_bar: usize,
+) -> Vec<Section> {
     // Solo candidates are the notes outside speech phrases; the speech
     // notes stay in the output but never form or bridge a solo.
     let music: Vec<Note> = notes.iter().filter(|n| !n.speech).cloned().collect();
@@ -1188,7 +1200,7 @@ fn sections(notes: &[Note], speech: &[(f64, f64)], beats: &[f64], duration: f64,
     } else {
         0.5
     };
-    let bar = 4.0 * beat;
+    let bar = beats_per_bar.max(1) as f64 * beat;
     let gap = beat.max(0.5);
     let mut spans: Vec<(f64, f64, &'static str)> = Vec::new();
     // Is there talking between two times?
@@ -4125,7 +4137,7 @@ mod tests {
         // Speech – one kept note – speech, less than 1 s apart.
         let notes = vec![note(2.546, 2.826)];
         let speech = vec![(0.086, 2.27), (3.12, 5.15)];
-        let secs = sections(&notes, &speech, &[], 7.0, Some(E_MINOR));
+        let secs = sections(&notes, &speech, &[], 7.0, Some(E_MINOR), 4);
         for s in secs.iter().filter(|s| s.kind == "speech") {
             assert!(!notes.iter().any(|n| inside(n, s)), "{secs:?}");
         }
@@ -4141,7 +4153,7 @@ mod tests {
         }
         let beats: Vec<f64> = (0..20).map(|i| i as f64 * 1.5).collect();
         let speech = vec![(6.0, 7.2)];
-        let secs = sections(&notes, &speech, &beats, 26.0, Some(E_MINOR));
+        let secs = sections(&notes, &speech, &beats, 26.0, Some(E_MINOR), 4);
         let sp: Vec<&Section> = secs.iter().filter(|s| s.kind == "speech").collect();
         assert_eq!(sp.len(), 1, "{secs:?}");
         assert!((sp[0].start - 6.0).abs() < 0.01 && (sp[0].end - 7.2).abs() < 0.01, "{secs:?}");
@@ -4249,10 +4261,10 @@ mod tests {
     #[test]
     fn low_runs_are_not_solos() {
         let low: Vec<Note> = (0..20).map(|i| Note { midi: 40 + (i % 3) * 3, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.25) }).collect();
-        let secs = sections(&low, &[], &[], 8.0, Some(E_MINOR));
+        let secs = sections(&low, &[], &[], 8.0, Some(E_MINOR), 4);
         assert!(secs.iter().all(|s| s.kind != "solo"), "{secs:?}");
         let high: Vec<Note> = (0..20).map(|i| Note { midi: 64 + (i % 3) * 3, ..note(i as f64 * 0.3, i as f64 * 0.3 + 0.25) }).collect();
-        assert!(sections(&high, &[], &[], 8.0, Some(E_MINOR)).iter().any(|s| s.kind == "solo"));
+        assert!(sections(&high, &[], &[], 8.0, Some(E_MINOR), 4).iter().any(|s| s.kind == "solo"));
     }
 
     /// Tone with given partial amplitudes (h1, h2, …) and a plucked decay.

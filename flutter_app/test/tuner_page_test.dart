@@ -210,4 +210,19 @@ void main() {
     expect(find.byKey(const ValueKey('tuner-error')), findsOneWidget);
     expect(engine.tuning, isFalse);
   });
+
+  testWidgets('Tuner fills full page on large windows and auto-adjusts cleanly on smaller windows', (tester) async {
+    for (final sz in const [Size(1600, 960), Size(1100, 640), Size(740, 480), Size(540, 420)]) {
+      final engine = TestEngine();
+      final w = await openWindow(tester, engine: engine, size: sz);
+      w.state(tester).home.currentState!.open(Section.tuner);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tuner-stage-guitar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tuner-cents-gauge')), findsOneWidget);
+      if (sz.width >= 1500 && sz.height >= 900) {
+        final stageBox = tester.getRect(find.byKey(const ValueKey('tuner-stage-guitar')));
+        expect(stageBox.height, greaterThan(550));
+      }
+    }
+  });
 }

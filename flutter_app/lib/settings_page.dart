@@ -155,7 +155,7 @@ class ChordsSettingsPage extends StatelessWidget {
                     key: const ValueKey('settings-timeline-beat'),
                     title: tr('Beat timeline'),
                     description: tr('Show an optional beat lane in Practice with bar starts, beat numbers and off-beat markers.'),
-                    value: settings['timeline_beat'] == true,
+                    value: settings['timeline_beat'] != false,
                     onChanged: (v) => onSetting('timeline_beat', v),
                   ),
                   SettingsChoice<int>(

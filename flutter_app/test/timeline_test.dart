@@ -946,7 +946,11 @@ void main() {
 
   testWidgets('Chords timeline lane switches between Guitar and Piano, and lanes reorder by drag-and-drop', (tester) async {
     late String id;
-    final w = await openWindow(tester, before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()));
+    final w = await openWindow(
+      tester,
+      settings: const {'timeline_beat': false},
+      before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
+    );
     await openTimeline(tester, w, id);
 
     // 1. First Chords lane header has Guitar/Piano toggle synced with ChordsLanePainter & model.
@@ -1010,6 +1014,7 @@ void main() {
     final w = await openWindow(
       tester,
       size: const Size(1440, 860),
+      settings: const {'timeline_beat': false},
       before: (w) => id = addAudioSong(w, title: 'Dual Guitar', analysis: dualAnalysis),
     );
     await openTimeline(tester, w, id);

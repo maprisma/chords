@@ -208,6 +208,41 @@ pub fn tempo_from_beats(times: &[f64]) -> Option<f64> {
 pub struct BeatResult {
     pub tempo_bpm: f64,
     pub beats: Vec<f64>,
+    /// Onset strength at each beat (the envelope's maximum within
+    /// ±[`BEAT_WINDOW_S`]), kept for the meter detection (no extra STFT).
+    pub onset: Vec<f32>,
+}
+
+/// Half width of the window a per-frame feature is sampled in around a beat.
+pub const BEAT_WINDOW_S: f64 = 0.05;
+
+/// Maximum of `series` (frame `k` at `offset_s + k * hop_s`) within ±`win`
+/// seconds of each time in `times`; 0 where no frame is in range. One value
+/// per time; read-only, no allocation besides the result.
+pub fn sample_at(series: &[f32], hop_s: f64, offset_s: f64, times: &[f64], win: f64) -> Vec<f32> {
+    if series.is_empty() || hop_s <= 0.0 || !hop_s.is_finite() {
+        return vec![0.0; times.len()];
+    }
+    let last = (series.len() - 1) as f64;
+    times
+        .iter()
+        .map(|&t| {
+            if !t.is_finite() {
+                return 0.0;
+            }
+            let lo = ((t - win - offset_s) / hop_s).ceil().max(0.0);
+            let hi = ((t + win - offset_s) / hop_s).floor().min(last);
+            if hi < lo {
+                // The window falls between two frames: take the nearest one.
+                let k = ((t - offset_s) / hop_s).round();
+                return match (0.0..=last).contains(&k).then(|| series[k as usize]) {
+                    Some(v) if v.is_finite() => v,
+                    _ => 0.0,
+                };
+            }
+            series[lo as usize..=hi as usize].iter().fold(0.0f32, |m, v| if v.is_finite() { m.max(*v) } else { m })
+        })
+        .collect()
 }
 
 /// Beats between the first and the last one with onset energy nearby;
@@ -228,14 +263,15 @@ pub fn trim_to_strong<'a>(frames: &'a [usize], env: &[f32]) -> &'a [usize] {
 pub fn beats(x: &[f32], rate: u32, cancel: &AtomicBool) -> EResult<BeatResult> {
     let o = onset_envelope(x, rate, cancel)?;
     let Some(period) = tempo_period(&o) else {
-        return Ok(BeatResult { tempo_bpm: 0.0, beats: Vec::new() });
+        return Ok(BeatResult { tempo_bpm: 0.0, beats: Vec::new(), onset: Vec::new() });
     };
     let frames = track_beats(&o.env, period, 400.0);
     // Drop leading/trailing beats in silence (no onset energy nearby).
     let frames = trim_to_strong(&frames, &o.env);
     let times: Vec<f64> = frames.iter().map(|&f| o.time(f as f64)).collect();
     let tempo = tempo_from_beats(&times).unwrap_or(60.0 * o.fps / period);
-    Ok(BeatResult { tempo_bpm: tempo, beats: times })
+    let onset = sample_at(&o.env, 1.0 / o.fps, o.offset_s, &times, BEAT_WINDOW_S);
+    Ok(BeatResult { tempo_bpm: tempo, beats: times, onset })
 }
 
 #[cfg(test)]
@@ -329,6 +365,24 @@ mod sweep {
             let r = beats(&x, 22050, &AtomicBool::new(false)).unwrap();
             assert!((r.tempo_bpm - bpm as f64).abs() <= 2.0, "eighths {bpm} -> {}", r.tempo_bpm);
         }
+    }
+
+    #[test]
+    fn sampling_at_beats_takes_the_window_maximum() {
+        let s = [0.0, 1.0, 5.0, 2.0, 0.0, 0.0, 3.0];
+        // Frames at 0.1 s steps starting at 0.05 s.
+        let got = sample_at(&s, 0.1, 0.05, &[0.25, 0.65, -1.0, 9.0, f64::NAN], 0.06);
+        assert_eq!(got, vec![5.0, 3.0, 0.0, 0.0, 0.0]);
+        // A window narrower than a hop takes the nearest frame.
+        assert_eq!(sample_at(&s, 0.1, 0.05, &[0.27, 0.33], 0.01), vec![5.0, 2.0]);
+        // A non-finite nearest frame gives 0, like in the window branch.
+        let bad = [0.0, f32::NAN, f32::INFINITY, 1.0];
+        assert_eq!(sample_at(&bad, 0.1, 0.05, &[0.19, 0.21, 0.31], 0.01), vec![0.0, 0.0, 1.0]);
+        assert_eq!(sample_at(&[],0.1, 0.0, &[1.0], 0.05), vec![0.0]);
+        let x = crate::analysis::synth::click_track(120.0, 10.0, 22050);
+        let r = beats(&x, 22050, &AtomicBool::new(false)).unwrap();
+        assert_eq!(r.onset.len(), r.beats.len());
+        assert!(r.onset.iter().all(|v| *v > 0.5), "{:?}", r.onset);
     }
 
     #[test]

@@ -411,11 +411,83 @@ final class DetectedKey {
   int get hashCode => Object.hash(key, confidence);
 }
 
+/// Musical time signature (meter), e.g. `4/4`, `3/4`, `5/4`, `6/8`, `7/8`.
+final class TimeSignature {
+  const TimeSignature(this.beatsPerBar, this.beatUnit)
+    : assert(beatsPerBar >= 2 && beatsPerBar <= 12),
+      assert(beatUnit == 4 || beatUnit == 8);
+
+  /// Standard 4/4 common time.
+  static const common = TimeSignature(4, 4);
+
+  /// Curated meters offered in time-signature pickers.
+  static const List<TimeSignature> presets = [
+    TimeSignature(4, 4),
+    TimeSignature(3, 4),
+    TimeSignature(5, 4),
+    TimeSignature(6, 8),
+    TimeSignature(7, 8),
+    TimeSignature(2, 4),
+    TimeSignature(7, 4),
+    TimeSignature(12, 8),
+  ];
+
+  final int beatsPerBar;
+  final int beatUnit;
+
+  /// Wire and display label, e.g. `"5/4"`.
+  String get label => '$beatsPerBar/$beatUnit';
+
+  /// 1-based secondary accent beat within the bar, if musically conventional
+  /// (e.g. Beat 3 in 4/4, Beat 4 in 5/4 3+2 or 6/8, Beat 5 in 7/8, Beat 7 in 12/8).
+  int? get secondaryAccentBeat => switch ((beatsPerBar, beatUnit)) {
+    (4, 4) => 3,
+    (5, 4) || (5, 8) => 4,
+    (6, 8) || (6, 4) => 4,
+    (7, 8) || (7, 4) => 5,
+    (12, 8) => 7,
+    _ => null,
+  };
+
+  /// Parses `"5/4"`, `{"beats_per_bar": 5, "beat_unit": 4}`, etc., or returns `null`.
+  static TimeSignature? tryParse(Object? raw) {
+    if (raw is TimeSignature) return raw;
+    if (raw is String) {
+      final m = RegExp(r'^\s*(\d{1,2})\s*/\s*(\d{1,2})\s*$').firstMatch(raw);
+      if (m == null) return null;
+      final numBeats = int.tryParse(m.group(1)!);
+      final unit = int.tryParse(m.group(2)!);
+      if (numBeats == null || unit == null) return null;
+      if (numBeats < 2 || numBeats > 12 || (unit != 4 && unit != 8)) return null;
+      return TimeSignature(numBeats, unit);
+    }
+    if (raw is Map) {
+      final b = raw['beats_per_bar'];
+      final u = raw['beat_unit'];
+      if (b is int && u is int && b >= 2 && b <= 12 && (u == 4 || u == 8)) {
+        return TimeSignature(b, u);
+      }
+    }
+    return null;
+  }
+
+  @override
+  String toString() => label;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TimeSignature && beatsPerBar == other.beatsPerBar && beatUnit == other.beatUnit;
+
+  @override
+  int get hashCode => Object.hash(beatsPerBar, beatUnit);
+}
+
 /// Complete result of the engine's `analyse` command (also cached in `analysis.json`).
 final class AnalysisResult {
   AnalysisResult({
     this.key,
     required this.tempoBpm,
+    this.timeSignature,
     List<double> beats = const [],
     List<double> downbeats = const [],
     List<TimedChord> chords = const [],
@@ -429,9 +501,49 @@ final class AnalysisResult {
 
   final DetectedKey? key;
   final double tempoBpm;
+
+  /// Detected time signature from the engine (`"4/4"`, `"5/4"`, `"3/4"`, `"6/8"`, etc.),
+  /// or `null` for older cached analyses.
+  final TimeSignature? timeSignature;
+
   final List<double> beats;
   final List<double> downbeats;
   final List<TimedChord> chords;
+
+  /// Effective time signature: uses [timeSignature] when present, else infers beat spacing
+  /// between consecutive [downbeats] when unambiguous, falling back to 4/4.
+  TimeSignature get effectiveTimeSignature {
+    if (timeSignature != null) return timeSignature!;
+    if (downbeats.length >= 2 && beats.length >= 4) {
+      final counts = <int, int>{};
+      var j = 0;
+      int? prevIdx;
+      for (final db in downbeats) {
+        if (!db.isFinite) continue;
+        while (j + 1 < beats.length && (beats[j + 1] - db).abs() <= (beats[j] - db).abs()) {
+          j++;
+        }
+        if ((beats[j] - db).abs() <= 0.06) {
+          if (prevIdx != null) {
+            final diff = j - prevIdx;
+            if (diff >= 2 && diff <= 12) {
+              counts[diff] = (counts[diff] ?? 0) + 1;
+            }
+          }
+          prevIdx = j;
+        }
+      }
+      if (counts.isNotEmpty) {
+        final best = counts.entries.reduce((a, b) => a.value >= b.value ? a : b);
+        if (best.value >= 2) {
+          final bpb = best.key;
+          final unit = (bpb == 6 || bpb == 12 || (bpb == 7 && tempoBpm >= 140)) ? 8 : 4;
+          return TimeSignature(bpb, unit);
+        }
+      }
+    }
+    return TimeSignature.common;
+  }
 
   /// Other readings of the tempo the engine offers (`[half, double]`, each only within
   /// 40–240 BPM): slow songs are often detected at double tempo.
@@ -447,6 +559,8 @@ final class AnalysisResult {
     DetectedKey? key,
     bool clearKey = false,
     double? tempoBpm,
+    TimeSignature? timeSignature,
+    bool clearTimeSignature = false,
     List<double>? beats,
     List<double>? downbeats,
     List<TimedChord>? chords,
@@ -458,6 +572,7 @@ final class AnalysisResult {
   }) => AnalysisResult(
     key: clearKey ? null : (key ?? this.key),
     tempoBpm: tempoBpm ?? this.tempoBpm,
+    timeSignature: clearTimeSignature ? null : (timeSignature ?? this.timeSignature),
     beats: beats ?? this.beats,
     downbeats: downbeats ?? this.downbeats,
     chords: chords ?? this.chords,
@@ -469,6 +584,7 @@ final class AnalysisResult {
   Map<String, Object?> toJson() => {
     if (key != null) 'key': key!.toJson(),
     'tempo_bpm': tempoBpm,
+    if (timeSignature != null) 'time_signature': timeSignature!.label,
     'beats': beats,
     'downbeats': downbeats,
     'chords': [for (final c in chords) c.toJson()],
@@ -537,6 +653,7 @@ final class AnalysisResult {
     return AnalysisResult(
       key: key,
       tempoBpm: tempoBpm,
+      timeSignature: TimeSignature.tryParse(json['time_signature']),
       beats: readDoubles(json['beats'], 'beats'),
       downbeats: readDoubles(json['downbeats'], 'downbeats'),
       chords: chords,
@@ -555,7 +672,13 @@ final class AnalysisResult {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! AnalysisResult) return false;
-    if (key != other.key || tempoBpm != other.tempoBpm || melody != other.melody || band != other.band) return false;
+    if (key != other.key ||
+        tempoBpm != other.tempoBpm ||
+        timeSignature != other.timeSignature ||
+        melody != other.melody ||
+        band != other.band) {
+      return false;
+    }
     if (tempoAlternatives.length != other.tempoAlternatives.length) return false;
     for (var i = 0; i < tempoAlternatives.length; i++) {
       if (tempoAlternatives[i] != other.tempoAlternatives[i]) return false;
@@ -581,6 +704,7 @@ final class AnalysisResult {
   int get hashCode => Object.hash(
     key,
     tempoBpm,
+    timeSignature,
     Object.hashAll(beats),
     Object.hashAll(downbeats),
     Object.hashAll(chords),
@@ -598,6 +722,7 @@ final class Song {
     this.key,
     this.capo = 0,
     this.tempo,
+    this.timeSignature,
     List<SongSection> sections = const [],
     List<TimedChord>? timeline,
   }) : sections = List<SongSection>.unmodifiable(sections),
@@ -610,6 +735,7 @@ final class Song {
   final MusicalKey? key;
   final int capo;
   final double? tempo;
+  final TimeSignature? timeSignature;
   final List<SongSection> sections;
   final List<TimedChord>? timeline;
 
@@ -652,6 +778,8 @@ final class Song {
     int? capo,
     double? tempo,
     bool clearTempo = false,
+    TimeSignature? timeSignature,
+    bool clearTimeSignature = false,
     List<SongSection>? sections,
     List<TimedChord>? timeline,
     bool clearTimeline = false,
@@ -661,6 +789,7 @@ final class Song {
     key: clearKey ? null : (key ?? this.key),
     capo: capo ?? this.capo,
     tempo: clearTempo ? null : (tempo ?? this.tempo),
+    timeSignature: clearTimeSignature ? null : (timeSignature ?? this.timeSignature),
     sections: sections ?? this.sections,
     timeline: clearTimeline ? null : (timeline ?? this.timeline),
   );
@@ -680,6 +809,7 @@ final class Song {
       key: nextKey,
       capo: capo,
       tempo: tempo,
+      timeSignature: timeSignature,
       sections: [
         for (final s in sections)
           s.transpose(semitones, key: chordKey, preferFlat: preferFlat),
@@ -700,6 +830,7 @@ final class Song {
     key: key,
     capo: capo,
     tempo: tempo,
+    timeSignature: timeSignature,
     sections: [for (final s in sections) s.mapChords(fn)],
     timeline: timeline == null ? null : [for (final t in timeline!) t.mapChord(fn)],
   );
@@ -711,6 +842,7 @@ final class Song {
     'capo': capo,
     // a non-finite tempo (set by code, never parsed) cannot be JSON: left out, as fromJson refuses it
     if (tempo != null && tempo!.isFinite) 'tempo': tempo,
+    if (timeSignature != null) 'time_signature': timeSignature!.label,
     'sections': [for (final s in sections) s.toJson()],
     if (timeline != null) 'timeline': [for (final t in timeline!) t.toJson()],
   };
@@ -771,6 +903,7 @@ final class Song {
       key: key,
       capo: capo,
       tempo: tempo,
+      timeSignature: TimeSignature.tryParse(json['time_signature']),
       sections: sections,
       timeline: timeline,
     );
@@ -785,6 +918,7 @@ final class Song {
         key != other.key ||
         capo != other.capo ||
         tempo != other.tempo ||
+        timeSignature != other.timeSignature ||
         sections.length != other.sections.length) {
       return false;
     }
@@ -808,6 +942,7 @@ final class Song {
     key,
     capo,
     tempo,
+    timeSignature,
     Object.hashAll(sections),
     timeline == null ? null : Object.hashAll(timeline!),
   );
@@ -839,6 +974,45 @@ int downbeatPhase(
   for (var p = 0; p < beatsPerBar; p++) {
     if (votes[p] > bestVotes) {
       bestVotes = votes[p];
+      bestPhase = p;
+    }
+  }
+  return bestPhase;
+}
+
+/// Estimates the beat-index phase (`0 .. beatsPerBar - 1`) directly from chord changes
+/// when the user overrides [beatsPerBar] on an existing song whose cached `downbeats`
+/// were computed for a different meter.
+///
+/// Weights chord changes by span dwell length and tonic match (if [key] is given) so
+/// asymmetric vamps like Take Five (`Ebm`×3 + `Bbm`×2 in 5/4) lock Beat 1 on the tonic
+/// 3-beat start rather than the 2-beat turnaround.
+int downbeatPhaseFromChords(
+  List<double> beats,
+  List<TimedChord> chords, {
+  int beatsPerBar = 4,
+  MusicalKey? key,
+  double toleranceSeconds = 0.12,
+}) {
+  if (beats.isEmpty || chords.isEmpty || beatsPerBar <= 1) return 0;
+  final scores = List<double>.filled(beatsPerBar, 0.0);
+  var j = 0;
+  for (final c in chords) {
+    if (c.chord == null || !c.start.isFinite || !c.end.isFinite) continue;
+    while (j + 1 < beats.length && (beats[j + 1] - c.start).abs() <= (beats[j] - c.start).abs()) {
+      j++;
+    }
+    if ((beats[j] - c.start).abs() <= toleranceSeconds) {
+      final dwell = (c.end - c.start).clamp(0.1, 8.0);
+      final tonicBoost = (key != null && c.chord!.root == key.root) ? 1.35 : 1.0;
+      scores[j % beatsPerBar] += (0.5 + dwell) * tonicBoost;
+    }
+  }
+  var bestPhase = 0;
+  var bestScore = 0.0;
+  for (var p = 0; p < beatsPerBar; p++) {
+    if (scores[p] > bestScore) {
+      bestScore = scores[p];
       bestPhase = p;
     }
   }

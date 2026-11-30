@@ -305,6 +305,87 @@ const double toneHzMin = 25.0, toneHzMax = 2000.0;
 const double toneDurationMin = 0.2, toneDurationMax = 5.0;
 const toneInstruments = {'guitar', 'violin', 'bass'};
 
+/// Live sequencer position update emitted every ~25 ms and on step boundaries while the
+/// rhythm trainer is playing.
+final class RhythmTickEvent extends EngineEvent {
+  const RhythmTickEvent({
+    required this.playing,
+    required this.countingIn,
+    required this.bar,
+    required this.beat,
+    required this.step,
+    required this.stepProgress,
+    required this.bpm,
+  });
+
+  final bool playing;
+  final bool countingIn;
+
+  /// 1-based bar number (`0` during count-in).
+  final int bar;
+
+  /// 1-based beat in the bar (`1..beatsPerBar`).
+  final int beat;
+
+  /// 0-based step index into the pattern (`0..totalSteps-1`).
+  final int step;
+
+  /// Fractional progress (`0..1`) through the current step.
+  final double stepProgress;
+
+  /// Active tempo in BPM (tracks live BPM trainer ramping).
+  final double bpm;
+
+  @override
+  String toString() =>
+      'RhythmTickEvent(playing: $playing, countingIn: $countingIn, bar: $bar, beat: $beat, step: $step, bpm: $bpm)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is RhythmTickEvent &&
+      playing == other.playing &&
+      countingIn == other.countingIn &&
+      bar == other.bar &&
+      beat == other.beat &&
+      step == other.step &&
+      stepProgress == other.stepProgress &&
+      bpm == other.bpm;
+
+  @override
+  int get hashCode => Object.hash(playing, countingIn, bar, beat, step, stepProgress, bpm);
+}
+
+/// Emitted when the rhythm audio stream stops unexpectedly (`audio_error`).
+final class RhythmStoppedEvent extends EngineEvent {
+  const RhythmStoppedEvent({required this.reason});
+
+  final String reason;
+
+  @override
+  String toString() => 'RhythmStoppedEvent($reason)';
+
+  @override
+  bool operator ==(Object other) => other is RhythmStoppedEvent && reason == other.reason;
+
+  @override
+  int get hashCode => reason.hashCode;
+}
+
+const rhythmStopReasons = {'audio_error'};
+const rhythmPreviewKinds = {
+  'kick',
+  'snare',
+  'hat',
+  'hat_open',
+  'click_accent',
+  'click',
+  'click_sub',
+  'strum_d',
+  'strum_u',
+  'strum_x',
+};
+const double rhythmBpmMin = 30.0, rhythmBpmMax = 240.0;
+
 /// The engine process ended without being asked to (a crash, PipeWire gone, killed). The next
 /// request starts a new one.
 final class EngineExitedEvent extends EngineEvent {
@@ -491,6 +572,9 @@ abstract interface class EngineBackend {
   /// Filtered stream of live microphone [TunerEvent]s.
   Stream<TunerEvent> get tunerEvents;
 
+  /// Filtered stream of live [RhythmTickEvent]s while the rhythm sequencer is running.
+  Stream<RhythmTickEvent> get rhythmTickEvents;
+
   Future<EngineHello> hello();
 
   /// Loads a local audio file into the engine, storing artifacts in [destDir].
@@ -556,6 +640,47 @@ abstract interface class EngineBackend {
 
   /// Stops any currently playing synthesized reference tone (idempotent).
   Future<void> stopTone();
+
+  /// Starts the real-time sample-accurate rhythm sequencer.
+  Future<void> rhythmStart({
+    required double bpm,
+    required int beatsPerBar,
+    int beatUnit = 4,
+    int subdivision = 2,
+    double swing = 0.0,
+    int countInBars = 0,
+    required List<Map<String, Object?>> steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+  });
+
+  /// Live hot-updates the running rhythm sequencer without losing phase.
+  /// Returns `true` if the sequencer was running and accepted the update.
+  Future<bool> rhythmUpdate({
+    double? bpm,
+    int? beatsPerBar,
+    int? beatUnit,
+    int? subdivision,
+    double? swing,
+    List<Map<String, Object?>>? steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+    bool clearRamp = false,
+  });
+
+  /// Stops the rhythm sequencer with a click-free fade-out (idempotent).
+  Future<void> rhythmStop();
+
+  /// Auditions a single drum, click, or guitar strum hit (`kick`, `snare`, `hat`, `strum_d`, ...).
+  Future<void> rhythmPreviewHit({
+    required String kind,
+    double velocity = 0.85,
+    List<double>? chordFreqs,
+  });
 
   /// Requests graceful exit of the engine process.
   Future<void> quit();
@@ -647,6 +772,10 @@ final class EngineClient implements EngineBackend {
   @override
   Stream<TunerEvent> get tunerEvents =>
       _events.stream.where((e) => e is TunerEvent).cast<TunerEvent>();
+
+  @override
+  Stream<RhythmTickEvent> get rhythmTickEvents =>
+      _events.stream.where((e) => e is RhythmTickEvent).cast<RhythmTickEvent>();
 
   /// Spawns the engine process if not already running.
   Future<void> start() {
@@ -849,6 +978,43 @@ final class EngineClient implements EngineBackend {
       final reason = map['reason'];
       if (reason is String && tunerStopReasons.contains(reason)) {
         _events.add(TunerStoppedEvent(reason: reason));
+      }
+    } else if (kind == 'rhythm_tick') {
+      final playing = map['playing'];
+      final countingIn = map['counting_in'];
+      final rawBar = map['bar'];
+      final rawBeat = map['beat'];
+      final rawStep = map['step'];
+      final rawProg = map['step_progress'];
+      final rawBpm = map['bpm'];
+      if (playing is bool &&
+          countingIn is bool &&
+          rawBar is num &&
+          rawBeat is num &&
+          rawStep is num &&
+          rawProg is num &&
+          rawBpm is num &&
+          rawBar.isFinite &&
+          rawBeat.isFinite &&
+          rawStep.isFinite &&
+          rawProg.isFinite &&
+          rawBpm.isFinite) {
+        _events.add(
+          RhythmTickEvent(
+            playing: playing,
+            countingIn: countingIn,
+            bar: rawBar.toInt(),
+            beat: rawBeat.toInt(),
+            step: rawStep.toInt(),
+            stepProgress: rawProg.toDouble().clamp(0.0, 1.0),
+            bpm: rawBpm.toDouble(),
+          ),
+        );
+      }
+    } else if (kind == 'rhythm_stopped') {
+      final reason = map['reason'];
+      if (reason is String && rhythmStopReasons.contains(reason)) {
+        _events.add(RhythmStoppedEvent(reason: reason));
       }
     }
   }
@@ -1211,6 +1377,144 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
+  Future<void> rhythmStart({
+    required double bpm,
+    required int beatsPerBar,
+    int beatUnit = 4,
+    int subdivision = 2,
+    double swing = 0.0,
+    int countInBars = 0,
+    required List<Map<String, Object?>> steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+  }) async {
+    if (!bpm.isFinite || bpm < rhythmBpmMin || bpm > rhythmBpmMax) {
+      throw RangeError('bpm must be in $rhythmBpmMin..$rhythmBpmMax, got $bpm');
+    }
+    if (beatsPerBar < 2 || beatsPerBar > 12) {
+      throw RangeError.range(beatsPerBar, 2, 12, 'beatsPerBar');
+    }
+    if (beatUnit != 4 && beatUnit != 8) {
+      throw ArgumentError.value(beatUnit, 'beatUnit', 'must be 4 or 8');
+    }
+    if (subdivision < 1 || subdivision > 4) {
+      throw RangeError.range(subdivision, 1, 4, 'subdivision');
+    }
+    if (!swing.isFinite || swing < 0.0 || swing > 0.5) {
+      throw RangeError('swing must be in 0.0..0.5, got $swing');
+    }
+    if (countInBars < 0 || countInBars > 2) {
+      throw RangeError.range(countInBars, 0, 2, 'countInBars');
+    }
+    if (steps.isEmpty || steps.length > 192) {
+      throw RangeError.range(steps.length, 1, 192, 'steps.length');
+    }
+    await _request('rhythm_start', {
+      'bpm': bpm,
+      'beats_per_bar': beatsPerBar,
+      'beat_unit': beatUnit,
+      'subdivision': subdivision,
+      'swing': swing,
+      'count_in_bars': countInBars,
+      'steps': steps,
+      'mutes': ?mutes,
+      'volumes': ?volumes,
+      'chord_freqs': ?chordFreqs,
+      'ramp': ?ramp,
+    });
+  }
+
+  @override
+  Future<bool> rhythmUpdate({
+    double? bpm,
+    int? beatsPerBar,
+    int? beatUnit,
+    int? subdivision,
+    double? swing,
+    List<Map<String, Object?>>? steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+    bool clearRamp = false,
+  }) async {
+    final params = <String, Object?>{};
+    if (bpm != null) {
+      if (!bpm.isFinite || bpm < rhythmBpmMin || bpm > rhythmBpmMax) {
+        throw RangeError('bpm must be in $rhythmBpmMin..$rhythmBpmMax, got $bpm');
+      }
+      params['bpm'] = bpm;
+    }
+    if (beatsPerBar != null) {
+      if (beatsPerBar < 2 || beatsPerBar > 12) {
+        throw RangeError.range(beatsPerBar, 2, 12, 'beatsPerBar');
+      }
+      params['beats_per_bar'] = beatsPerBar;
+    }
+    if (beatUnit != null) {
+      if (beatUnit != 4 && beatUnit != 8) {
+        throw ArgumentError.value(beatUnit, 'beatUnit', 'must be 4 or 8');
+      }
+      params['beat_unit'] = beatUnit;
+    }
+    if (subdivision != null) {
+      if (subdivision < 1 || subdivision > 4) {
+        throw RangeError.range(subdivision, 1, 4, 'subdivision');
+      }
+      params['subdivision'] = subdivision;
+    }
+    if (swing != null) {
+      if (!swing.isFinite || swing < 0.0 || swing > 0.5) {
+        throw RangeError('swing must be in 0.0..0.5, got $swing');
+      }
+      params['swing'] = swing;
+    }
+    if (steps != null) {
+      if (steps.isEmpty || steps.length > 192) {
+        throw RangeError.range(steps.length, 1, 192, 'steps.length');
+      }
+      params['steps'] = steps;
+    }
+    if (mutes != null) params['mutes'] = mutes;
+    if (volumes != null) params['volumes'] = volumes;
+    if (chordFreqs != null) params['chord_freqs'] = chordFreqs;
+    if (clearRamp) {
+      params['ramp'] = null;
+    } else if (ramp != null) {
+      params['ramp'] = ramp;
+    }
+    if (params.isEmpty) return true;
+    final reply = await _request('rhythm_update', params);
+    return reply['updated'] == true;
+  }
+
+  @override
+  Future<void> rhythmStop() async {
+    await _request('rhythm_stop');
+  }
+
+  @override
+  Future<void> rhythmPreviewHit({
+    required String kind,
+    double velocity = 0.85,
+    List<double>? chordFreqs,
+  }) async {
+    if (!rhythmPreviewKinds.contains(kind)) {
+      throw ArgumentError.value(kind, 'kind', 'must be one of $rhythmPreviewKinds');
+    }
+    if (!velocity.isFinite || velocity < 0.0 || velocity > 1.0) {
+      throw RangeError('velocity must be in 0.0..1.0, got $velocity');
+    }
+    await _request('rhythm_preview_hit', {
+      'kind': kind,
+      'velocity': velocity,
+      'chord_freqs': ?chordFreqs,
+    });
+  }
+
+  @override
   Future<void> quit() async {
     if (_process == null || _disposed) return;
     // asked to end: that is no EngineExitedEvent
@@ -1336,6 +1640,10 @@ final class FakeEngine implements EngineBackend {
   @override
   Stream<TunerEvent> get tunerEvents =>
       _events.stream.where((e) => e is TunerEvent).cast<TunerEvent>();
+
+  @override
+  Stream<RhythmTickEvent> get rhythmTickEvents =>
+      _events.stream.where((e) => e is RhythmTickEvent).cast<RhythmTickEvent>();
 
   void emitProgress(EngineProgressStage stage, double fraction) {
     if (!_events.isClosed) {
@@ -1510,6 +1818,9 @@ final class FakeEngine implements EngineBackend {
   double tunerA4Hz = 440.0;
   double? playingToneHz;
   String? playingToneInstrument;
+  bool rhythmPlaying = false;
+  double rhythmBpm = 120.0;
+  List<Map<String, Object?>> rhythmSteps = const [];
 
   void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.92, double rms = 0.12}) {
     if (!_events.isClosed) {
@@ -1520,6 +1831,37 @@ final class FakeEngine implements EngineBackend {
   void emitTunerStopped({String reason = 'source_ended'}) {
     tuning = false;
     if (!_events.isClosed) _events.add(TunerStoppedEvent(reason: reason));
+  }
+
+  void emitRhythmTick({
+    bool playing = true,
+    bool countingIn = false,
+    int bar = 1,
+    int beat = 1,
+    int step = 0,
+    double stepProgress = 0.0,
+    double? bpm,
+  }) {
+    rhythmPlaying = playing;
+    if (bpm != null) rhythmBpm = bpm;
+    if (!_events.isClosed) {
+      _events.add(
+        RhythmTickEvent(
+          playing: playing,
+          countingIn: countingIn,
+          bar: bar,
+          beat: beat,
+          step: step,
+          stepProgress: stepProgress,
+          bpm: bpm ?? rhythmBpm,
+        ),
+      );
+    }
+  }
+
+  void emitRhythmStopped({String reason = 'audio_error'}) {
+    rhythmPlaying = false;
+    if (!_events.isClosed) _events.add(RhythmStoppedEvent(reason: reason));
   }
 
   @override
@@ -1593,11 +1935,100 @@ final class FakeEngine implements EngineBackend {
   }
 
   @override
+  Future<void> rhythmStart({
+    required double bpm,
+    required int beatsPerBar,
+    int beatUnit = 4,
+    int subdivision = 2,
+    double swing = 0.0,
+    int countInBars = 0,
+    required List<Map<String, Object?>> steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+  }) async {
+    _check('rhythm_start', {
+      'bpm': bpm,
+      'beats_per_bar': beatsPerBar,
+      'beat_unit': beatUnit,
+      'subdivision': subdivision,
+      'swing': swing,
+      'count_in_bars': countInBars,
+      'steps': steps,
+      'mutes': ?mutes,
+      'volumes': ?volumes,
+      'chord_freqs': ?chordFreqs,
+      'ramp': ?ramp,
+    });
+    if (capturing) {
+      throw EngineError('busy', 'Another audio capture session is active');
+    }
+    playing = false;
+    tuning = false;
+    playingToneHz = null;
+    rhythmPlaying = true;
+    rhythmBpm = bpm;
+    rhythmSteps = steps;
+  }
+
+  @override
+  Future<bool> rhythmUpdate({
+    double? bpm,
+    int? beatsPerBar,
+    int? beatUnit,
+    int? subdivision,
+    double? swing,
+    List<Map<String, Object?>>? steps,
+    Map<String, bool>? mutes,
+    Map<String, double>? volumes,
+    List<double>? chordFreqs,
+    Map<String, Object?>? ramp,
+    bool clearRamp = false,
+  }) async {
+    _check('rhythm_update', {
+      'bpm': ?bpm,
+      'beats_per_bar': ?beatsPerBar,
+      'beat_unit': ?beatUnit,
+      'subdivision': ?subdivision,
+      'swing': ?swing,
+      'steps': ?steps,
+      'mutes': ?mutes,
+      'volumes': ?volumes,
+      'chord_freqs': ?chordFreqs,
+      if (clearRamp) 'ramp': null else 'ramp': ?ramp,
+    });
+    if (bpm != null) rhythmBpm = bpm;
+    if (steps != null) rhythmSteps = steps;
+    return rhythmPlaying;
+  }
+
+  @override
+  Future<void> rhythmStop() async {
+    _check('rhythm_stop');
+    rhythmPlaying = false;
+  }
+
+  @override
+  Future<void> rhythmPreviewHit({
+    required String kind,
+    double velocity = 0.85,
+    List<double>? chordFreqs,
+  }) async {
+    _check('rhythm_preview_hit', {
+      'kind': kind,
+      'velocity': velocity,
+      'chord_freqs': ?chordFreqs,
+    });
+  }
+
+  @override
   Future<void> quit() async {
     _check('quit');
     playing = false;
     capturing = false;
     tuning = false;
+    rhythmPlaying = false;
     playingToneHz = null;
   }
 
@@ -1607,6 +2038,7 @@ final class FakeEngine implements EngineBackend {
     playing = false;
     capturing = false;
     tuning = false;
+    rhythmPlaying = false;
     playingToneHz = null;
     if (!_events.isClosed) {
       await _events.close();

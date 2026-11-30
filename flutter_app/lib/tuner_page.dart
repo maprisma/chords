@@ -364,8 +364,9 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
             Expanded(
               child: LayoutBuilder(
                 builder: (context, box) {
-                  final wide = box.maxWidth >= 820;
-                  final instrumentBar = _buildInstrumentAndControlsBar(context, scheme, text, presets, radius);
+                  final wide = box.maxWidth >= 840;
+                  final fillPage = wide && box.maxHeight >= 600;
+                  final instrumentBar = _buildInstrumentAndControlsBar(context, scheme, text, presets, radius, box.maxWidth - AppSpace.lg * 2);
                   final errorBanner = m.tunerError == null
                       ? null
                       : Container(
@@ -391,8 +392,53 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
                           ),
                         );
 
-                  final stageCard = _buildAnimatedStageCard(context, scheme, text, tunedColor, radius);
-                  final meterPanel = _buildMeterAndStringsPanel(context, scheme, text, tunedColor, match, radius);
+                  if (fillPage) {
+                    final stageCard = _buildAnimatedStageCard(context, scheme, text, tunedColor, radius, fillHeight: true);
+                    final meterPanel = _buildMeterAndStringsPanel(context, scheme, text, tunedColor, match, radius, fillHeight: true);
+                    return Padding(
+                      padding: const EdgeInsets.all(AppSpace.lg),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          instrumentBar,
+                          const SizedBox(height: AppSpace.md),
+                          ?errorBanner,
+                          Expanded(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(flex: 11, child: stageCard),
+                                const SizedBox(width: AppSpace.md),
+                                Expanded(flex: 10, child: meterPanel),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  final compactStageH = (box.maxHeight * 0.48).clamp(240.0, 360.0);
+                  final compactGaugeH = (box.maxHeight * 0.24).clamp(115.0, 160.0);
+                  final stageCard = _buildAnimatedStageCard(
+                    context,
+                    scheme,
+                    text,
+                    tunedColor,
+                    radius,
+                    fillHeight: false,
+                    fixedStageHeight: compactStageH,
+                  );
+                  final meterPanel = _buildMeterAndStringsPanel(
+                    context,
+                    scheme,
+                    text,
+                    tunedColor,
+                    match,
+                    radius,
+                    fillHeight: false,
+                    fixedGaugeHeight: compactGaugeH,
+                  );
 
                   return SingleChildScrollView(
                     padding: const EdgeInsets.all(AppSpace.lg),
@@ -433,29 +479,46 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     TextTheme text,
     List<TuningPreset> presets,
     double radius,
+    double availW,
   ) {
+    const barHeight = 38.0;
+    final dropMaxW = math.max(160.0, math.min(340.0, availW));
     return Wrap(
       spacing: AppSpace.sm,
       runSpacing: AppSpace.sm,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         // Instrument selector (Guitar, Violin, Bass).
-        SegmentedButton<TunerInstrument>(
-          key: const ValueKey('tuner-instrument-selector'),
-          showSelectedIcon: false,
-          segments: [
-            for (final inst in TunerInstrument.values)
-              ButtonSegment<TunerInstrument>(
-                value: inst,
-                icon: Icon(_instrumentIcon(inst), size: 17),
-                label: Text(_instrumentLabel(inst)),
+        SizedBox(
+          height: barHeight,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: SegmentedButton<TunerInstrument>(
+              key: const ValueKey('tuner-instrument-selector'),
+              showSelectedIcon: false,
+              style: SegmentedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-          ],
-          selected: {m.tunerInstrument},
-          onSelectionChanged: (sel) => m.setTunerInstrument(sel.first),
+              segments: [
+                for (final inst in TunerInstrument.values)
+                  ButtonSegment<TunerInstrument>(
+                    value: inst,
+                    icon: Icon(_instrumentIcon(inst), size: 17),
+                    label: Text(_instrumentLabel(inst)),
+                  ),
+              ],
+              selected: {m.tunerInstrument},
+              onSelectionChanged: (sel) => m.setTunerInstrument(sel.first),
+            ),
+          ),
         ),
         // Tuning preset selector.
         Container(
+          height: barHeight,
+          width: dropMaxW,
+          alignment: Alignment.centerLeft,
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
@@ -467,6 +530,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
               key: const ValueKey('tuner-preset-dropdown'),
               value: m.tunerPreset.id,
               isDense: true,
+              isExpanded: true,
               borderRadius: BorderRadius.circular(radius),
               items: [
                 for (final p in presets)
@@ -474,6 +538,8 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
                     value: p.id,
                     child: Text(
                       '${_presetLabel(p)}  (${p.summary(naming: _naming)})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: text.bodyMedium,
                     ),
                   ),
@@ -487,7 +553,8 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
         // Concert pitch A4 control (430–450 Hz).
         Container(
           key: const ValueKey('tuner-a4-control'),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          height: barHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(radius),
@@ -495,6 +562,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Text(
                 trf('A4 = {0} Hz', [m.tunerA4Hz]),
@@ -559,11 +627,59 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     ColorScheme scheme,
     TextTheme text,
     Color tunedColor,
-    double radius,
-  ) {
+    double radius, {
+    bool fillHeight = false,
+    double fixedStageHeight = 320.0,
+  }) {
     final preset = m.tunerPreset;
     final tunedCount = m.tunerTunedStrings.length;
     final allTuned = tunedCount >= preset.strings.length && preset.strings.isNotEmpty;
+
+    final stageCanvas = LayoutBuilder(
+      builder: (context, stageBox) {
+        final h = stageBox.hasBoundedHeight && stageBox.maxHeight.isFinite
+            ? math.max(160.0, stageBox.maxHeight)
+            : fixedStageHeight;
+        final stageSize = Size(stageBox.maxWidth, h);
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              _focus.requestFocus();
+              final g = InstrumentStageGeometry(
+                size: stageSize,
+                instrument: m.tunerInstrument,
+                stringCount: preset.strings.length,
+              );
+              final hit = g.hitTest(details.localPosition);
+              if (hit != null) {
+                _pluckString(hit);
+              }
+            },
+            child: CustomPaint(
+              key: ValueKey('tuner-stage-${m.tunerInstrument.id}'),
+              size: stageSize,
+              painter: InstrumentTunerPainter(
+                anim: _anim,
+                instrument: m.tunerInstrument,
+                preset: preset,
+                naming: _naming,
+                scheme: scheme,
+                tunedColor: tunedColor,
+                tunedStrings: Set<int>.unmodifiable(m.tunerTunedStrings),
+                lockedString: m.tunerLockedString,
+                playingString: m.tunerPlayingString,
+                labelStyle: text.labelSmall!,
+                tightenLabel: tr('Tighten'),
+                loosenLabel: tr('Loosen'),
+                reducedMotion: _reducedMotion || _isTest,
+              ),
+            ),
+          ),
+        );
+      },
+    );
 
     return Material(
       color: scheme.surfaceContainerLow,
@@ -608,51 +724,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
               ],
             ),
             const SizedBox(height: AppSpace.sm),
-            SizedBox(
-              height: 360,
-              child: LayoutBuilder(
-                builder: (context, stageBox) {
-                  final stageSize = Size(stageBox.maxWidth, stageBox.maxHeight);
-                  return MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (details) {
-                        _focus.requestFocus();
-                        final g = InstrumentStageGeometry(
-                          size: stageSize,
-                          instrument: m.tunerInstrument,
-                          stringCount: preset.strings.length,
-                        );
-                        final hit = g.hitTest(details.localPosition);
-                        if (hit != null) {
-                          _pluckString(hit);
-                        }
-                      },
-                      child: CustomPaint(
-                        key: ValueKey('tuner-stage-${m.tunerInstrument.id}'),
-                        size: stageSize,
-                        painter: InstrumentTunerPainter(
-                          anim: _anim,
-                          instrument: m.tunerInstrument,
-                          preset: preset,
-                          naming: _naming,
-                          scheme: scheme,
-                          tunedColor: tunedColor,
-                          tunedStrings: Set<int>.unmodifiable(m.tunerTunedStrings),
-                          lockedString: m.tunerLockedString,
-                          playingString: m.tunerPlayingString,
-                          labelStyle: text.labelSmall!,
-                          tightenLabel: tr('Tighten'),
-                          loosenLabel: tr('Loosen'),
-                          reducedMotion: _reducedMotion || _isTest,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
+            if (fillHeight) Expanded(child: stageCanvas) else SizedBox(height: fixedStageHeight, child: stageCanvas),
             const SizedBox(height: AppSpace.xs),
             Text(
               _instrumentHint(m.tunerInstrument),
@@ -671,8 +743,10 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     TextTheme text,
     Color tunedColor,
     TunerMatch? match,
-    double radius,
-  ) {
+    double radius, {
+    bool fillHeight = false,
+    double fixedGaugeHeight = 150.0,
+  }) {
     final preset = m.tunerPreset;
     final activeIdx = match?.string.index ?? m.tunerPlayingString ?? m.tunerLockedString;
     final activeString = activeIdx != null && activeIdx < preset.strings.length ? preset.strings[activeIdx] : null;
@@ -715,35 +789,31 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
 
     final rms = m.tunerListening ? (m.tunerEvent?.rms ?? 0.0) : 0.0;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Precision Cents Arc Gauge card.
-        Material(
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radius),
-            side: BorderSide(color: match?.inTune == true ? tunedColor.withValues(alpha: 0.7) : scheme.outlineVariant),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(AppSpace.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  height: 150,
-                  child: CustomPaint(
-                    key: const ValueKey('tuner-cents-gauge'),
-                    painter: TunerGaugePainter(
-                      anim: _anim,
-                      scheme: scheme,
-                      tunedColor: tunedColor,
-                      labelStyle: text.labelSmall!,
-                      reducedMotion: _reducedMotion || _isTest,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppSpace.xs),
+    final gaugeCanvas = CustomPaint(
+      key: const ValueKey('tuner-cents-gauge'),
+      size: Size.infinite,
+      painter: TunerGaugePainter(
+        anim: _anim,
+        scheme: scheme,
+        tunedColor: tunedColor,
+        labelStyle: text.labelSmall!,
+        reducedMotion: _reducedMotion || _isTest,
+      ),
+    );
+
+    final gaugeCard = Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: BorderSide(color: match?.inTune == true ? tunedColor.withValues(alpha: 0.7) : scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpace.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (fillHeight) Expanded(child: gaugeCanvas) else SizedBox(height: fixedGaugeHeight, child: gaugeCanvas),
+            const SizedBox(height: AppSpace.xs),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -818,10 +888,15 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
                     ],
                   ),
                 ],
-              ],
-            ),
-          ),
+          ],
         ),
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (fillHeight) Expanded(child: gaugeCard) else gaugeCard,
         const SizedBox(height: AppSpace.md),
 
         // Open strings & Reference tone controls card.
@@ -836,50 +911,92 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(tr('Strings'), style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-                    const Spacer(),
-                    ChoiceChip(
-                      key: const ValueKey('tuner-auto-chip'),
-                      label: Text(tr('Auto')),
-                      selected: m.tunerLockedString == null,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => m.setTunerLockedString(null),
-                    ),
-                    const SizedBox(width: 6),
-                    FilterChip(
-                      key: const ValueKey('tuner-repeat-chip'),
-                      avatar: const Icon(Icons.repeat_rounded, size: 15),
-                      label: Text(tr('Repeat tone')),
-                      selected: m.tunerRepeatTone,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: m.setTunerRepeatTone,
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ChoiceChip(
+                          key: const ValueKey('tuner-auto-chip'),
+                          label: Text(tr('Auto')),
+                          selected: m.tunerLockedString == null,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => m.setTunerLockedString(null),
+                        ),
+                        FilterChip(
+                          key: const ValueKey('tuner-repeat-chip'),
+                          avatar: const Icon(Icons.repeat_rounded, size: 15),
+                          label: Text(tr('Repeat tone')),
+                          selected: m.tunerRepeatTone,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: m.setTunerRepeatTone,
+                        ),
+                      ],
                     ),
                   ],
                 ),
                 const SizedBox(height: AppSpace.sm),
-                Wrap(
-                  spacing: AppSpace.xs,
-                  runSpacing: AppSpace.xs,
-                  children: [
-                    for (final s in preset.strings)
-                      _StringButton(
-                        key: ValueKey('tuner-string-${s.index}'),
-                        string: s,
-                        naming: _naming,
-                        hz: s.hz(a4Hz: m.tunerA4Hz.toDouble()),
-                        selected: m.tunerLockedString == s.index,
-                        playing: m.tunerPlayingString == s.index,
-                        active: activeIdx == s.index,
-                        tuned: m.tunerTunedStrings.contains(s.index),
-                        tunedColor: tunedColor,
-                        onTap: () {
-                          m.setTunerLockedString(s.index);
-                          _pluckString(s.index);
-                        },
-                      ),
-                  ],
+                LayoutBuilder(
+                  builder: (context, sBox) {
+                    final n = preset.strings.length;
+                    final canFitRow = sBox.maxWidth >= n * 64.0 + (n - 1) * AppSpace.xs;
+                    if (canFitRow) {
+                      return Row(
+                        children: [
+                          for (var i = 0; i < n; i++) ...[
+                            if (i > 0) const SizedBox(width: AppSpace.xs),
+                            Expanded(
+                              child: _StringButton(
+                                key: ValueKey('tuner-string-${preset.strings[i].index}'),
+                                string: preset.strings[i],
+                                naming: _naming,
+                                hz: preset.strings[i].hz(a4Hz: m.tunerA4Hz.toDouble()),
+                                selected: m.tunerLockedString == preset.strings[i].index,
+                                playing: m.tunerPlayingString == preset.strings[i].index,
+                                active: activeIdx == preset.strings[i].index,
+                                tuned: m.tunerTunedStrings.contains(preset.strings[i].index),
+                                tunedColor: tunedColor,
+                                onTap: () {
+                                  m.setTunerLockedString(preset.strings[i].index);
+                                  _pluckString(preset.strings[i].index);
+                                },
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    }
+                    return Wrap(
+                      spacing: AppSpace.xs,
+                      runSpacing: AppSpace.xs,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (final s in preset.strings)
+                          _StringButton(
+                            key: ValueKey('tuner-string-${s.index}'),
+                            string: s,
+                            naming: _naming,
+                            hz: s.hz(a4Hz: m.tunerA4Hz.toDouble()),
+                            selected: m.tunerLockedString == s.index,
+                            playing: m.tunerPlayingString == s.index,
+                            active: activeIdx == s.index,
+                            tuned: m.tunerTunedStrings.contains(s.index),
+                            tunedColor: tunedColor,
+                            onTap: () {
+                              m.setTunerLockedString(s.index);
+                              _pluckString(s.index);
+                            },
+                          ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: AppSpace.sm),
                 Row(
@@ -944,8 +1061,8 @@ class _StringButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(corners(context)),
       child: Container(
-        constraints: const BoxConstraints(minWidth: 70),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        constraints: const BoxConstraints(minWidth: 56),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(corners(context)),

@@ -64,6 +64,17 @@ pub struct BandAnalysis {
     pub drums: Vec<DrumHit>,
 }
 
+/// Per-beat drum onsets (`kick`, `snare`, `hat`), low-band energy (`bass`)
+/// and frame level (`rms`), one value per beat (see [`BandRaw::beat_levels`]).
+#[derive(Clone, Debug, Default)]
+pub struct BeatLevels {
+    pub kick: Vec<f32>,
+    pub snare: Vec<f32>,
+    pub hat: Vec<f32>,
+    pub bass: Vec<f32>,
+    pub rms: Vec<f32>,
+}
+
 /// Intermediate spectral/HPSS extraction computed in parallel with chords & melody.
 pub struct BandRaw {
     rate: u32,
@@ -627,6 +638,23 @@ fn chord_root_pc(label: &str) -> Option<i32> {
 }
 
 impl BandRaw {
+    /// Read-only beat-level view of the drum onsets and energies already
+    /// computed here (no extra FFT): each feature's maximum within
+    /// ±[`super::beats::BEAT_WINDOW_S`] of every beat.
+    pub fn beat_levels(&self, beats: &[f64]) -> BeatLevels {
+        use super::beats::{BEAT_WINDOW_S, sample_at};
+        let off_a = N_A as f64 * 0.5 / self.rate.max(1) as f64;
+        let off_b = (N_B / 2) as f64 / self.dec_rate.max(1.0) as f64;
+        let a = |s: &[f32]| sample_at(s, self.hop_a_s, off_a, beats, BEAT_WINDOW_S);
+        BeatLevels {
+            kick: a(&self.o_kick),
+            snare: a(&self.o_snare),
+            hat: a(&self.o_hat),
+            rms: a(&self.frame_rms),
+            bass: sample_at(&self.low_b_rms, self.hop_b_s, off_b, beats, BEAT_WINDOW_S),
+        }
+    }
+
     #[cfg(test)]
     #[allow(dead_code)]
     pub fn finalize(

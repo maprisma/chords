@@ -13,7 +13,7 @@ Future<void> _openPractice(WidgetTester tester, ChordsTest w, String id) async {
 }
 
 void main() {
-  testWidgets('Beat lane starts collapsed and toggles open via dock pill or card header', (tester) async {
+  testWidgets('Beat lane starts open as second lane by default and toggles cleanly', (tester) async {
     late String id;
     // Beat grid with pickup beat: downbeats start at beat index 1 (0.5, 2.5, 4.5, ...).
     final shiftedAnalysis = TestEngine.demoAnalysis().copyWith(
@@ -27,24 +27,18 @@ void main() {
     );
     await _openPractice(tester, w, id);
 
-    // Collapsed by default (timeline_beat: false).
-    expect(w.state(tester).model.showBeatLane, isFalse);
-    expect(w.services.settings.read()['timeline_beat'], isFalse);
-    expect(find.byKey(const ValueKey('card-beat')), findsOneWidget);
-    expect(find.byKey(const ValueKey('timeline-beat')), findsNothing);
-
-    // Toggle open via the dock Timelines pill.
-    final dockPill = find.byKey(const ValueKey('dock-lane-beat'));
-    await tester.ensureVisible(dockPill);
-    await tester.tap(dockPill);
-    await tester.pumpAndSettle();
-
+    // Open by default (timeline_beat: true) and positioned second right beneath Chords.
     expect(w.state(tester).model.showBeatLane, isTrue);
     expect(w.services.settings.read()['timeline_beat'], isTrue);
+    expect(find.byKey(const ValueKey('card-beat')), findsOneWidget);
     expect(find.byKey(const ValueKey('timeline-beat')), findsOneWidget);
+    final chordsRect = tester.getRect(find.byKey(const ValueKey('card-chords')));
+    final beatRect = tester.getRect(find.byKey(const ValueKey('card-beat')));
+    expect(beatRect.top, greaterThanOrEqualTo(chordsRect.bottom - 1));
     expect(find.byKey(const ValueKey('beat-lane-bpm')), findsOneWidget);
     expect(find.text('120 BPM'), findsOneWidget);
     expect(find.byKey(const ValueKey('beat-lane-meter')), findsOneWidget);
+    expect(find.byKey(const ValueKey('beat-lane-meter-sig')), findsOneWidget);
 
     // Painter tracks downbeat phase and updates current beat/bar on seek.
     final painter = tester.widget<CustomPaint>(find.byKey(const ValueKey('timeline-beat'))).painter! as BeatLanePainter;
@@ -61,7 +55,16 @@ void main() {
     expect(painter.currentBeat, 3);
     expect(painter.currentBeatInBar, 3);
 
-    // Toggle closed via card header, then open again via card header.
+    // Override meter to 5/4 (e.g. Take Five) via Beat lane header pill.
+    await tester.tap(find.byKey(const ValueKey('beat-lane-meter-sig')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('5/4').last);
+    await tester.pumpAndSettle();
+    expect(w.state(tester).model.effectiveTimeSignature.label, '5/4');
+    expect(p.beatsPerBar, 5);
+    expect(find.descendant(of: find.byKey(const ValueKey('beat-lane-meter')), matching: find.text('5')), findsOneWidget);
+
+    // Toggle closed via card header, then open again via dock pill.
     final headerToggle = find.byKey(const ValueKey('toggle-lane-beat'));
     await tester.ensureVisible(headerToggle);
     await tester.tap(headerToggle);
@@ -69,8 +72,9 @@ void main() {
     expect(find.byKey(const ValueKey('timeline-beat')), findsNothing);
     expect(w.services.settings.read()['timeline_beat'], isFalse);
 
-    await tester.ensureVisible(headerToggle);
-    await tester.tap(headerToggle);
+    final dockPill = find.byKey(const ValueKey('dock-lane-beat'));
+    await tester.ensureVisible(dockPill);
+    await tester.tap(dockPill);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('timeline-beat')), findsOneWidget);
     expect(w.services.settings.read()['timeline_beat'], isTrue);
@@ -85,11 +89,6 @@ void main() {
       before: (w) => id = addAudioSong(w, title: 'Settings Sync Song'),
     );
     await _openPractice(tester, w, id);
-
-    // Enable in Practice via dock pill.
-    await tester.ensureVisible(find.byKey(const ValueKey('dock-lane-beat')));
-    await tester.tap(find.byKey(const ValueKey('dock-lane-beat')));
-    await tester.pumpAndSettle();
     expect(w.services.settings.read()['timeline_beat'], isTrue);
 
     // Open Settings and verify the toggle reflects `true`.

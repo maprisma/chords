@@ -137,6 +137,7 @@ void main() {
 
     // 1-click Import triggers loading the YouTube URL into the engine and preserves artist.
     await tester.ensureVisible(find.byKey(const ValueKey('import-video-MMFj8uDubsE')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('import-video-MMFj8uDubsE')));
     await tester.pumpAndSettle();
     expect(w.engine.calls.any((c) => c.contains('MMFj8uDubsE')), isTrue);

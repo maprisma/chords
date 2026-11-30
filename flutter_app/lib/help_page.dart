@@ -241,7 +241,7 @@ List<(String, String)> helpShortcuts() => [
   (tr('Shift+drag'), tr('Loop the chords dragged over (on a Timeline lane)')),
   (tr('Ctrl+O'), tr('Open an audio file or chord sheet')),
   (tr('Ctrl+V'), tr('Paste a YouTube link, audio path or chord sheet')),
-  (trf('Ctrl+{0}', ['1 … 7']), tr('Library, Sheet, Practice, Tuner, Ask AI, Help, Settings')),
+  (trf('Ctrl+{0}', ['1 … 8']), tr('Library, Sheet, Practice, Tuner, Rhythm, Ask AI, Help, Settings')),
   (tr('Ctrl+L'), tr('Open Library')),
   (tr('Ctrl+,'), tr('Open Settings')),
   ('F1', tr('Open Help')),

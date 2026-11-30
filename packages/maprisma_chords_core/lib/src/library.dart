@@ -529,6 +529,7 @@ final class PracticeState {
     this.reduce = false,
     this.strum,
     this.tempoFactor = 1.0,
+    this.timeSignature,
     this.mainChords,
     this.view = PracticeView.timeline,
   });
@@ -549,6 +550,9 @@ final class PracticeState {
   /// How the beat grid is read: 0.5 half time (every second beat), 2.0 double time, 1.0 as
   /// detected. Any other value counts as 1.0.
   final double tempoFactor;
+
+  /// Optional user override for the song's time signature (null = use detected/song meter).
+  final TimeSignature? timeSignature;
 
   /// Main chords only ([Simplifier.cleanTimeline] on detected songs); null: not chosen yet.
   final bool? mainChords;
@@ -573,6 +577,8 @@ final class PracticeState {
     String? strum,
     bool clearStrum = false,
     double? tempoFactor,
+    TimeSignature? timeSignature,
+    bool clearTimeSignature = false,
     bool? mainChords,
     PracticeView? view,
   }) => PracticeState(
@@ -586,6 +592,7 @@ final class PracticeState {
     reduce: reduce ?? this.reduce,
     strum: clearStrum ? null : (validStrum(strum) ? strum!.toUpperCase() : this.strum),
     tempoFactor: validTempoFactor(tempoFactor) ? tempoFactor! : this.tempoFactor,
+    timeSignature: clearTimeSignature ? null : (timeSignature ?? this.timeSignature),
     mainChords: mainChords ?? this.mainChords,
     view: view ?? this.view,
   );
@@ -599,6 +606,7 @@ final class PracticeState {
       'view': {'transpose': transpose, 'capo': ?capo, 'easy': easy, 'reduce': reduce},
     'strum': ?strum,
     if (tempoFactor != 1.0) 'tempo_factor': tempoFactor,
+    if (timeSignature != null) 'time_signature': timeSignature!.label,
     'main_chords': ?mainChords,
     if (view != PracticeView.timeline) 'practice_view': view.name,
   };
@@ -649,6 +657,7 @@ final class PracticeState {
       reduce: view['reduce'] == true,
       strum: validStrum(rawStrum) ? (rawStrum as String).toUpperCase() : null,
       tempoFactor: validTempoFactor(json['tempo_factor']) ? (json['tempo_factor'] as num).toDouble() : 1.0,
+      timeSignature: TimeSignature.tryParse(json['time_signature']),
       mainChords: json['main_chords'] is bool ? json['main_chords'] as bool : null,
       view: PracticeView.parse(json['practice_view']),
     );
@@ -667,11 +676,12 @@ final class PracticeState {
       reduce == other.reduce &&
       strum == other.strum &&
       tempoFactor == other.tempoFactor &&
+      timeSignature == other.timeSignature &&
       mainChords == other.mainChords &&
       view == other.view;
 
   @override
-  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor, mainChords, view);
+  int get hashCode => Object.hash(speed, loopStart, loopEnd, progress, transpose, capo, easy, reduce, strum, tempoFactor, timeSignature, mainChords, view);
 }
 
 /// Metadata stored in `entry.json` for one song in the library.

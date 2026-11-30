@@ -455,20 +455,40 @@ pub fn find_key(chroma: &[f32; 12]) -> Option<Key> {
     Some(Key { root, minor, confidence: r.clamp(0.0, 1.0) })
 }
 
-/// Downbeat phase (0..4, 4/4 assumed): the beat position where chord changes
-/// happen most often; ties broken by chroma novelty.
-pub fn downbeat_phase(beats: &[f64], spans: &[ChordSpan], segs: &[Segment]) -> usize {
-    if beats.len() < 4 {
-        return 0;
-    }
-    let mut votes = [0.0f64; 4];
+/// Extra vote of a chord change by the length of the chord it starts
+/// (relative to a bar, at most one bar) and for the tonic (the chord with
+/// the longest total time): in a 3+2 bar the 3-beat tonic starts the bar.
+const DWELL_VOTE: f64 = 0.5;
+const TONIC_VOTE: f64 = 0.3;
+/// Weight of a full-strength downbeat accent (kick / low band) per beat.
+const ACCENT_VOTE: f64 = 0.35;
+
+/// Votes per bar position (0..beats_per_bar): 1 per chord change, plus 0.1 ×
+/// chroma novelty; `weighted` adds the dwell and tonic votes.
+fn phase_votes(beats: &[f64], spans: &[ChordSpan], segs: &[Segment], beats_per_bar: usize, weighted: bool) -> Vec<f64> {
+    let bpb = beats_per_bar.max(1);
+    let mut votes = vec![0.0f64; bpb];
     let tol = 0.08;
     let later_spans = spans.get(1..).unwrap_or(&[]);
     let spans_sorted = sorted_by(later_spans, |s| s.start);
     let segs_sorted = sorted_by(segs, |s| s.start);
+    let (tonic, beat_len) = if weighted {
+        let mut d: Vec<f32> = beats.windows(2).map(|w| (w[1] - w[0]) as f32).filter(|d| *d > 0.0).collect();
+        (super::meter::tonic_state(spans), (median(&mut d) as f64).max(1e-3))
+    } else {
+        (None, 1.0)
+    };
     for (i, b) in beats.iter().enumerate() {
-        if first_near(later_spans, |s| s.start, spans_sorted, *b, tol).is_some() {
-            votes[i % 4] += 1.0;
+        if let Some(k) = first_near(later_spans, |s| s.start, spans_sorted, *b, tol) {
+            votes[i % bpb] += 1.0;
+            if weighted {
+                let s = &later_spans[k];
+                let dwell = (s.end - s.start) / beat_len / bpb as f64;
+                votes[i % bpb] += DWELL_VOTE * dwell.clamp(0.0, 1.0);
+                if tonic == Some(s.state) {
+                    votes[i % bpb] += TONIC_VOTE;
+                }
+            }
         }
         // Novelty: chroma distance between the segments around this beat.
         let after = first_near(segs, |s| s.start, segs_sorted, *b, tol);
@@ -478,10 +498,50 @@ pub fn downbeat_phase(beats: &[f64], spans: &[ChordSpan], segs: &[Segment]) -> u
             let (x, y) = (&segs[j - 1].treble, &segs[j].treble);
             let (nx, ny) = (l2(x).max(1e-9), l2(y).max(1e-9));
             let cos: f32 = (0..12).map(|k| x[k] * y[k]).sum::<f32>() / (nx * ny);
-            votes[i % 4] += 0.1 * (1.0 - cos as f64);
+            votes[i % bpb] += 0.1 * (1.0 - cos as f64);
         }
     }
-    (0..4).max_by(|a, b| votes[*a].partial_cmp(&votes[*b]).unwrap()).unwrap_or(0)
+    votes
+}
+
+/// Position of the largest vote (the last one on ties).
+fn arg_max(votes: &[f64]) -> usize {
+    (0..votes.len()).max_by(|a, b| votes[*a].total_cmp(&votes[*b])).unwrap_or(0)
+}
+
+/// Downbeat phase (0..beats_per_bar, any bar length ≥ 2): the beat position
+/// where chord changes happen most often, weighted by the length of the
+/// chord they start and the tonic; ties broken by chroma novelty.
+pub fn downbeat_phase(beats: &[f64], spans: &[ChordSpan], segs: &[Segment], beats_per_bar: usize) -> usize {
+    downbeat_phase_with_accents(beats, spans, segs, beats_per_bar, None)
+}
+
+/// [`downbeat_phase`] plus per-beat downbeat accents (`accents[i]` for
+/// `beats[i]`, any scale; e.g. kick and low-band strength): the strongest
+/// accent counts [`ACCENT_VOTE`] per beat.
+pub fn downbeat_phase_with_accents(
+    beats: &[f64],
+    spans: &[ChordSpan],
+    segs: &[Segment],
+    beats_per_bar: usize,
+    accents: Option<&[f32]>,
+) -> usize {
+    let bpb = beats_per_bar.max(2);
+    if beats.len() < bpb {
+        return 0;
+    }
+    let mut votes = phase_votes(beats, spans, segs, bpb, true);
+    if let Some(acc) = accents.filter(|a| a.len() == beats.len()) {
+        let peak = acc.iter().filter(|v| v.is_finite()).fold(0.0f32, |m, v| m.max(*v));
+        if peak > 1e-9 {
+            for (i, a) in acc.iter().enumerate() {
+                if a.is_finite() {
+                    votes[i % bpb] += ACCENT_VOTE * (a / peak).max(0.0) as f64;
+                }
+            }
+        }
+    }
+    arg_max(&votes)
 }
 
 #[cfg(test)]
@@ -510,7 +570,7 @@ mod tests {
     /// agy M7: the O(1) frame range of `beat_sync` picks exactly the frames
     /// the old scan of all frames picked, also for bounds right on frame
     /// times and outside the track; `first_near` equals the old linear
-    /// `position` on sorted and unsorted lists; `downbeat_phase` is unchanged.
+    /// `position` on sorted and unsorted lists; the downbeat vote core is unchanged.
     #[test]
     fn linear_time_lookups_equal_the_old_scans() {
         let mut rng = Lcg(7);
@@ -612,8 +672,48 @@ mod tests {
                 spans.push(ChordSpan { start: at, end: at + 2.0, state: 0, confidence: 1.0 });
                 at += 0.5 * (1 + (rng.next() * 8.0) as usize) as f64 + if trial % 2 == 0 { 0.0 } else { 0.07 };
             }
-            assert_eq!(downbeat_phase(&beats, &spans, &segs), old_phase(&beats, &spans, &segs), "trial {trial}");
+            // The unweighted vote core in 4/4 is the old definition.
+            assert_eq!(arg_max(&phase_votes(&beats, &spans, &segs, 4, false)), old_phase(&beats, &spans, &segs), "trial {trial}");
         }
+    }
+
+    /// Beats every 0.5 s and one segment per beat for the chords `per_beat`.
+    fn vamp(per_beat: &[usize], bars: usize) -> (Vec<f64>, Vec<ChordSpan>, Vec<Segment>) {
+        let n = per_beat.len() * bars;
+        let beats: Vec<f64> = (0..n).map(|i| i as f64 * 0.5).collect();
+        let segs: Vec<Segment> = (0..n)
+            .map(|i| {
+                let r = per_beat[i % per_beat.len()];
+                let mut s = seg(&[r, (r + 3) % 12, (r + 7) % 12], r);
+                s.start = beats[i];
+                s.end = beats[i] + 0.5;
+                s
+            })
+            .collect();
+        let (spans, _) = decode(&segs, None, None);
+        (beats, spans, segs)
+    }
+
+    /// Take Five: Ebm 3 beats + Bbm 2 beats. Both chords start once per bar,
+    /// the longer tonic Ebm wins beat 1, in every rotation.
+    #[test]
+    fn five_four_downbeat_is_the_long_tonic_chord() {
+        for rot in 0..5 {
+            let bar = [3usize, 3, 3, 10, 10];
+            let per_beat: Vec<usize> = (0..5).map(|k| bar[(k + rot) % 5]).collect();
+            let (beats, spans, segs) = vamp(&per_beat, 8);
+            let p = downbeat_phase(&beats, &spans, &segs, 5);
+            assert_eq!(per_beat[p], 3, "rotation {rot}: phase {p}");
+            // The beat before it is the Bbm.
+            assert_eq!(per_beat[(p + 4) % 5], 10);
+        }
+        // Accents alone decide a bar without chord changes.
+        let (beats, spans, segs) = vamp(&[0], 21);
+        let acc: Vec<f32> = (0..21).map(|i| if i % 7 == 2 { 1.0 } else { 0.1 }).collect();
+        assert_eq!(downbeat_phase_with_accents(&beats, &spans, &segs, 7, Some(&acc)), 2);
+        // Too few beats for a bar, mismatched accents ignored.
+        assert_eq!(downbeat_phase(&beats[..3], &spans, &segs, 4), 0);
+        assert_eq!(downbeat_phase_with_accents(&beats, &spans, &segs, 7, Some(&[1.0])), downbeat_phase(&beats, &spans, &segs, 7));
     }
 
     fn seg(pcs: &[usize], bass: usize) -> Segment {
