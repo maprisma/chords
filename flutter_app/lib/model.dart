@@ -1116,8 +1116,8 @@ class ChordsModel extends ChangeNotifier {
     return m == null ? (request.trim(), '') : (m[1]!.trim(), m[2]!.trim());
   }
 
-  /// Ask AI for a song: chords and structure only (no lyrics), as a library entry,
-  /// plus real importable YouTube videos/streams fetched in parallel.
+  /// Ask AI for a song: chords and structure only (no lyrics), as a library entry. YouTube is
+  /// not searched here (only on the sheet card's "Find videos & streams" click).
   Future<void> askAiForSong(String request) async {
     final words = request.trim();
     if (words.isEmpty || busy) {

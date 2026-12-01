@@ -105,7 +105,7 @@ class ChordsHomeState extends State<ChordsHome> {
     });
   }
 
-  /// Ctrl+1 … Ctrl+7: the pages in the sidebar's order; Sheet and Practice say why they wait.
+  /// Ctrl+1 … Ctrl+8: the pages in the sidebar's order; Sheet and Practice say why they wait.
   void openByKey(Section s) {
     if ((s == Section.sheet || s == Section.practice) && !model.hasSong) {
       model.notice(tr('Open a song from the Library first.'));

@@ -1,8 +1,8 @@
 # Maprisma Chords: user manual
 
 Maprisma Chords turns any song into a synced multi-instrument chord, solo and notation sheet and
-lets you practise along with the recording. This manual walks through its four pages: **Library**,
-**Sheet**, **Practice** and **Settings**. The pictures show the dark look; the
+lets you practise along with the recording. This manual walks through its pages: **Library**,
+**Sheet**, **Practice**, **Tuner**, **Rhythm**, **Ask AI**, **Help** and **Settings**. The pictures show the dark look; the
 [light look](#light-look) is at the end.
 
 ## Opening and closing
@@ -21,7 +21,7 @@ Keys (**Ctrl+?** shows them all in Help):
 
 | Key | What it does |
 |---|---|
-| **Ctrl+1 … Ctrl+6** | Library, Sheet, Practice, Ask AI, Help, Settings |
+| **Ctrl+1 … Ctrl+8** | Library, Sheet, Practice, Tuner, Rhythm, Ask AI, Help, Settings |
 | **Ctrl+L**, **Ctrl+,**, **F1** | Library, Settings, Help |
 | **Ctrl+O** | open an audio file or chord sheet |
 | **Ctrl+V** | paste a YouTube link, an audio file's path or a chord sheet anywhere |
@@ -228,13 +228,15 @@ page's question field).
 **Your data** says where everything is kept:
 
 - songs: `~/.local/share/maprisma-chords/library` (only you can read it);
+- rhythms: `~/.local/share/maprisma-chords/rhythms` (only you can read it);
 - settings: `~/.config/maprisma-chords`;
 - exports: `~/Documents/Maprisma Chords`.
 
 What leaves this PC: a YouTube link you paste is fetched from YouTube; when you click **Find
 videos & streams** on the sheet of a song without audio, its title and artist are searched on
-YouTube; with Ask AI on, your request goes to the AI helper you chose, and only when you press
-Ask. Nothing else.
+YouTube; a rhythm-pack link you type into Rhythm › Web Packs & Import is downloaded (HTTPS only,
+public addresses only); with Ask AI on, your request goes to the AI helper you chose, and only
+when you press Ask. Nothing else.
 
 ## When something goes wrong
 

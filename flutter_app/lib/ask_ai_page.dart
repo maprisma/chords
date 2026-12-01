@@ -761,7 +761,7 @@ class _AskAiPageState extends State<AskAiPage> {
           TextButton.icon(
             key: const ValueKey('ask-quick-tips'),
             style: const ButtonStyle(visualDensity: VisualDensity.compact),
-            onPressed: m.askingAi || !m.aiPossible
+            onPressed: m.aiBusy || !m.aiPossible
                 ? null
                 : () {
                     widget.onOpenSheet();
@@ -774,7 +774,7 @@ class _AskAiPageState extends State<AskAiPage> {
             TextButton.icon(
               key: const ValueKey('ask-quick-check'),
               style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              onPressed: m.askingAi || !m.aiPossible
+              onPressed: m.aiBusy || !m.aiPossible
                   ? null
                   : () {
                       widget.onOpenSheet();

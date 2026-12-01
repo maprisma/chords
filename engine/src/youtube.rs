@@ -205,8 +205,8 @@ pub struct SearchVideo {
 fn parse_duration_text(s: &str) -> Option<u64> {
     let parts: Vec<u64> = s.trim().split(':').map(|p| p.parse::<u64>().ok()).collect::<Option<_>>()?;
     match parts.as_slice() {
-        [m, sec] if *sec < 60 => Some(m * 60 + sec),
-        [h, m, sec] if *m < 60 && *sec < 60 => Some(h * 3600 + m * 60 + sec),
+        [m, sec] if *sec < 60 => m.checked_mul(60)?.checked_add(*sec),
+        [h, m, sec] if *m < 60 && *sec < 60 => h.checked_mul(3600)?.checked_add(m * 60 + sec),
         _ => None,
     }
 }
@@ -1061,6 +1061,8 @@ mod tests {
         assert_eq!(parse_duration_text("1:65:00"), None);
         assert_eq!(parse_duration_text("1:2:3:4"), None);
         assert_eq!(parse_duration_text("LIVE"), None);
+        assert_eq!(parse_duration_text("18446744073709551615:00"), None);
+        assert_eq!(parse_duration_text("18446744073709551615:00:00"), None);
         assert_eq!(parse_duration_text(""), None);
     }
 }

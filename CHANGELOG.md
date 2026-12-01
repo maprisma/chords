@@ -32,6 +32,14 @@ Release review (agy, round 1):
 - The export folder's `user-dirs.dirs` is read bounded (64 KiB), never through a symlink and never waiting on a
   FIFO (`services.dart` → `defaultExportDir`).
 - README › Ask AI describes Chords' own Settings › AI (helper and local LLM choice, on/off switch).
+
+Release review (agy, round 2; Lows):
+
+- **Ask AI page:** *Beginner tips and strumming* and *Check the detected chords* rest while any AI request runs
+  (a song look-up or a coach question too), as the other Ask AI controls do (`ask_ai_page.dart`).
+- **YouTube search results:** a duration with a huge hour or minute count is skipped instead of overflowing
+  (`engine/src/youtube.rs` → `parse_duration_text`).
+- The manual names all eight pages and Ctrl+1 … Ctrl+8, the rhythms folder and the rhythm-pack download.
 - Shared helper ids: `maprisma_core_kit` (`validSharedHelperId`) still caps the id saved in
   `maprisma-ai/settings.json` at 161 characters while Chords saves up to 260; the fix is committed on the kit's
   local branch `lows-0.3.1` and reaches Chords with the next kit release and a pin bump (this release still
