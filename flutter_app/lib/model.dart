@@ -1135,9 +1135,8 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     final (title, artist) = splitRequest(words);
-    final videoQuery = artist.isEmpty ? title : '$title $artist';
-    // Search real YouTube videos/streams in parallel so they are ready alongside the chords.
-    unawaited(searchVideosForSong(videoQuery));
+    // YouTube is searched only on a click on "Find videos & streams" (the sheet's card), never
+    // by itself: the request goes to the helper the user chose, not to YouTube too.
     try {
       final result = await services.ai.lookupSong(title: title, artist: artist);
       if (_disposed || j.cancelled || !identical(job, j)) return;
@@ -1149,9 +1148,6 @@ class ChordsModel extends ChangeNotifier {
         song: song,
         style: result.style,
       );
-      if (suggestedVideosQuery == videoQuery) {
-        suggestedVideosForId = entry.id;
-      }
       _endJob();
       _tellHidden(trf('“{0}” is ready', [entry.title]), tr('The chords are found. Open Maprisma Chords to practise.'));
       await open(entry.id);
@@ -1427,17 +1423,8 @@ class ChordsModel extends ChangeNotifier {
       _resetVideoSearch();
     }
     notifyListeners();
-    // For AI-created chord sheets without audio yet, also look up importable videos/streams.
-    final openedEntry = current;
-    if (openedEntry != null &&
-        openedEntry.source.kind == SourceKind.ai &&
-        !openedEntry.hasAudio &&
-        suggestedVideosForId != id) {
-      final q = [openedEntry.title, openedEntry.artist].where((s) => s.trim().isNotEmpty).join(' ').trim();
-      if (q.isNotEmpty) {
-        unawaited(searchVideosForSong(q, forSongId: id));
-      }
-    }
+    // An AI-created sheet without audio shows the "Videos & streams to import" card; YouTube is
+    // searched only when its "Find videos & streams" button is clicked (opening a song stays offline).
     // Songs analysed before the latest melody/band/neural-instrument classifier version
     // get refreshed automatically without touching the chords or sheet.
     final needsMelody = _needsMelodyRefresh(analysis);

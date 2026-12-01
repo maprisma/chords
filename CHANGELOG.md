@@ -17,6 +17,21 @@ Low findings of the agy reviews of 2026-12-01:
 - **Bar icon (Rust):** `settings.json` is read bounded to 256 KiB (the window's own cap), never through a symlink
   and never waiting on a FIFO; the window's pid file is read the same way (64 bytes)
   (`bar/src/paths.rs` → `read_small_file`, `Paths::language`; `bar/src/state.rs` → `shown`).
+Release review (agy, round 1):
+
+- **YouTube is searched only on a click:** an AI song look-up and opening an AI-made song without audio no longer
+  search YouTube by themselves (the title and artist went to YouTube even with a local LLM, and on every opening of
+  such a song); the sheet's **Videos & streams to import** card searches when you click **Find videos & streams**.
+  README, the manual and Settings › About › Your data say so (`model.dart` → `askAiForSong`, `open`).
+- **Desktop notifications** (shown while the window is hidden) carry plain text: `&`, `<` and `>` in a file name,
+  a helper's output or an engine error are escaped, control characters dropped and the text cut, so a
+  notification daemon that reads markup shows no injected link or formatting (`desktop_dbus.dart` →
+  `notificationText`).
+- **Ask AI** opened from another page while a song look-up runs keeps a prompt meant for another category out of
+  the field also when the page is built fresh (`ask_ai_page.dart` → `initState`).
+- The export folder's `user-dirs.dirs` is read bounded (64 KiB), never through a symlink and never waiting on a
+  FIFO (`services.dart` → `defaultExportDir`).
+- README › Ask AI describes Chords' own Settings › AI (helper and local LLM choice, on/off switch).
 - Shared helper ids: `maprisma_core_kit` (`validSharedHelperId`) still caps the id saved in
   `maprisma-ai/settings.json` at 161 characters while Chords saves up to 260; the fix is committed on the kit's
   local branch `lows-0.3.1` and reaches Chords with the next kit release and a pin bump (this release still

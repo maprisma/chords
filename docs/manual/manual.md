@@ -231,8 +231,10 @@ page's question field).
 - settings: `~/.config/maprisma-chords`;
 - exports: `~/Documents/Maprisma Chords`.
 
-What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI on, your
-request goes to the AI helper you chose, and only when you press Ask. Nothing else.
+What leaves this PC: a YouTube link you paste is fetched from YouTube; when you click **Find
+videos & streams** on the sheet of a song without audio, its title and artist are searched on
+YouTube; with Ask AI on, your request goes to the AI helper you chose, and only when you press
+Ask. Nothing else.
 
 ## When something goes wrong
 

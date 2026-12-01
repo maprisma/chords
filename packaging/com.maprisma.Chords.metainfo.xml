@@ -22,7 +22,7 @@
   <releases>
     <release version="1.7.3" date="2026-12-01">
       <description>
-        <p>Review fixes: closing the window during an import stops it cleanly, a cancelled coach question no longer shows the previous answer, the Ask AI category stays put while a request runs, and the bar icon reads its settings bounded.</p>
+        <p>Review fixes: closing the window during an import stops it cleanly, a cancelled coach question no longer shows the previous answer, the Ask AI category stays put while a request runs, the bar icon reads its settings bounded, YouTube is searched only when you click Find videos &amp; streams, and desktop notifications show plain text.</p>
       </description>
     </release>
     <release version="1.7.2" date="2026-12-01"/>

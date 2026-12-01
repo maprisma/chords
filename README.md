@@ -76,8 +76,9 @@ the song is over.
 
 ## Ask AI
 
-Ask AI uses the AI helper chosen for all Maprisma apps in Maprisma Settings › AI (nothing to set
-up here). It can look up a song by title and artist, check the detected chords, and give
+Ask AI follows the AI helper chosen for all Maprisma apps in Maprisma Settings › AI until you
+pick another one in Chords' own **Settings › AI** (an AI agent, or a local LLM through llama.cpp,
+Ollama, LM Studio or pi); the same page switches Ask AI on or off. It can look up a song by title and artist, check the detected chords, and give
 beginner tips and a strumming pattern. **It returns chords and the song's structure only, never
 lyrics.** If you want the words on your sheet, paste them yourself. Its answers are suggestions:
 nothing changes until you apply them.
@@ -94,7 +95,9 @@ Everything stays on this computer, private to your user (folders 0700, files 060
 | PDF, ChordPro, notes PDF and rhythm (`.rhythm.json`) exports, each a new file (`name (2)…` when the name is taken) | `~/Documents/Maprisma Chords/` |
 | F12 screenshots and notes | `~/Pictures/Maprisma Chords/` |
 
-What leaves the computer: a YouTube link you paste is fetched from YouTube; a rhythm-pack link you
+What leaves the computer: a YouTube link you paste is fetched from YouTube; when you click **Find
+videos & streams** on the sheet of a song without audio, its title and artist are searched on
+YouTube (never by themselves: opening a saved song stays offline); a rhythm-pack link you
 type into Rhythm › Web Packs & Import is downloaded (HTTPS only, public addresses only, 15 s and
 512 KiB at most; the four starter packs are built in); and with Ask AI your request (title and
 artist, or the detected chords) goes to the AI helper you chose. Nothing else; no telemetry.

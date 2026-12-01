@@ -7,6 +7,16 @@ import 'package:maprisma_chords/home.dart';
 
 import 'helpers.dart';
 
+/// The card's "Find videos & streams" (or Retry) button, scrolled to the middle and clicked.
+Future<void> findVideos(WidgetTester tester) async {
+  final button = find.byKey(const ValueKey('retry-suggested-videos'));
+  await tester.pumpAndSettle();
+  await Scrollable.ensureVisible(tester.element(button), alignment: .5);
+  await tester.pumpAndSettle();
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   test('buildGuitarCoachPrompt fences question and parseGuitarCoachAnswer handles JSON and plain text', () {
     final prompt = buildGuitarCoachPrompt(
@@ -128,9 +138,12 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
     await tester.pumpAndSettle();
 
-    // Lands on Sheet showing BOTH the chord diagrams/chords AND the suggested videos card.
+    // Lands on Sheet showing BOTH the chord diagrams/chords AND the suggested videos card;
+    // YouTube is searched only on the card's "Find videos & streams" click (1.7.3).
     expect(find.byKey(const ValueKey('sheet-text')), findsOneWidget);
     expect(find.byKey(const ValueKey('suggested-videos-card')), findsOneWidget);
+    expect(w.engine.calls.where((c) => c.startsWith('youtube_search')), isEmpty);
+    await findVideos(tester);
     expect(find.byKey(const ValueKey('suggested-video-MMFj8uDubsE')), findsOneWidget);
     expect(find.byKey(const ValueKey('suggested-video-vWwgrjjIMXA')), findsOneWidget);
     expect(find.textContaining('Bob Dylan · 2:51'), findsOneWidget);
@@ -147,7 +160,7 @@ void main() {
   testWidgets('Coach questions never trigger YouTube search; offline search shows error & Retry; stale results are dropped', (tester) async {
     final ai = FakeAnswers([
       '{"answer":"Arch your fingers and press close to the fret.","tips":["Keep thumb centered"]}',
-      '{"key":"Eb","capo":0,"tempo":174,"sections":[{"name":"Main","bars":["Ebm","Bbm","Ebm","Bbm"]}]}',
+      '{"key":"Ebm","capo":0,"tempo":174,"sections":[{"name":"Verse","bars":["Ebm","Bbm","Ebm","Bbm"]}]}',
     ]);
     final w = await openWindow(tester, ai: ai);
 
@@ -174,6 +187,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
     await tester.pumpAndSettle();
+    expect(w.engine.calls.where((c) => c.startsWith('youtube_search')), isEmpty);
+    await findVideos(tester);
     expect(find.byKey(const ValueKey('suggested-videos-error')), findsOneWidget);
 
     w.engine.failSearch = false;

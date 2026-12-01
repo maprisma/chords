@@ -225,6 +225,17 @@ String? localFilePath(String uri) {
   }
 }
 
+/// [text] for a desktop notification: notification daemons may read the body (and some the
+/// summary) as markup, and both can carry untrusted text (a file name, a helper's output, an
+/// engine error), so `&`, `<` and `>` are escaped, control characters become spaces and the
+/// text is cut to [max] characters.
+String notificationText(String text, {int max = 400}) {
+  final plain = text.replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f]'), ' ');
+  final runes = plain.runes.toList();
+  final cut = runes.length > max ? '${String.fromCharCodes(runes.take(max))}…' : plain;
+  return cut.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 Future<bool> notifyWithDbus(String summary, String body, {DBusClient Function()? bus}) async {
   DBusClient? client;
   try {
@@ -240,8 +251,8 @@ Future<bool> notifyWithDbus(String summary, String body, {DBusClient Function()?
             const DBusString('Maprisma Chords'),
             const DBusUint32(0),
             const DBusString('com.maprisma.Chords'),
-            DBusString(summary),
-            DBusString(body),
+            DBusString(notificationText(summary, max: 200)),
+            DBusString(notificationText(body)),
             DBusArray.string(const []),
             DBusDict.stringVariant({'desktop-entry': const DBusString('com.maprisma.Chords')}),
             const DBusInt32(-1),

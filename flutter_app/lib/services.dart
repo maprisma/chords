@@ -83,9 +83,10 @@ class ChordsServices {
     final home = userHome(env);
     var docs = p.join(home, 'Documents');
     try {
-      final f = File(p.join(xdgConfigHome(env), 'user-dirs.dirs'));
-      if (f.existsSync()) {
-        final m = RegExp(r'^XDG_DOCUMENTS_DIR="(.*)"$', multiLine: true).firstMatch(f.readAsStringSync());
+      // bounded, never through a symlink, never waiting on a FIFO ('' when missing or refused)
+      final text = readRegularNoFollow(p.join(xdgConfigHome(env), 'user-dirs.dirs'), maxBytes: 64 * 1024);
+      if (text.isNotEmpty) {
+        final m = RegExp(r'^XDG_DOCUMENTS_DIR="(.*)"$', multiLine: true).firstMatch(text);
         if (m != null) {
           final v = m[1]!.replaceAll(r'$HOME', home);
           if (p.isAbsolute(v) && v != home) docs = v;

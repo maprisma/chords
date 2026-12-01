@@ -96,7 +96,11 @@ class _AskAiPageState extends State<AskAiPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.initialPrompt != null && widget.initialPrompt!.isNotEmpty) {
+    // as in didUpdateWidget: a prompt meant for another category than the running request's
+    // is not put into the field (it would be sent to the wrong category)
+    final cat = _validCategory(widget.initialCategory);
+    final kept = cat != null && _settled(cat) != cat;
+    if (!kept && widget.initialPrompt != null && widget.initialPrompt!.isNotEmpty) {
       _prompt.text = widget.initialPrompt!;
       _prompt.selection = TextSelection.collapsed(offset: _prompt.text.length);
     }
