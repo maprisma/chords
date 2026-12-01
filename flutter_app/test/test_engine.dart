@@ -162,6 +162,9 @@ class TestEngine implements EngineBackend {
     );
   }
 
+  /// A progress report of a background task (melody, a decode for the open song).
+  void emitProgress(EngineProgressStage stage, double fraction) => _emit(ProgressEvent(stage: stage, fraction: fraction));
+
   void _emit(EngineEvent e) {
     if (!_events.isClosed) _events.add(e);
   }

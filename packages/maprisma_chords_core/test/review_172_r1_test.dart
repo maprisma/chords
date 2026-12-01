@@ -1,8 +1,12 @@
 // 1.7.2 agy round 1: every tuner path (preset strings, Chromatic, the engine's events) keeps
 // readings and concert pitch within 1 Hz–100 kHz, and the cents/MIDI maths never overflows.
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:maprisma_chords_core/maprisma_chords_core.dart';
+// ignore: implementation_imports
+import 'package:maprisma_chords_core/src/ai/ask_ai.dart' show unchunk;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -60,4 +64,20 @@ Future<void> main() async {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(seen.map((e) => e.hz), [440.0]);
   }, timeout: const Timeout(Duration(seconds: 20)));
+
+  // agy round 2
+  test('notes below C-1 get floored octaves (MIDI -1 is B-2, not B-1)', () {
+    expect(formatMidiNote(-1), 'B-2');
+    expect(formatMidiNote(-12), 'C-2');
+    expect(formatMidiNote(0), 'C-1');
+    expect(formatMidiNote(60), 'C4');
+    expect(matchChromatic(hz: 7.72)!.detectedMidi, -1);
+  });
+
+  test('unchunk refuses a chunk size that would wrap the bounds check', () {
+    Uint8List body(String s) => Uint8List.fromList(latin1.encode(s));
+    expect(unchunk(body('7fffffffffffffff\r\nabc\r\n0\r\n\r\n')), isNull);
+    expect(unchunk(body('fffffffffffffff0\r\nabc\r\n0\r\n\r\n')), isNull);
+    expect(utf8.decode(unchunk(body('3\r\nabc\r\n0\r\n\r\n'))!), 'abc');
+  });
 }

@@ -695,7 +695,8 @@ Uint8List? unchunk(Uint8List payload, {int maxChunks = 4096}) {
     if (size == null || size < 0) return null;
     if (size == 0) return out.takeBytes();
     final start = end + 2;
-    if (payload.length < start + size + 2) return null;
+    // compared without start + size (a huge hex size would wrap past the check)
+    if (payload.length - start < 2 || size > payload.length - start - 2) return null;
     out.add(payload.sublist(start, start + size));
     pos = start + size + 2;
   }

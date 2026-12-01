@@ -21,7 +21,14 @@ Release review (agy):
   (`settings_page.dart` → `_AiSettingsSectionState.initState`, `_refresh`).
 - **Ask AI switched off** while a request runs stops it: a late reply adds no song, saves no tips and shows no
   answer under the "Ask AI is off" banner (`model.dart` → `aiSettingsChanged`, `_stopAiRequests`).
-- **Settings › AI** lists each helper id once (two `pi` models could map to the same id and break the drop-down).
+- **Settings › AI** lists each helper id once (two `pi` models could map to the same id and break the drop-down),
+  and shows "Checking…" while the window's own helper check runs.
+- **AI song look-up** stays an AI job while a background engine task (melody, a decode for the open song) reports
+  progress, so Cancel, the Ask AI switch and the busy state still reach it (`model.dart` → `_engineEvent`); a reply
+  arriving after the window closed is dropped, and closing the window stops a running request (`dispose`).
+- **Local LLMs:** a chunked HTTP reply with a huge chunk size is refused instead of throwing (`ask_ai.dart` →
+  `unchunk`).
+- **Tuner:** notes below C-1 get the right octave (`TunerString.octave`, `formatMidiNote`).
 
 ## 1.7.1 (2026-12-01)
 

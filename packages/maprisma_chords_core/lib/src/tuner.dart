@@ -74,7 +74,7 @@ final class TunerString {
   int get pitchClass => ((midi % 12) + 12) % 12;
 
   /// Scientific pitch octave (`C4` = MIDI 60 → octave `4`).
-  int get octave => (midi ~/ 12) - 1;
+  int get octave => ((midi - pitchClass) ~/ 12) - 1; // floored: MIDI -1 is B-2, not B-1
 
   /// Target frequency in Hz for the given concert pitch [a4Hz].
   double hz({double a4Hz = defaultTunerA4Hz}) => midiToHz(midi, a4Hz: a4Hz);
@@ -285,7 +285,7 @@ String formatMidiNote(
   bool preferFlat = false,
 }) {
   final pc = ((midi % 12) + 12) % 12;
-  final oct = (midi ~/ 12) - 1;
+  final oct = ((midi - pc) ~/ 12) - 1; // floored for notes below C-1
   final name = Note(pc, preferFlat: preferFlat).spell(preferFlat: preferFlat, naming: naming);
   return '$name$oct';
 }

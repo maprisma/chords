@@ -276,8 +276,9 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     if (!mounted || m == null) return;
     if (m.aiHelpers != null && !identical(m.aiHelpers, _helpers)) {
       setState(() => _helpers = m.aiHelpers);
-    } else if (m.aiBusy != _wasBusy) {
-      setState(() {}); // a question started or ended: the helper choice and Refresh follow it
+    } else if (m.aiBusy != _wasBusy || m.aiHelpersLoading != _wasLoading) {
+      // a question started or ended, or the window's helper check: the row follows it
+      setState(() {});
     }
   }
 
@@ -285,6 +286,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
   /// re-probed under it (as on the Ask AI page).
   bool get _busy => widget.model?.aiBusy ?? false;
   bool _wasBusy = false;
+  bool _wasLoading = false;
 
   Future<void> _refresh() async {
     final m = widget.model;
@@ -309,6 +311,9 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
   @override
   Widget build(BuildContext context) {
     _wasBusy = _busy;
+    _wasLoading = widget.model?.aiHelpersLoading ?? false;
+    // the window's own check (started before a question) counts as checking here too
+    final loading = _loading || _wasLoading;
     final saved = (widget.settings['ai_helper'] as String?)?.trim();
     final value = (saved == null || saved.isEmpty) ? 'shared' : saved;
     final list = _helpers ?? const <Map<String, dynamic>>[];
@@ -354,12 +359,12 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
       choices.add((value, value));
     }
     final readyNames = [for (final h in ready) (h['name'] as String? ?? h['id'] as String)];
-    var statusText = _loading
+    var statusText = loading
         ? tr('Checking available agents and local LLMs…')
         : (readyNames.isEmpty
               ? tr('No signed-in AI agent or running local LLM found. Sign in to an agent or start a local LLM server.')
               : trf('Ready: {0}', [readyNames.join(', ')]));
-    if (waiting.isNotEmpty && !_loading) statusText += ' · ${trf('Installed but not ready: {0}', [waiting.join(', ')])}';
+    if (waiting.isNotEmpty && !loading) statusText += ' · ${trf('Installed but not ready: {0}', [waiting.join(', ')])}';
 
     return SettingsSection(
       title: tr('AI'),
@@ -415,8 +420,8 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
           trailing: IconButton(
             key: const ValueKey('settings-ai-refresh'),
             tooltip: tr('Refresh'),
-            onPressed: _loading || _busy ? null : () => unawaited(_refresh()),
-            icon: _loading
+            onPressed: loading || _busy ? null : () => unawaited(_refresh()),
+            icon: loading
                 ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.refresh, size: 18),
           ),

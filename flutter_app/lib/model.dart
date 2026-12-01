@@ -579,7 +579,10 @@ class ChordsModel extends ChangeNotifier {
     switch (e) {
       case ProgressEvent(:final stage, :final fraction):
         final j = job;
-        if (j != null && !j.cancelled && !j.listening) {
+        // an AI song look-up is no engine job: a background engine task's progress (melody, a
+        // decode for the open song) never turns it into one (its Cancel, Ask AI's switch and the
+        // busy state all key on stage 'ai')
+        if (j != null && !j.cancelled && !j.listening && j.stage != 'ai') {
           j.stage = stage.name;
           j.fraction = fraction;
           notifyListeners();
@@ -1137,7 +1140,7 @@ class ChordsModel extends ChangeNotifier {
     unawaited(searchVideosForSong(videoQuery));
     try {
       final result = await services.ai.lookupSong(title: title, artist: artist);
-      if (j.cancelled) return;
+      if (_disposed || j.cancelled || !identical(job, j)) return;
       final song = result.toSong(title: title, artist: artist);
       final entry = library.add(
         title: title,
@@ -3498,6 +3501,15 @@ class ChordsModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // a running AI request stops with the window (its late reply is dropped by _disposed)
+    if (aiBusy) {
+      job?.cancelled = true;
+      try {
+        services.ai.cancel();
+      } on Object {
+        // nothing running
+      }
+    }
     _outsideCooling?.cancel();
     _tunerToneTimer?.cancel();
     _tunerTailTimer?.cancel();
