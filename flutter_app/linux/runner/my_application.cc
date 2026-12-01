@@ -4,6 +4,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <glib/gstdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -203,26 +204,38 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   } else if (g_strcmp0(name, "clipboard") == 0) {
     // GTK3 clipboard fallback for Wayland/Linux browsers & file managers that
     // advertise text/uri-list or UTF-8 text when Flutter's Clipboard.getData
-    // returns empty.
+    // returns empty. Bounded at 4 MiB so an oversized clipboard never causes an
+    // unbounded copy.
+    constexpr gint kMaxClipboardBytes = 4 * 1024 * 1024;
     GtkClipboard* cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    gboolean oversized = FALSE;
     g_autofree gchar* text = cb != nullptr ? gtk_clipboard_wait_for_text(cb) : nullptr;
-    if ((text == nullptr || *text == '\0') && cb != nullptr) {
+    if (text != nullptr && strnlen(text, kMaxClipboardBytes + 1) > static_cast<size_t>(kMaxClipboardBytes)) {
+      g_clear_pointer(&text, g_free);
+      oversized = TRUE;
+    }
+    if (!oversized && (text == nullptr || *text == '\0') && cb != nullptr) {
       const char* targets[] = {"text/uri-list", "text/plain;charset=utf-8", "UTF8_STRING", "text/plain"};
       for (gsize i = 0; i < G_N_ELEMENTS(targets); i++) {
         GtkSelectionData* sdata = gtk_clipboard_wait_for_contents(cb, gdk_atom_intern_static_string(targets[i]));
         if (sdata != nullptr) {
           gint len = gtk_selection_data_get_length(sdata);
           const guchar* raw = gtk_selection_data_get_data(sdata);
-          if (len > 0 && raw != nullptr) {
+          if (len > kMaxClipboardBytes) {
+            g_clear_pointer(&text, g_free);
+            oversized = TRUE;
+          } else if (len > 0 && raw != nullptr) {
             g_free(text);
             text = g_strndup(reinterpret_cast<const gchar*>(raw), len);
           }
           gtk_selection_data_free(sdata);
-          if (text != nullptr && *text != '\0') break;
+          if (oversized || (text != nullptr && *text != '\0')) break;
         }
       }
     }
-    g_autoptr(FlValue) val = (text != nullptr && *text != '\0' && g_utf8_validate(text, -1, nullptr))
+    g_autoptr(FlValue) val = (!oversized && text != nullptr && *text != '\0' &&
+                              strnlen(text, kMaxClipboardBytes + 1) <= static_cast<size_t>(kMaxClipboardBytes) &&
+                              g_utf8_validate(text, -1, nullptr))
         ? fl_value_new_string(text)
         : fl_value_new_null();
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(val));

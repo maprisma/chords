@@ -88,6 +88,48 @@ void main() {
       expect(matchPresetString(hz: double.nan, preset: g), isNull);
       expect(matchPresetString(hz: double.infinity, preset: g), isNull);
     });
+
+    test('Ukulele Standard (G4 C4 E4 A4) and Low-G (G3 C4 E4 A4) presets & tone mapping', () {
+      expect(TunerInstrument.parse('ukulele'), TunerInstrument.ukulele);
+      expect(TunerInstrument.ukulele.toneInstrument, 'guitar');
+      final std = defaultPresetFor(TunerInstrument.ukulele);
+      expect(std.id, 'ukulele_standard');
+      expect(std.strings.map((s) => s.label()).toList(), ['G4', 'C4', 'E4', 'A4']);
+      expect(std.strings.map((s) => s.stringNumber).toList(), [4, 3, 2, 1]);
+      expect(std.strings.first.hz(), closeTo(392.0, 0.05));
+
+      final lowG = presetById('ukulele_low_g');
+      expect(lowG.instrument, TunerInstrument.ukulele);
+      expect(lowG.strings.map((s) => s.label()).toList(), ['G3', 'C4', 'E4', 'A4']);
+      expect(lowG.strings.first.hz(), closeTo(196.0, 0.05));
+    });
+
+    test('matchChromatic evaluates any pitch across 28..1400 Hz without snapping to presets', () {
+      // Exact F#4 (MIDI 66, ~369.994 Hz)
+      final fSharp4Hz = midiToHz(66, a4Hz: 440.0);
+      final exact = matchChromatic(hz: fSharp4Hz)!;
+      expect(exact.isChromatic, isTrue);
+      expect(exact.detectedMidi, 66);
+      expect(exact.direction, TunerDirection.inTune);
+      expect(exact.cents, closeTo(0.0, 0.01));
+
+      // 18 cents flat of C2 (MIDI 36)
+      final c2Flat = midiToHz(36) * math.pow(2.0, -18.0 / 1200.0);
+      final flat = matchChromatic(hz: c2Flat)!;
+      expect(flat.detectedMidi, 36);
+      expect(flat.direction, TunerDirection.flat);
+      expect(flat.cents, closeTo(-18.0, 0.05));
+
+      // 12 cents sharp of F6 (MIDI 89, ~1396.9 Hz) at A4=442
+      final f6Sharp = midiToHz(89, a4Hz: 442.0) * math.pow(2.0, 12.0 / 1200.0);
+      final sharp = matchChromatic(hz: f6Sharp, a4Hz: 442.0)!;
+      expect(sharp.detectedMidi, 89);
+      expect(sharp.direction, TunerDirection.sharp);
+      expect(sharp.cents, closeTo(12.0, 0.05));
+
+      expect(matchChromatic(hz: 0), isNull);
+      expect(matchChromatic(hz: double.nan), isNull);
+    });
   });
 
   group('downbeatPhase', () {

@@ -64,6 +64,29 @@ pub fn is_regular_nonempty(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_file() && m.len() > 0).unwrap_or(false)
 }
 
+/// Read a UTF-8 regular file at `p` without following a symlink (`O_NOFOLLOW`)
+/// and without blocking on FIFOs (`O_NONBLOCK`), refusing non-regular files or
+/// files larger than `max_bytes`.
+pub fn read_regular_string_bounded(p: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(1024 * 1024));
+    f.take(max_bytes.saturating_add(1)).read_to_end(&mut buf).ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 /// A fresh temporary file next to `target` (O_CREAT | O_EXCL | O_NOFOLLOW,
 /// mode 0600), registered for cleanup.
 pub fn create_temp(target: &Path) -> EResult<(File, PathBuf)> {

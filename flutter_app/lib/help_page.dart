@@ -105,7 +105,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
         keyId: 'help-loop',
         icon: Icons.repeat,
         title: tr('Slow down and loop tricky bars'),
-        body: tr('Practise slower (50–100 % in 5 % steps) without changing the pitch, drag the lanes to scrub, and set an A–B loop over hard transitions.'),
+        body: tr('Practise slower or faster (50–100 %, or 40–120 % in wide range) without changing the pitch, hear an optional count-in bar, drag the lanes to scrub, and set an A–B loop over hard transitions.'),
         painter: (t) => _LoopDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
       _FeatureCardData(
@@ -114,6 +114,13 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
         title: tr('Easy capo and transpose'),
         body: tr('Turn on Easy to pick a capo that replaces hard barre chords with simple open shapes — the song still sounds in its original key.'),
         painter: (t) => _CapoDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
+      ),
+      _FeatureCardData(
+        keyId: 'help-tuner',
+        icon: Icons.tune_outlined,
+        title: tr('Tune your instrument'),
+        body: tr('Tune Guitar, Violin, Bass and Ukulele — or any pitch in Chromatic mode — with live microphone detection, adjustable A4 concert pitch (430–450 Hz), and plucked reference tones.'),
+        painter: (t) => _TunerDemoPainter(t: t, scheme: scheme, fontFamily: fontFamily),
       ),
       _FeatureCardData(
         keyId: 'help-rhythm',
@@ -163,70 +170,73 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
           child: LayoutBuilder(
             builder: (context, box) {
               final twoCol = box.maxWidth >= 780;
-              return ListView(
+              return SingleChildScrollView(
                 key: const ValueKey('help-scroll'),
                 padding: const EdgeInsets.all(AppSpace.lg),
-                children: [
-                  if (twoCol)
-                    Wrap(
-                      spacing: AppSpace.md,
-                      runSpacing: AppSpace.md,
-                      children: [
-                        for (final c in cards)
-                          SizedBox(
-                            width: (box.maxWidth - AppSpace.lg * 2 - AppSpace.md) / 2,
-                            child: _FeatureCard(data: c, anim: _anim),
-                          ),
-                      ],
-                    )
-                  else
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final c in cards) ...[
-                          _FeatureCard(data: c, anim: _anim),
-                          const SizedBox(height: AppSpace.md),
-                        ],
-                      ],
-                    ),
-                  const SizedBox(height: AppSpace.lg),
-                  // where Ctrl+? scrolls to
-                  SizedBox(key: _shortcutsKey, height: 0),
-                  SectionCard(
-                    key: const ValueKey('help-shortcuts'),
-                    title: tr('Keyboard shortcuts'),
-                    child: Wrap(
-                      spacing: AppSpace.xl,
-                      runSpacing: AppSpace.sm,
-                      children: [
-                        for (final (k, desc) in shortcuts)
-                          SizedBox(
-                            width: twoCol ? (box.maxWidth - AppSpace.lg * 2 - AppSpace.md * 2 - AppSpace.xl) / 2 : double.infinity,
-                            child: Row(
-                              children: [
-                                Container(
-                                  constraints: const BoxConstraints(minWidth: 74),
-                                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: scheme.surfaceContainerHigh,
-                                    borderRadius: BorderRadius.circular(cornerSizes(context).small),
-                                    border: Border.all(color: scheme.outlineVariant),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    k,
-                                    style: text.labelMedium?.copyWith(fontFamily: monoFont(context), fontWeight: FontWeight.w700, color: accentText(context)),
-                                  ),
-                                ),
-                                const SizedBox(width: AppSpace.md),
-                                Expanded(child: Text(desc, style: text.bodySmall)),
-                              ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (twoCol)
+                      Wrap(
+                        spacing: AppSpace.md,
+                        runSpacing: AppSpace.md,
+                        children: [
+                          for (final c in cards)
+                            SizedBox(
+                              width: (box.maxWidth - AppSpace.lg * 2 - AppSpace.md) / 2,
+                              child: _FeatureCard(data: c, anim: _anim),
                             ),
-                          ),
-                      ],
+                        ],
+                      )
+                    else
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final c in cards) ...[
+                            _FeatureCard(data: c, anim: _anim),
+                            const SizedBox(height: AppSpace.md),
+                          ],
+                        ],
+                      ),
+                    const SizedBox(height: AppSpace.lg),
+                    // where Ctrl+? scrolls to
+                    SizedBox(key: _shortcutsKey, height: 0),
+                    SectionCard(
+                      key: const ValueKey('help-shortcuts'),
+                      title: tr('Keyboard shortcuts'),
+                      child: Wrap(
+                        spacing: AppSpace.xl,
+                        runSpacing: AppSpace.sm,
+                        children: [
+                          for (final (k, desc) in shortcuts)
+                            SizedBox(
+                              width: twoCol ? (box.maxWidth - AppSpace.lg * 2 - AppSpace.md * 2 - AppSpace.xl) / 2 : double.infinity,
+                              child: Row(
+                                children: [
+                                  Container(
+                                    constraints: const BoxConstraints(minWidth: 74),
+                                    padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: scheme.surfaceContainerHigh,
+                                      borderRadius: BorderRadius.circular(cornerSizes(context).small),
+                                      border: Border.all(color: scheme.outlineVariant),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      k,
+                                      style: text.labelMedium?.copyWith(fontFamily: monoFont(context), fontWeight: FontWeight.w700, color: accentText(context)),
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpace.md),
+                                  Expanded(child: Text(desc, style: text.bodySmall)),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               );
             },
           ),
@@ -246,6 +256,9 @@ List<(String, String)> helpShortcuts() => [
   (tr('Shift+L'), tr('Clear the loop')),
   ('${tr('Home')} / R', tr('Restart (from A when a loop is set)')),
   ('T', tr('Tap tempo (on the Rhythm page)')),
+  ('1 … 6', tr('Play string reference tone (on the Tuner page)')),
+  (tr('Space'), tr('Start or stop Tuner microphone (on the Tuner page)')),
+  ('R', tr('Replay current string tone (on the Tuner page)')),
   (tr('Shift+drag'), tr('Loop the chords dragged over (on a Timeline lane)')),
   (tr('Ctrl+O'), tr('Open an audio file or chord sheet')),
   (tr('Ctrl+V'), tr('Paste a YouTube link, audio path or chord sheet')),
@@ -782,4 +795,93 @@ class _RhythmDemoPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_RhythmDemoPainter old) => old.t != t || old.scheme != scheme || old.fontFamily != fontFamily;
+}
+
+/// 7. Tuner preview: animated semicircular cents arc gauge locking onto A4 (440 Hz) + vibrating string.
+class _TunerDemoPainter extends CustomPainter {
+  _TunerDemoPainter({required this.t, required this.scheme, this.fontFamily});
+  final double t;
+  final ColorScheme scheme;
+  final String? fontFamily;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cy = size.height * .76;
+    final gaugeCx = size.width * .36;
+    final r = min(size.height * .56, size.width * .24);
+    const sweep = pi * 0.84;
+    const startA = -pi * 0.5 - sweep / 2;
+    final arcRect = Rect.fromCircle(center: Offset(gaugeCx, cy), radius: r);
+
+    // Background arc track
+    canvas.drawArc(
+      arcRect,
+      startA,
+      sweep,
+      false,
+      Paint()
+        ..color = scheme.outlineVariant.withValues(alpha: .5)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Center in-tune sweet spot
+    canvas.drawArc(
+      arcRect,
+      -pi * 0.5 - 0.14,
+      0.28,
+      false,
+      Paint()
+        ..color = scheme.primary
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Needle oscillating gently into tune
+    final centsFrac = sin(t * 2 * pi) * (0.45 * (1.0 - 0.65 * (0.5 - 0.5 * cos(t * 2 * pi))));
+    final inTune = centsFrac.abs() < 0.12;
+    final needleA = -pi * 0.5 + centsFrac * (sweep * 0.45);
+    final needleColor = inTune ? scheme.primary : scheme.tertiary;
+    canvas.drawLine(
+      Offset(gaugeCx, cy),
+      Offset(gaugeCx + cos(needleA) * (r - 2), cy + sin(needleA) * (r - 2)),
+      Paint()
+        ..color = needleColor
+        ..strokeWidth = 2.6
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawCircle(Offset(gaugeCx, cy), 4.5, Paint()..color = needleColor);
+    _paintText(canvas, 'A4', Offset(gaugeCx, cy - r * .36), inTune ? scheme.primary : scheme.onSurface, size: 13, fontFamily: fontFamily);
+
+    // Right side: 4 mini vibrating tuning strings + pegs
+    final left = size.width * .66;
+    final right = size.width - 20;
+    const labels = ['E2', 'A2', 'D3', 'G3'];
+    for (var i = 0; i < labels.length; i++) {
+      final y = 26.0 + i * ((size.height - 52.0) / 3);
+      final active = i == 1;
+      final path = Path()..moveTo(left + 26, y);
+      for (var s = 1; s <= 16; s++) {
+        final u = s / 16.0;
+        final x = left + 26 + (right - left - 26) * u;
+        final disp = active ? sin(pi * u) * sin(t * 2 * pi * 6) * 4.5 : 0.0;
+        path.lineTo(x, y + disp);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = active ? needleColor : scheme.onSurfaceVariant.withValues(alpha: .45)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = active ? 2.2 : 1.3,
+      );
+      final pill = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(left + 8, y), width: 28, height: 18), const Radius.circular(9));
+      canvas.drawRRect(pill, Paint()..color = active ? needleColor : scheme.surfaceContainerHighest);
+      _paintText(canvas, labels[i], pill.center, active ? onColor(needleColor) : scheme.onSurface, size: 9.5, fontFamily: fontFamily);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TunerDemoPainter old) => old.t != t || old.scheme != scheme || old.fontFamily != fontFamily;
 }

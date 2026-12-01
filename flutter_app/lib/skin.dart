@@ -2,7 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
-import 'theme.dart' show Corners;
+import 'theme.dart' show Corners, onColor, readableAccent;
 
 const String skinKey = 'skin';
 const List<String> appSkins = ['native', 'synthwave', 'cozy', 'terminal', 'disco', 'zen'];
@@ -139,9 +139,13 @@ ThemeData applySkinToTheme(ThemeData base, String? skin, {double? radius}) {
   final r = radius ?? base.extension<Corners>()?.radius ?? 12.0;
   final control = min(r, 8.0);
   final seedScheme = ColorScheme.fromSeed(seedColor: st.accent, brightness: Brightness.dark);
+  final primary = readableAccent(st.accent, [st.windowBg], st.foreground, minimum: 3.0);
   final scheme = seedScheme.copyWith(
-    primary: st.accent,
-    onPrimary: st.accent.computeLuminance() > 0.4 ? Colors.black : Colors.white,
+    primary: primary,
+    onPrimary: onColor(primary),
+    onSecondary: onColor(seedScheme.secondary),
+    onTertiary: onColor(seedScheme.tertiary),
+    onError: onColor(seedScheme.error),
     surface: st.windowBg,
     onSurface: st.foreground,
     onSurfaceVariant: Color.lerp(st.windowBg, st.foreground, 0.65)!,

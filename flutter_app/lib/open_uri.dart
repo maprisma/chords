@@ -5,9 +5,25 @@ import 'package:dbus/dbus.dart';
 /// Opens [uri]; false when the portal is missing or refuses.
 typedef UriOpener = Future<bool> Function(String uri);
 
-Future<bool> openUriWithPortal(String uri) async {
+/// Maximum URI length forwarded to the desktop OpenURI portal.
+const maxPortalUriLength = 4096;
+
+final _forbiddenUriChars = RegExp(r'[\x00-\x20\x7f]');
+
+/// Validates [uri] as an `http`/`https` URL with a non-empty authority/host,
+/// no ASCII control or whitespace characters, and length at most [maxPortalUriLength].
+Uri? validatePortalUri(String uri) {
+  if (uri.isEmpty || uri.length > maxPortalUriLength) return null;
+  if (_forbiddenUriChars.hasMatch(uri)) return null;
   final u = Uri.tryParse(uri);
-  if (u == null || (u.scheme != 'https' && u.scheme != 'http')) return false;
+  if (u == null || (u.scheme != 'https' && u.scheme != 'http')) return null;
+  if (!u.hasAuthority || u.host.isEmpty) return null;
+  return u;
+}
+
+Future<bool> openUriWithPortal(String uri) async {
+  final u = validatePortalUri(uri);
+  if (u == null) return false;
   DBusClient? client;
   try {
     client = DBusClient.session();

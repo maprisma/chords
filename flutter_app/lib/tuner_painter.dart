@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'theme.dart';
 
 /// Clamps [value] into `[lo, hi]`, safely returning [hi] when a very narrow viewport has `hi < lo`.
 double _safeClamp(double value, double lo, double hi) =>
@@ -29,17 +30,20 @@ final class InstrumentStageGeometry {
       TunerInstrument.violin => h * 0.56,
       TunerInstrument.bass => h * 0.54,
       TunerInstrument.guitar => h * 0.52,
+      TunerInstrument.ukulele => h * 0.50,
     };
     bottomY = math.max(nutY + 24.0, h - 18.0);
     neckHalfW = switch (instrument) {
       TunerInstrument.guitar => _safeClamp(math.min(w * 0.145, h * 0.125), 22.0, math.min(82.0, w * 0.22)),
       TunerInstrument.violin => _safeClamp(math.min(w * 0.095, h * 0.088), 16.0, math.min(58.0, w * 0.18)),
       TunerInstrument.bass => _safeClamp(math.min(w * 0.140, h * 0.120), 22.0, math.min(80.0, w * 0.22)),
+      TunerInstrument.ukulele => _safeClamp(math.min(w * 0.125, h * 0.110), 20.0, math.min(72.0, w * 0.21)),
     };
     headTopY = switch (instrument) {
       TunerInstrument.violin => h * 0.10,
       TunerInstrument.bass => h * 0.09,
       TunerInstrument.guitar => h * 0.10,
+      TunerInstrument.ukulele => h * 0.12,
     };
 
     // Nut X positions (lowest-pitched string on the left -> highest on the right).
@@ -133,6 +137,27 @@ final class InstrumentStageGeometry {
             pegs.add(Offset(cx - pegOutLeft + xDrift * 0.4, y));
             pegIsLeft.add(true);
           }
+        }
+
+      case TunerInstrument.ukulele:
+        // Classic 2+2 ukulele headstock: left side bottom->top = strings 0, 1 (G, C);
+        // right side top->bottom = strings 2, 3 (E, A).
+        final headHalfW = _safeClamp(neckHalfW * 1.40, 26.0, math.min(108.0, w * 0.28));
+        final pegOut = _safeClamp(headHalfW + 30.0, headHalfW + 14.0, w * 0.39);
+        final rows = [
+          nutY - (nutY - headTopY) * 0.30,
+          nutY - (nutY - headTopY) * 0.72,
+        ];
+        final half = (stringCount + 1) ~/ 2;
+        for (var i = 0; i < stringCount; i++) {
+          final left = i < half;
+          final rowIdx = left ? i : (stringCount - 1 - i);
+          final y = rows[rowIdx.clamp(0, rows.length - 1)];
+          final postX = left ? cx - headHalfW * 0.54 : cx + headHalfW * 0.54;
+          final pegX = left ? cx - pegOut : cx + pegOut;
+          posts.add(Offset(postX, y));
+          pegs.add(Offset(pegX, y));
+          pegIsLeft.add(left);
         }
     }
   }
@@ -251,7 +276,8 @@ class InstrumentTunerPainter extends CustomPainter {
       stringCount: preset.strings.length,
     );
     final dark = scheme.brightness == Brightness.dark;
-    final activeIdx = anim.activeString ?? playingString ?? lockedString;
+    final rawActive = anim.activeString ?? playingString ?? lockedString;
+    final activeIdx = (rawActive != null && rawActive >= 0 && rawActive < preset.strings.length) ? rawActive : null;
     final activeColor = _stateColor(anim.voiced ? anim.direction : null);
 
     _paintBackdrop(canvas, size, g, dark, activeColor);
@@ -339,6 +365,9 @@ class InstrumentTunerPainter extends CustomPainter {
       TunerInstrument.bass => dark
           ? (const Color(0xFF3F4654), const Color(0xFF282D38), const Color(0xFF171A21), const Color(0xFF271F1B))
           : (const Color(0xFFD7B585), const Color(0xFFB48C56), const Color(0xFF8A6534), const Color(0xFF3A2B22)),
+      TunerInstrument.ukulele => dark
+          ? (const Color(0xFF9C5D32), const Color(0xFF6E3D1E), const Color(0xFF3E1F0D), const Color(0xFF2A1D16))
+          : (const Color(0xFFBE7944), const Color(0xFF8F5428), const Color(0xFF5A3114), const Color(0xFF3D2A20)),
     };
 
     // Draw neck fingerboard with 3D cylindrical side shading.
@@ -400,7 +429,8 @@ class InstrumentTunerPainter extends CustomPainter {
     // Instrument-specific headstock carved details.
     switch (instrument) {
       case TunerInstrument.guitar:
-        // Subtle vertical wood grain & truss-rod bell cover.
+      case TunerInstrument.ukulele:
+        // Subtle vertical wood grain & truss-rod bell cover (guitar).
         final grainPaint = Paint()
           ..color = Colors.black.withValues(alpha: 0.10)
           ..strokeWidth = 1.0;
@@ -408,20 +438,22 @@ class InstrumentTunerPainter extends CustomPainter {
           final gx = g.cx + k * g.neckHalfW * 0.38;
           canvas.drawLine(Offset(gx, g.headTopY + 14), Offset(gx * 0.96 + g.cx * 0.04, g.nutY - 4), grainPaint);
         }
-        final bell = Path()
-          ..moveTo(g.cx, g.nutY - 28)
-          ..quadraticBezierTo(g.cx + 12, g.nutY - 14, g.cx + 10, g.nutY - 3)
-          ..lineTo(g.cx - 10, g.nutY - 3)
-          ..quadraticBezierTo(g.cx - 12, g.nutY - 14, g.cx, g.nutY - 28)
-          ..close();
-        canvas.drawPath(bell, Paint()..color = Colors.black.withValues(alpha: 0.36));
-        canvas.drawPath(
-          bell,
-          Paint()
-            ..color = Colors.white.withValues(alpha: 0.16)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.8,
-        );
+        if (instrument == TunerInstrument.guitar) {
+          final bell = Path()
+            ..moveTo(g.cx, g.nutY - 28)
+            ..quadraticBezierTo(g.cx + 12, g.nutY - 14, g.cx + 10, g.nutY - 3)
+            ..lineTo(g.cx - 10, g.nutY - 3)
+            ..quadraticBezierTo(g.cx - 12, g.nutY - 14, g.cx, g.nutY - 28)
+            ..close();
+          canvas.drawPath(bell, Paint()..color = Colors.black.withValues(alpha: 0.36));
+          canvas.drawPath(
+            bell,
+            Paint()
+              ..color = Colors.white.withValues(alpha: 0.16)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 0.8,
+          );
+        }
 
       case TunerInstrument.violin:
         // Recessed dark ebony pegbox channel + carved volute scroll at the crown!
@@ -503,7 +535,12 @@ class InstrumentTunerPainter extends CustomPainter {
 
     switch (instrument) {
       case TunerInstrument.guitar:
-        final hw = _safeClamp(nw * 1.48, 30.0, math.min(126.0, g.size.width * 0.30));
+      case TunerInstrument.ukulele:
+        final hw = _safeClamp(
+          nw * (instrument == TunerInstrument.ukulele ? 1.40 : 1.48),
+          26.0,
+          math.min(instrument == TunerInstrument.ukulele ? 108.0 : 126.0, g.size.width * 0.30),
+        );
         return Path()
           ..moveTo(g.cx - nw, nut)
           ..cubicTo(g.cx - nw * 1.15, nut - h * 0.14, g.cx - hw, nut - h * 0.22, g.cx - hw * 0.96, nut - h * 0.52)
@@ -613,12 +650,14 @@ class InstrumentTunerPainter extends CustomPainter {
         TunerInstrument.bass => 3.5 - (i / math.max(1, n - 1)) * 1.5,
         TunerInstrument.guitar => 2.5 - (i / math.max(1, n - 1)) * 1.35,
         TunerInstrument.violin => 1.8 - (i / math.max(1, n - 1)) * 0.75,
+        TunerInstrument.ukulele => 1.85 - (i / math.max(1, n - 1)) * 0.45,
       };
 
       final idleColor = switch (instrument) {
         TunerInstrument.guitar => i < 3 ? const Color(0xFFD8A86C) : const Color(0xFFDCE3EC),
         TunerInstrument.violin => i == 0 ? const Color(0xFFC8CDD6) : (i == 3 ? const Color(0xFFE6C875) : const Color(0xFFD9DFE8)),
         TunerInstrument.bass => const Color(0xFFC6CFD9),
+        TunerInstrument.ukulele => const Color(0xFFECE6D8), // nylon fluorocarbon strings
       };
       final lineColor = isActive
           ? Color.lerp(idleColor, activeColor, anim.voiced || playingString == i ? 0.85 : 0.45)!
@@ -641,6 +680,7 @@ class InstrumentTunerPainter extends CustomPainter {
                 TunerInstrument.bass => 11.5,
                 TunerInstrument.guitar => 8.5,
                 TunerInstrument.violin => 6.0,
+                TunerInstrument.ukulele => 7.2,
               }
           : 0.0;
 
@@ -805,7 +845,9 @@ class InstrumentTunerPainter extends CustomPainter {
       );
 
       // Metallic capstan post / string bushing inside headstock.
-      final postR = instrument == TunerInstrument.bass ? 7.2 : (instrument == TunerInstrument.guitar ? 5.6 : 3.4);
+      final postR = instrument == TunerInstrument.bass
+          ? 7.2
+          : (instrument == TunerInstrument.guitar || instrument == TunerInstrument.ukulele ? 5.2 : 3.4);
       canvas.drawCircle(post + const Offset(0, 1.2), postR + 1.0, Paint()..color = Colors.black.withValues(alpha: 0.35));
       canvas.drawCircle(
         post,
@@ -865,7 +907,7 @@ class InstrumentTunerPainter extends CustomPainter {
             text: TextSpan(
               text: cueText,
               style: labelStyle.copyWith(
-                color: Colors.white,
+                color: onColor(activeColor),
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
               ),
@@ -896,7 +938,7 @@ class InstrumentTunerPainter extends CustomPainter {
       final badgeColor = isActive
           ? activeColor
           : (isTuned ? tunedColor : scheme.surfaceContainerHighest);
-      final textColor = (isActive || isTuned) ? Colors.white : scheme.onSurface;
+      final textColor = (isActive || isTuned) ? onColor(badgeColor) : scheme.onSurface;
       final tp = TextPainter(
         text: TextSpan(
           text: isTuned && !isActive ? '$labelText ✓' : labelText,
@@ -935,6 +977,7 @@ class InstrumentTunerPainter extends CustomPainter {
   void _paintPegHandle(Canvas canvas, bool dark, bool isActive, bool isTuned, Color accent) {
     switch (instrument) {
       case TunerInstrument.guitar:
+      case TunerInstrument.ukulele:
         // Rounded butterbean tuning button with metallic gradient.
         final rect = RRect.fromRectAndRadius(const Rect.fromLTRB(-7, -11, 7, 11), const Radius.circular(6));
         canvas.drawRRect(

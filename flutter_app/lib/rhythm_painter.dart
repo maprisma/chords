@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'theme.dart';
 
 /// Clamps [value] into `[lo, hi]`, safely returning [hi] if a very small viewport has `hi < lo`.
 double _safeClamp(double value, double lo, double hi) =>
@@ -392,7 +393,7 @@ class RhythmStagePainter extends CustomPainter {
           labelStyle.copyWith(
             fontSize: _safeClamp(nodeRadius * 0.95, 9.0, 13.0),
             fontWeight: FontWeight.w800,
-            color: isActiveBeat ? Colors.white : scheme.onSurface,
+            color: isActiveBeat ? onColor(warmAccent) : scheme.onSurface,
           ),
         );
       } else {
@@ -428,7 +429,7 @@ class RhythmStagePainter extends CustomPainter {
           labelStyle.copyWith(
             fontSize: _safeClamp(nodeRadius * 0.88, 8.5, 12.0),
             fontWeight: isSecondary || isActiveBeat ? FontWeight.w800 : FontWeight.w600,
-            color: isActiveBeat ? Colors.white : (isSecondary ? scheme.primary : scheme.onSurfaceVariant),
+            color: isActiveBeat ? onColor(fillColor) : (isSecondary ? scheme.primary : scheme.onSurfaceVariant),
           ),
         );
       }
@@ -678,7 +679,7 @@ class RhythmStagePainter extends CustomPainter {
         fontSize: _safeClamp(emblemR * 0.62, 11.0, 18.0),
         fontWeight: FontWeight.w900,
         color: shownStroke.isAudible && isPlaying && !strumMuted
-            ? Colors.white
+            ? onColor(strokeColor)
             : (shownStroke.isAudible && !strumMuted ? strokeColor : scheme.onSurfaceVariant),
       ),
     );

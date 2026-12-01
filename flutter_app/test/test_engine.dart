@@ -103,6 +103,7 @@ class TestEngine implements EngineBackend {
   String? lastRhythmKit;
   String? lastRhythmUpdateKit;
   String? lastRhythmPreviewKit;
+  List<double>? lastRhythmPreviewChordFreqs;
   String? failRhythmStart;
 
   void emitTuner({double? hz, int? midi, double? cents, double clarity = 0.94, double rms = 0.14}) {
@@ -472,6 +473,7 @@ class TestEngine implements EngineBackend {
     String? kit,
   }) async {
     calls.add('rhythm_preview_hit $kind');
+    lastRhythmPreviewChordFreqs = chordFreqs == null ? null : List<double>.of(chordFreqs);
     if (kit != null) {
       lastRhythmKit = kit;
       lastRhythmPreviewKit = kit;

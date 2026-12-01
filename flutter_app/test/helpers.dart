@@ -63,8 +63,10 @@ class ChordsTest {
 class FakeChooser {
   String? next;
   final asked = <String>[];
+  List<({String name, List<String> patterns})> lastFilters = const [];
   Future<String?> call({required String title, required List<({String name, List<String> patterns})> filters, String? folder, String? acceptLabel}) async {
     asked.add(title);
+    lastFilters = filters;
     return next;
   }
 }

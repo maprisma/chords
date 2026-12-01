@@ -1385,6 +1385,7 @@ class ChordsModel extends ChangeNotifier {
   SheetOptions options = const SheetOptions();
   bool editing = false;
   Chord? previewChord;
+  bool sheetAutoScrolling = false;
   BeginnerTipsResult? tips;
   CheckDetectionResult? corrections;
 
@@ -1412,6 +1413,7 @@ class ChordsModel extends ChangeNotifier {
     corrections = null;
     editing = false;
     previewChord = null;
+    sheetAutoScrolling = false;
     soloInstrument = 'all';
     selectedInstruments = <String>{};
     notationInstrument = null;
@@ -1511,6 +1513,7 @@ class ChordsModel extends ChangeNotifier {
     analysis = null;
     editing = false;
     previewChord = null;
+    sheetAutoScrolling = false;
     if (suggestedVideosForId != null) _resetVideoSearch();
     notifyListeners();
   }
@@ -1675,6 +1678,12 @@ class ChordsModel extends ChangeNotifier {
   void setPreviewChord(Chord? chord) {
     if (previewChord == chord) return;
     previewChord = chord;
+    notifyListeners();
+  }
+
+  void setSheetAutoScrolling(bool on) {
+    if (sheetAutoScrolling == on) return;
+    sheetAutoScrolling = on;
     notifyListeners();
   }
 
@@ -2031,7 +2040,10 @@ class ChordsModel extends ChangeNotifier {
 
   void setEditing(bool on) {
     editing = on;
-    if (on) previewChord = null;
+    if (on) {
+      previewChord = null;
+      sheetAutoScrolling = false;
+    }
     notifyListeners();
   }
 
@@ -2504,6 +2516,7 @@ class ChordsModel extends ChangeNotifier {
   TunerEvent? tunerEvent;
   String? tunerError;
   int? tunerLockedString;
+  bool tunerChromatic = false;
   final Set<int> tunerTunedStrings = {};
   int? tunerPlayingString;
   bool tunerRepeatTone = false;
@@ -2576,8 +2589,17 @@ class ChordsModel extends ChangeNotifier {
 
   void setTunerLockedString(int? index) {
     final next = (index != null && index >= 0 && index < tunerPreset.strings.length) ? index : null;
-    if (tunerLockedString == next) return;
+    final changed = tunerLockedString != next || (tunerChromatic && (next != null || index == null));
+    if (!changed) return;
     tunerLockedString = next;
+    tunerChromatic = false;
+    notifyListeners();
+  }
+
+  void setTunerChromatic(bool enabled) {
+    if (tunerChromatic == enabled) return;
+    tunerChromatic = enabled;
+    if (enabled) tunerLockedString = null;
     notifyListeners();
   }
 
@@ -2684,7 +2706,7 @@ class ChordsModel extends ChangeNotifier {
     tunerError = null;
     notifyListeners();
     try {
-      await engine.playTone(hz: hz, instrument: tunerInstrument.id, duration: duration);
+      await engine.playTone(hz: hz, instrument: tunerInstrument.toneInstrument, duration: duration);
       if (_disposed || seq != _tunerToneSeq) return;
       _tunerToneTimer = Timer(Duration(milliseconds: (duration * 1000).round() + 120), () {
         if (_disposed || seq != _tunerToneSeq) return;
@@ -3163,6 +3185,41 @@ class ChordsModel extends ChangeNotifier {
       );
     } on Object {
       // ignore if audio unavailable
+    }
+  }
+
+  /// Auditions a strummed chord at the given string/note frequencies (Hz) via the engine's
+  /// Karplus–Strong strum preview (`strum_d`).
+  Future<void> previewChordFreqs(List<double> freqs, {double velocity = 0.88}) async {
+    if (_disposed) return;
+    final valid = [
+      for (final f in freqs)
+        if (f.isFinite && f >= 25.0 && f <= 2000.0) f,
+    ].take(6).toList();
+    if (valid.isEmpty) return;
+    try {
+      await engine.rhythmPreviewHit(
+        kind: 'strum_d',
+        velocity: velocity,
+        chordFreqs: valid,
+      );
+    } on Object {
+      // ignore if audio unavailable
+    }
+  }
+
+  /// Plays a woodblock count-in click (`click_accent` on beat 1, `click` on beats 2..N).
+  Future<void> previewCountInBeat(int beat) async {
+    if (_disposed) return;
+    final kind = beat <= 1 ? 'click_accent' : 'click';
+    try {
+      await engine.rhythmPreviewHit(
+        kind: kind,
+        velocity: beat <= 1 ? 0.92 : 0.75,
+        kit: 'woodblock',
+      );
+    } on Object {
+      // ignore if engine or audio is unavailable
     }
   }
 

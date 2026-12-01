@@ -92,7 +92,7 @@ final class SettingsStore {
     'library_group' => v is String && const {'none', 'artist', 'style', 'category'}.contains(v),
     'library_collapsed_groups' => v is List && v.length <= maxCollapsedGroups && v.every((x) => x is String && x.length <= 300),
     'chord_mode' => v is String && const {'guitar', 'piano', 'bass'}.contains(v),
-    'tuner_instrument' => v is String && const {'guitar', 'violin', 'bass'}.contains(v),
+    'tuner_instrument' => v is String && const {'guitar', 'violin', 'bass', 'ukulele'}.contains(v),
     'tuner_a4_hz' => v is int && v >= 430 && v <= 450,
     'tuner_preset' => v is String && v.isNotEmpty && v.length <= 40 && !v.contains('\x00'),
     'note_capture' => v is String && const {'standard', 'high', 'max'}.contains(v),

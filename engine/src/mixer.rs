@@ -244,6 +244,17 @@ fn learn_instrument_pans(pcm: &[f32], channels: usize, sr: u32, data: &MixData) 
     out
 }
 
+/// Maximum size of a sibling `analysis.json` read from disk (64 MiB).
+const MAX_ANALYSIS_JSON_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Load sibling `analysis.json` next to `audio_path` without following symlinks
+/// or blocking on non-regular files, capped at [`MAX_ANALYSIS_JSON_BYTES`].
+fn read_sibling_analysis_json(audio_path: &Path) -> Option<Value> {
+    let p = audio_path.parent()?.join("analysis.json");
+    let raw = crate::fsutil::read_regular_string_bounded(&p, MAX_ANALYSIS_JSON_BYTES)?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
+
 /// Render a real-time mixed playback buffer with the requested `muted` instrument channels suppressed.
 /// Returns `Some(original)` zero-copy when `muted` is empty, or `None` if cancelled mid-render.
 pub fn render_mix(
@@ -276,16 +287,7 @@ pub fn render_mix(
     }
 
     // 2. Load analysis data from memory or sibling `analysis.json` on disk.
-    let disk_json = if analysis_json.is_none() {
-        audio_path
-            .parent()
-            .map(|d| d.join("analysis.json"))
-            .filter(|p| p.is_file())
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    } else {
-        None
-    };
+    let disk_json = if analysis_json.is_none() { read_sibling_analysis_json(audio_path) } else { None };
     let data = analysis_json
         .or(disk_json.as_ref())
         .map(MixData::from_analysis_json)
@@ -677,5 +679,31 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let res = render_mix(&orig, 1, sr, Path::new("/nonexistent/audio.wav"), None, &["bass".into()], &cancel);
         assert!(res.is_none());
+    }
+
+    #[test]
+    fn sibling_analysis_json_rejects_symlinks_and_oversized_files() {
+        let dir = crate::decode::tests::temp_dir("mixer_symlink");
+        let audio = dir.join("audio.wav");
+        let real = dir.join("secret.json");
+        let ana = dir.join("analysis.json");
+        let payload = r#"{"melody":{"notes":[{"start":0.1,"end":1.9,"midi":81,"instrument":"violin"}],"sections":[]}}"#;
+        std::fs::write(&real, payload).unwrap();
+        std::os::unix::fs::symlink(&real, &ana).unwrap();
+
+        // Symlinked analysis.json must be refused (O_NOFOLLOW).
+        assert!(read_sibling_analysis_json(&audio).is_none());
+
+        // Replacing the symlink with a regular file succeeds.
+        std::fs::remove_file(&ana).unwrap();
+        std::fs::write(&ana, payload).unwrap();
+        let parsed = read_sibling_analysis_json(&audio).expect("regular analysis.json");
+        assert!(parsed.get("melody").is_some());
+
+        // Bounded reader refuses files exceeding the cap.
+        assert!(crate::fsutil::read_regular_string_bounded(&ana, 16).is_none());
+        assert!(crate::fsutil::read_regular_string_bounded(&ana, payload.len() as u64).is_some());
+
+        std::fs::remove_dir_all(dir).ok();
     }
 }

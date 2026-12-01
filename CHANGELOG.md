@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.0 (2026-12-01)
+
+Deep-review fixes, WCAG contrast & security hardening, plus four musician improvements:
+
+- **Audible Chord Preview ("Hear this chord"):** tap the speaker button in the Sheet chord preview panel to hear a synthesized strum of the active voicing (respecting Capo, Transpose, Open/Barre toggle, concert pitch `A4`, and Guitar/Piano/Bass mode).
+- **Audible Practice Count-In:** Practice's count-in bar now plays a crisp woodblock accent click on beat 1 and regular beats on 2..N before playback begins.
+- **Tuner Chromatic Mode & Ukulele presets:** added **Ukulele** (`G4 C4 E4 A4` Standard + `G3 C4 E4 A4` Low-G) with a dedicated 2+2 headstock, plus a **Chromatic** toggle chip that tracks any pitch across 28–1400 Hz without snapping to preset strings, and a Back button in the Tuner header.
+- **Hands-Free Sheet Auto-Scroll:** added an **Auto-scroll** toggle and speed selector (`Slow`, `Medium`, `Fast`) to the Sheet toolbar that smoothly scrolls lyrics/chords and stops automatically on manual scroll, mouse wheel, `Esc`, or leaving the page.
+- **Rhythm lifecycle & import parity:** hiding, pausing or detaching the window stops active Rhythm playback alongside Practice and Tuner; `.rhythm.json` presets are now accepted consistently via File Chooser (`Ctrl+O`), Paste (`Ctrl+V` / `file://`), Drag & Drop, and CLI arguments (along with `--last` and `file://` URI decoding).
+- **Security & WCAG contrast hardening:**
+  - Rust mixer reads sibling `analysis.json` with `O_NOFOLLOW | O_NONBLOCK`, regular-file check, and a 64 MiB cap (rejecting symlinks and FIFOs).
+  - GTK3 clipboard fallback caps reads at 4 MiB; XDG portal URI opener enforces length ≤ 4096, non-empty authority/host, and rejects ASCII control/whitespace characters.
+  - Added exact WCAG `onColor(bg)` contrast selection across `ColorScheme` (`onPrimary`, `onSecondary`, `onTertiary`, `onError`), enforced `3.0:1` minimum contrast on `scheme.primary` against background, and replaced hardcoded white foregrounds on theme-colored surfaces in Tuner and Rhythm.
+- **Help, About & README parity:** added the animated Tuner card and Tuner keyboard shortcuts (`1`–`6`, `Space`, `R`) to Help, updated Settings › About › Your data (`rhythms/`, optional web packs, local-only Tuner mic), and updated README.md and all 8 interface languages.
+
 ## 1.6.5 (2026-11-30)
 
 The three Lows left by the 1.6.4 review.

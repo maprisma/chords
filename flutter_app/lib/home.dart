@@ -60,7 +60,7 @@ class ChordsHomeState extends State<ChordsHome> {
   /// Esc's side page: anything but the library.
   bool get hasSidePage => section != Section.library;
 
-  /// Esc / Back: the editor closes first, then a chord preview, then back to the library.
+  /// Esc / Back: the editor closes first, then a chord preview or auto-scroll, then back to the library.
   void back() => setState(() {
     if (section == Section.sheet && model.editing) {
       model.setEditing(false);
@@ -68,6 +68,10 @@ class ChordsHomeState extends State<ChordsHome> {
     }
     if (section == Section.sheet && model.previewChord != null) {
       model.setPreviewChord(null);
+      return;
+    }
+    if (section == Section.sheet && model.sheetAutoScrolling) {
+      model.setSheetAutoScrolling(false);
       return;
     }
     if (section == Section.practice) unawaited(model.practice?.pause());
@@ -80,6 +84,7 @@ class ChordsHomeState extends State<ChordsHome> {
   void resetForClose() {
     // an open editor saves its text now (the window may end before another frame)
     if (model.editing) model.setEditing(false);
+    if (model.sheetAutoScrolling) model.setSheetAutoScrolling(false);
     unawaited(model.practice?.hold());
     unawaited(model.stopTunerSession());
     unawaited(model.stopRhythmSession());
@@ -90,6 +95,9 @@ class ChordsHomeState extends State<ChordsHome> {
     if ((s == Section.sheet || s == Section.practice) && !model.hasSong) return;
     if (s == Section.help) _helpShortcuts = 0;
     setState(() {
+      if (section == Section.sheet && s != Section.sheet && model.sheetAutoScrolling) {
+        model.setSheetAutoScrolling(false);
+      }
       if (section == Section.practice && s != Section.practice) unawaited(model.practice?.pause());
       if (section == Section.tuner && s != Section.tuner) unawaited(model.stopTunerSession());
       if (section == Section.rhythm && s != Section.rhythm) unawaited(model.stopRhythmSession());
@@ -123,8 +131,21 @@ class ChordsHomeState extends State<ChordsHome> {
 
   bool _choosing = false;
 
-  /// "Open audio file…" / Ctrl+O: the desktop's file chooser (audio files and chord sheets),
-  /// starting in ~/Music; the file is imported as a dropped one.
+  /// Reads a local `.rhythm.json` (or valid rhythm `.json`) file without following symlinks.
+  /// Returns the JSON text when the file contains at least one valid rhythm preset, else `null`.
+  String? _readRhythmFile(String path) {
+    final low = path.toLowerCase();
+    if (!low.endsWith('.rhythm.json') && !low.endsWith('.json')) return null;
+    try {
+      final raw = readRegularNoFollow(path, maxBytes: 512 * 1024);
+      return parseRhythmImportJson(raw).isEmpty ? null : raw;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// "Open audio file…" / Ctrl+O: the desktop's file chooser (audio files, chord sheets and
+  /// rhythm presets), starting in ~/Music; the file is imported as a dropped one.
   Future<void> chooseAudioFile() async {
     if (model.busy) {
       model.notice(tr('An import is running; wait for it or cancel it.'));
@@ -142,10 +163,16 @@ class ChordsHomeState extends State<ChordsHome> {
         filters: [
           (name: tr('Audio files'), patterns: globs(audioExtensions)),
           (name: tr('Chord sheets'), patterns: globs(sheetExtensions)),
+          (name: tr('Rhythm presets'), patterns: const ['*.rhythm.json', '*.RHYTHM.JSON']),
         ],
         folder: music != null && Directory(music).existsSync() ? music : null,
       );
       if (path == null || !mounted) return;
+      final rhythmRaw = _readRhythmFile(path);
+      if (rhythmRaw != null) {
+        await _importDroppedRhythm(rhythmRaw);
+        return;
+      }
       if (model.busy) {
         model.notice(tr('An import is running; wait for it or cancel it.'));
         return;
@@ -175,11 +202,12 @@ class ChordsHomeState extends State<ChordsHome> {
   Section? pendingPage;
   int _launches = 0;
 
-  /// The words of a start: `--page <name>`, `--song <library id>`, a file or a YouTube link.
+  /// The words of a start: `--page <name>`, `--song <library id>`, `--last`, a file (audio,
+  /// chord sheet, `.rhythm.json`, or `file://` URI) or a YouTube link.
   void openWords(List<String> words) {
     Section? page;
     String? song;
-    final imports = <Future<void> Function()>[];
+    final imports = <({bool rhythm, Future<void> Function() run})>[];
     for (var i = 0; i < words.length; i++) {
       final w = words[i];
       if (w == '--page' && i + 1 < words.length) {
@@ -189,11 +217,22 @@ class ChordsHomeState extends State<ChordsHome> {
         // a song of the library (an id it doesn't know does nothing)
         song = model.library.get(words[i + 1]) == null ? song : words[i + 1];
         i++;
+      } else if (w == '--last') {
+        final recent = model.library.list(sort: LibrarySort.lastPlayedDesc).firstOrNull;
+        if (recent != null) song = recent.id;
       } else if (extractYouTubeVideoId(w) != null) {
-        imports.add(() => model.importUrl(w));
-      } else if (!w.startsWith('-') && File(w).existsSync()) {
-        final path = File(w).absolute.path;
-        imports.add(() => model.importFile(path));
+        imports.add((rhythm: false, run: () => model.importUrl(w)));
+      } else {
+        final decoded = w.startsWith('file:') ? filePath(w) : (!w.startsWith('-') ? w : null);
+        if (decoded != null && File(decoded).existsSync()) {
+          final path = File(decoded).absolute.path;
+          final rhythmRaw = _readRhythmFile(path);
+          if (rhythmRaw != null) {
+            imports.add((rhythm: true, run: () => _importDroppedRhythm(rhythmRaw)));
+          } else {
+            imports.add((rhythm: false, run: () => model.importFile(path)));
+          }
+        }
       }
     }
     if (imports.isEmpty) {
@@ -214,10 +253,16 @@ class ChordsHomeState extends State<ChordsHome> {
       if (page != null) open(page);
       return;
     }
+    final first = imports.first;
+    if (first.rhythm) {
+      if (imports.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      unawaited(first.run());
+      return;
+    }
     if (page != null && page != Section.sheet && page != Section.practice) open(page);
     // one import at a time (as a drop); another import running refuses it and keeps its page
     if (model.busy) {
-      unawaited(imports.first());
+      unawaited(first.run());
       return;
     }
     if (imports.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
@@ -226,7 +271,7 @@ class ChordsHomeState extends State<ChordsHome> {
     final launch = ++_launches;
     pendingPage = page == Section.sheet || page == Section.practice ? page : null;
     unawaited(
-      imports.first().whenComplete(() {
+      first.run().whenComplete(() {
         if (_launches == launch) pendingPage = null;
       }),
     );
@@ -361,12 +406,16 @@ class ChordsHomeState extends State<ChordsHome> {
         return;
       }
       if (paths.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
+      final rhythmRaw = _readRhythmFile(paths.first);
+      if (rhythmRaw != null) return _importDroppedRhythm(rhythmRaw);
       _showProgressPage();
       return model.importFile(paths.first);
     }
     if (lines.length == 1 && (t.startsWith('/') || t.startsWith('~/'))) {
       final home = Platform.environment['HOME'];
       final path = (t.startsWith('~/') && home != null && home.isNotEmpty) ? '$home${t.substring(1)}' : t;
+      final rhythmRaw = _readRhythmFile(path);
+      if (rhythmRaw != null) return _importDroppedRhythm(rhythmRaw);
       _showProgressPage();
       return model.importFile(path);
     }
@@ -409,19 +458,10 @@ class ChordsHomeState extends State<ChordsHome> {
     }
     if (local.isNotEmpty) {
       // Rhythm preset JSON files import directly into the Rhythm Library.
-      final first = local.first;
-      if (first.toLowerCase().endsWith('.rhythm.json') || first.toLowerCase().endsWith('.json')) {
-        String? raw;
-        try {
-          raw = readRegularNoFollow(first, maxBytes: 512 * 1024);
-          if (parseRhythmImportJson(raw).isEmpty) raw = null;
-        } on Object {
-          raw = null; // not a rhythm file: fall through to normal file import
-        }
-        if (raw != null) {
-          unawaited(_importDroppedRhythm(raw));
-          return;
-        }
+      final rhythmRaw = _readRhythmFile(local.first);
+      if (rhythmRaw != null) {
+        unawaited(_importDroppedRhythm(rhythmRaw));
+        return;
       }
       // the note first, so a refusal (not audio, busy) is the message that stays
       if (local.length > 1) model.notice(tr('One file at a time: the first one is imported.'));
@@ -475,6 +515,7 @@ class ChordsHomeState extends State<ChordsHome> {
       key: const ValueKey('tuner-page'),
       model: model,
       noteNames: widget.settings['note_names'] as String? ?? 'letters',
+      onBack: back,
     ),
     Section.rhythm => RhythmPage(
       key: const ValueKey('rhythm-page'),

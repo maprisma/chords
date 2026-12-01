@@ -144,11 +144,12 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
-    // hidden (Esc, the bar's --toggle) or gone: the practice and tuner stop
+    // hidden (Esc, the bar's --toggle) or gone: practice, tuner and rhythm stop
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       model.windowHidden = true;
       unawaited(model.practice?.hold());
       unawaited(model.stopTunerSession());
+      unawaited(model.stopRhythmSession());
     }
     // away: the focus went elsewhere (a terminal with the CLI, the Python app) or the window hid
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {

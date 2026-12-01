@@ -224,7 +224,7 @@ class ChordsSettingsPage extends StatelessWidget {
                   SettingsItem(title: tr('Maprisma Chords'), description: tr('Turns a song into an easy chord sheet with multi-instrument solos and notation, in the Maprisma family.')),
                   SettingsItem(
                     title: tr('Your data'),
-                    description: tr('Songs: ~/.local/share/maprisma-chords/library (only you can read it); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; with Ask AI on, your request goes to the AI helper you chose in Settings › AI, and only when you press Ask (or Enter in the question field).'),
+                    description: tr('Songs: ~/.local/share/maprisma-chords/library; rhythms: ~/.local/share/maprisma-chords/rhythms (both private to your user); settings: ~/.config/maprisma-chords; exports: ~/Documents/Maprisma Chords. What leaves this PC: a YouTube link you paste is fetched from YouTube; an optional rhythm-pack URL you enter in Rhythm › Web Packs & Import is downloaded over HTTPS from public addresses only; with Ask AI on, your request goes to the AI helper you chose in Settings › AI when you press Ask. The Tuner microphone runs locally in memory and is never recorded or saved.'),
                   ),
                 ],
               ),

@@ -365,7 +365,7 @@ class _RhythmPageState extends State<RhythmPage> with SingleTickerProviderStateM
                 key: const ValueKey('rhythm-play-btn'),
                 onPressed: m.rhythmBusy ? null : () => unawaited(m.toggleRhythm()),
                 style: m.rhythmPlaying
-                    ? FilledButton.styleFrom(backgroundColor: marks.running, foregroundColor: Colors.white)
+                    ? FilledButton.styleFrom(backgroundColor: marks.running, foregroundColor: onColor(marks.running))
                     : null,
                 icon: m.rhythmBusy
                     ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
@@ -1311,11 +1311,12 @@ class _RhythmPageState extends State<RhythmPage> with SingleTickerProviderStateM
     final isBeat = inBar % preset.subdivision == 0;
     final label = _stepHeaderLabel(index, preset);
 
+    final activeBg = isDownbeat ? marks.update : marks.running;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 1.5),
       decoration: BoxDecoration(
         color: isActive
-            ? (isDownbeat ? marks.update : marks.running)
+            ? activeBg
             : (isDownbeat ? scheme.primary.withValues(alpha: 0.14) : Colors.transparent),
         borderRadius: BorderRadius.circular(5),
       ),
@@ -1325,7 +1326,7 @@ class _RhythmPageState extends State<RhythmPage> with SingleTickerProviderStateM
         style: text.labelSmall?.copyWith(
           fontWeight: isActive || isBeat ? FontWeight.w800 : FontWeight.w500,
           color: isActive
-              ? Colors.white
+              ? onColor(activeBg)
               : (isDownbeat ? scheme.primary : (isBeat ? scheme.onSurface : scheme.onSurfaceVariant)),
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
@@ -1411,7 +1412,9 @@ class _RhythmPageState extends State<RhythmPage> with SingleTickerProviderStateM
                     padText,
                     style: text.labelSmall?.copyWith(
                       fontWeight: FontWeight.w800,
-                      color: active ? Colors.white.withValues(alpha: muted ? 0.5 : 1.0) : scheme.onSurfaceVariant,
+                      color: active
+                          ? onColor(Color.alphaBlend(fill, scheme.surfaceContainerLow)).withValues(alpha: muted ? 0.65 : 1.0)
+                          : scheme.onSurfaceVariant,
                     ),
                   ),
           ),

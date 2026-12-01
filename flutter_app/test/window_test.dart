@@ -157,8 +157,11 @@ void main() {
   testWidgets('the window follows a light desktop palette too', (tester) async {
     await openWindow(tester, look: lightLook);
     final ctx = tester.element(find.byKey(const ValueKey('sidebar')));
+    final s = Theme.of(ctx).colorScheme;
     expect(Theme.of(ctx).brightness, Brightness.light);
-    expect(Theme.of(ctx).colorScheme.primary, const Color(0xff3daee9));
+    // Light Breeze blue (#3daee9 on #eff0f1) is darkened just enough to reach WCAG 3.0:1 UI contrast.
+    expect(s.primary, readableAccent(const Color(0xff3daee9), const [Color(0xffeff0f1)], const Color(0xff232627), minimum: 3.0));
+    expect(contrastRatio(s.primary, s.surface), greaterThanOrEqualTo(3.0));
   });
 
   testWidgets('Note capture setting defaults to max, validates values, and refreshes open song on change', (tester) async {

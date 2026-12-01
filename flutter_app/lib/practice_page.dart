@@ -135,6 +135,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
     // one bar of the song's beats at the speed played
     final beat = (p.beatLength / max(.05, p.speed)).clamp(.2, 2.0);
     setState(() => countBeat = 1);
+    unawaited(widget.model.previewCountInBeat(1));
     _countTimer = Timer.periodic(Duration(milliseconds: (beat * 1000).round()), (t) {
       // another song, a hidden window or a player that started otherwise: no play afterwards
       if (!mounted || c != p || p.playing || widget.model.windowHidden) {
@@ -147,6 +148,7 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
         return;
       }
       setState(() => countBeat++);
+      unawaited(widget.model.previewCountInBeat(countBeat));
     });
   }
 

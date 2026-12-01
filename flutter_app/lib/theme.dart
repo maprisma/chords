@@ -69,6 +69,11 @@ double contrastRatio(Color a, Color b) {
   return (max(la, lb) + .05) / (min(la, lb) + .05);
 }
 
+/// High-contrast foreground colour (`Colors.black` or `Colors.white`) for [bg] using exact WCAG
+/// contrast comparison (luminance crossover at ~0.179).
+Color onColor(Color bg) =>
+    contrastRatio(bg, Colors.black) >= contrastRatio(bg, Colors.white) ? Colors.black : Colors.white;
+
 /// [accent] moved toward [foreground] until it reaches [minimum] contrast on every one of
 /// [backgrounds] (unchanged when it already does).
 Color readableAccent(Color accent, List<Color> backgrounds, Color foreground, {double minimum = 4.5}) {
@@ -131,13 +136,14 @@ ThemeData appTheme(Brightness platform, Map colors, double radius, {Map? fonts, 
   if (background != null) {
     final foreground = hexColor(effectiveColors, 'foreground') ?? scheme.onSurface;
     Color step(double amount) => Color.lerp(background, foreground, amount)!;
+    final rawPrimary = hexColor(effectiveColors, 'accent') ?? scheme.primary;
+    final primary = readableAccent(rawPrimary, [background], foreground, minimum: 3.0);
+    final error = hexColor(effectiveColors, 'red') ?? scheme.error;
     scheme = scheme.copyWith(
-      primary: hexColor(effectiveColors, 'accent') ?? scheme.primary,
-      // Text on the accent: black on a light accent, white on a dark one.
-      onPrimary: switch (hexColor(effectiveColors, 'accent')) {
-        final accent? => accent.computeLuminance() > .4 ? Colors.black : Colors.white,
-        null => scheme.onPrimary,
-      },
+      primary: primary,
+      onPrimary: onColor(primary),
+      onSecondary: onColor(scheme.secondary),
+      onTertiary: onColor(scheme.tertiary),
       surface: background,
       onSurface: foreground,
       onSurfaceVariant: hexColor(effectiveColors, 'muted') == null
@@ -150,7 +156,17 @@ ThemeData appTheme(Brightness platform, Map colors, double radius, {Map? fonts, 
       surfaceContainerHighest: step(.14),
       outlineVariant: step(.18),
       secondaryContainer: hexColor(effectiveColors, 'selection') ?? step(.2),
-      error: hexColor(effectiveColors, 'red') ?? scheme.error,
+      error: error,
+      onError: onColor(error),
+    );
+  } else {
+    final primary = readableAccent(scheme.primary, [scheme.surface], scheme.onSurface, minimum: 3.0);
+    scheme = scheme.copyWith(
+      primary: primary,
+      onPrimary: onColor(primary),
+      onSecondary: onColor(scheme.secondary),
+      onTertiary: onColor(scheme.tertiary),
+      onError: onColor(scheme.error),
     );
   }
   final sizes = Corners(radius);

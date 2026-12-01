@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:math' show max;
 
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:maprisma_ui/window.dart' show EscFallback;
 
 import 'app_look.dart';
@@ -30,12 +33,18 @@ class SheetPage extends StatefulWidget {
   State<SheetPage> createState() => _SheetPageState();
 }
 
-class _SheetPageState extends State<SheetPage> {
+class _SheetPageState extends State<SheetPage> with SingleTickerProviderStateMixin {
   ChordsModel get model => widget.model;
   final editor = TextEditingController();
+  final _sheetScroll = ScrollController();
   Song? preview;
   Timer? _debounce;
+  Ticker? _scrollTicker;
+  Duration _lastScrollTick = Duration.zero;
+  int _autoScrollSpeed = 1; // 0 = Slow, 1 = Medium, 2 = Fast
   bool _dirty = false, _wasEditing = false;
+
+  static const _scrollSpeedPxPerSec = <double>[18.0, 36.0, 64.0];
 
   /// The song the editor's text belongs to (another one may be opened meanwhile).
   String? _editingId;
@@ -51,13 +60,19 @@ class _SheetPageState extends State<SheetPage> {
     super.initState();
     model.addListener(_changed);
     EscFallback.menus.add(aiMenu);
+    _scrollTicker = createTicker(_onAutoScrollTick);
     if (model.editing) _startEditing();
+    _syncAutoScrollTicker();
   }
 
   @override
   void dispose() {
     model.removeListener(_changed);
     EscFallback.menus.remove(aiMenu);
+    _scrollTicker?.dispose();
+    if (model.sheetAutoScrolling) {
+      model.sheetAutoScrolling = false;
+    }
     // leaving by the sidebar with the editor open: the draft is saved, after this frame (the
     // tree is locked now and saving updates the pages)
     if (_dirty) {
@@ -66,8 +81,49 @@ class _SheetPageState extends State<SheetPage> {
       WidgetsBinding.instance.addPostFrameCallback((_) => m.saveText(text, id: id));
     }
     _debounce?.cancel();
+    _sheetScroll.dispose();
     editor.dispose();
     super.dispose();
+  }
+
+  void _syncAutoScrollTicker() {
+    final t = _scrollTicker;
+    if (t == null) return;
+    final want = model.sheetAutoScrolling && !model.editing;
+    if (want) {
+      if (!t.isActive) {
+        _lastScrollTick = Duration.zero;
+        t.start();
+      }
+    } else if (t.isActive) {
+      t.stop();
+    }
+  }
+
+  void _onAutoScrollTick(Duration elapsed) {
+    if (!mounted || !model.sheetAutoScrolling || model.editing) {
+      _scrollTicker?.stop();
+      return;
+    }
+    final dt = _lastScrollTick == Duration.zero
+        ? 0.016
+        : ((elapsed - _lastScrollTick).inMicroseconds / 1e6).clamp(0.001, 0.1);
+    _lastScrollTick = elapsed;
+    if (!_sheetScroll.hasClients) return;
+    final pos = _sheetScroll.position;
+    if (pos.maxScrollExtent <= 0 || pos.pixels >= pos.maxScrollExtent - 0.5) {
+      model.setSheetAutoScrolling(false);
+      return;
+    }
+    final next = (pos.pixels + _scrollSpeedPxPerSec[_autoScrollSpeed] * dt).clamp(0.0, pos.maxScrollExtent);
+    _sheetScroll.jumpTo(next);
+    if (next >= pos.maxScrollExtent - 0.5) {
+      model.setSheetAutoScrolling(false);
+    }
+  }
+
+  void _stopAutoScroll() {
+    if (model.sheetAutoScrolling) model.setSheetAutoScrolling(false);
   }
 
   void _changed() {
@@ -82,6 +138,7 @@ class _SheetPageState extends State<SheetPage> {
       _saveIfDirty();
       _wasEditing = false;
     }
+    _syncAutoScrollTicker();
   }
 
   void _startEditing() {
@@ -180,8 +237,10 @@ class _SheetPageState extends State<SheetPage> {
             noteNames: noteNames,
             leftHanded: leftHanded,
             capo: sheet.capo,
+            a4Hz: model.tunerA4Hz.toDouble(),
             chordMode: model.chordDiagramMode,
             onChordMode: model.setChordDiagramMode,
+            onHearChord: (freqs) => unawaited(model.previewChordFreqs(freqs)),
             onClose: () => model.setPreviewChord(null),
             onAskAi: widget.onAskAi == null || !model.aiPossible
                 ? null
@@ -275,6 +334,61 @@ class _SheetPageState extends State<SheetPage> {
             ),
           if (model.base?.tempo != null) TempoChoice(model: model),
           TimeSignatureChoice(model: model),
+          if (!model.editing) ...[
+            Tooltip(
+              message: tr('Smoothly scroll the sheet hands-free (stops on manual scroll or Esc).'),
+              child: FilterChip(
+                key: const ValueKey('sheet-autoscroll'),
+                avatar: Icon(model.sheetAutoScrolling ? Icons.pause_rounded : Icons.south_rounded, size: 16),
+                label: Text(tr('Auto-scroll')),
+                selected: model.sheetAutoScrolling,
+                onSelected: (v) {
+                  model.setSheetAutoScrolling(v);
+                  _syncAutoScrollTicker();
+                },
+              ),
+            ),
+            Tooltip(
+              message: tr('Auto-scroll speed'),
+              child: PopupMenuButton<int>(
+                key: const ValueKey('sheet-autoscroll-speed'),
+                tooltip: '',
+                onSelected: (v) => setState(() => _autoScrollSpeed = v),
+                itemBuilder: (context) {
+                  final labels = [tr('Slow'), tr('Medium'), tr('Fast')];
+                  final scheme = Theme.of(context).colorScheme;
+                  return [
+                    for (var i = 0; i < labels.length; i++)
+                      PopupMenuItem<int>(
+                        value: i,
+                        child: Row(
+                          children: [
+                            Icon(
+                              _autoScrollSpeed == i ? Icons.check : Icons.speed_rounded,
+                              size: 16,
+                              color: _autoScrollSpeed == i ? scheme.primary : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: AppSpace.sm),
+                            Text(labels[i]),
+                          ],
+                        ),
+                      ),
+                  ];
+                },
+                child: Chip(
+                  avatar: Icon(
+                    Icons.speed_rounded,
+                    size: 16,
+                    color: model.sheetAutoScrolling
+                        ? Theme.of(context).colorScheme.primary
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  label: Text([tr('Slow'), tr('Medium'), tr('Fast')][_autoScrollSpeed]),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ),
+          ],
           if (sheet.capo > 0 && sheet.soundingKey != null)
             Text(trf('Capo {0}: you play these shapes, it sounds in {1}.', [sheet.capo, keyName(sheet.soundingKey, noteNames)]), style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ],
@@ -363,10 +477,24 @@ class _SheetPageState extends State<SheetPage> {
 
   Widget _sheetView(BuildContext context, Song played) {
     final distinct = played.distinctChords;
-    return ListView(
-      key: const ValueKey('sheet-scroll'),
-      padding: const EdgeInsets.all(AppSpace.lg),
-      children: [
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is PointerScrollEvent && model.sheetAutoScrolling) {
+          _stopAutoScroll();
+        }
+      },
+      child: NotificationListener<UserScrollNotification>(
+        onNotification: (n) {
+          if (n.direction != ScrollDirection.idle && model.sheetAutoScrolling) {
+            _stopAutoScroll();
+          }
+          return false;
+        },
+        child: ListView(
+          key: const ValueKey('sheet-scroll'),
+          controller: _sheetScroll,
+          padding: const EdgeInsets.all(AppSpace.lg),
+          children: [
         if (distinct.isNotEmpty)
           _SheetCard(
             key: const ValueKey('sheet-diagrams-card'),
@@ -425,7 +553,9 @@ class _SheetPageState extends State<SheetPage> {
           ),
         ],
         SoloTabsView(model: model),
-      ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -983,6 +1113,56 @@ class _SheetCard extends StatelessWidget {
   }
 }
 
+/// Computes sounding frequencies (Hz) for auditioning [chord] in [mode] (`'guitar'`, `'piano'`,
+/// or `'bass'`), respecting [capo], [preferOpen] voicing, and concert pitch [a4Hz].
+///
+/// Since [chord] on the Sheet is the *played* chord shape (already transposed by the sheet's
+/// transpose setting and shifted down by [capo]), adding [capo] semitones produces the exact
+/// sounding pitch.
+List<double> chordPreviewFrequencies(
+  Chord chord, {
+  required String mode,
+  int capo = 0,
+  bool preferOpen = true,
+  double a4Hz = defaultTunerA4Hz,
+}) {
+  const guitarOpenMidi = [40, 45, 50, 55, 59, 64]; // E2 A2 D3 G3 B3 E4
+  const bassOpenMidi = [28, 33, 38, 43]; // E1 A1 D2 G2
+  final freqs = <double>[];
+  if (mode == 'piano') {
+    for (final k in pianoKeysForChord(chord)) {
+      final hz = midiToHz(48 + k + capo, a4Hz: a4Hz);
+      if (hz >= 25.0 && hz <= 2000.0) freqs.add(hz);
+    }
+  } else if (mode == 'bass') {
+    final bass = bassShapeForChord(chord);
+    for (var s = 0; s < bassOpenMidi.length && s < bass.frets.length; s++) {
+      final f = bass.frets[s];
+      if (f < 0) continue;
+      final hz = midiToHz(bassOpenMidi[s] + f + capo, a4Hz: a4Hz);
+      if (hz >= 25.0 && hz <= 2000.0) freqs.add(hz);
+    }
+  } else {
+    final shape = GuitarShapes.shapeFor(chord, preferOpen: preferOpen) ??
+        GuitarShapes.shapeFor(chord, preferOpen: !preferOpen);
+    if (shape != null) {
+      for (var s = 0; s < guitarOpenMidi.length && s < shape.frets.length; s++) {
+        final f = shape.frets[s];
+        if (f < 0) continue;
+        final hz = midiToHz(guitarOpenMidi[s] + f + capo, a4Hz: a4Hz);
+        if (hz >= 25.0 && hz <= 2000.0) freqs.add(hz);
+      }
+    }
+    if (freqs.isEmpty) {
+      for (final k in pianoKeysForChord(chord)) {
+        final hz = midiToHz(48 + k + capo, a4Hz: a4Hz);
+        if (hz >= 25.0 && hz <= 2000.0) freqs.add(hz);
+      }
+    }
+  }
+  return freqs.take(6).toList();
+}
+
 /// Pinned chord voicing / fingering preview (Guitar fretboard or Piano keys) shown when clicking
 /// any chord on the Sheet page.
 class _GuitarHandlingPreview extends StatefulWidget {
@@ -992,9 +1172,11 @@ class _GuitarHandlingPreview extends StatefulWidget {
     required this.noteNames,
     required this.leftHanded,
     required this.capo,
+    required this.a4Hz,
     required this.chordMode,
     required this.onChordMode,
     required this.onClose,
+    this.onHearChord,
     this.onAskAi,
   });
 
@@ -1002,9 +1184,11 @@ class _GuitarHandlingPreview extends StatefulWidget {
   final NoteNaming noteNames;
   final bool leftHanded;
   final int capo;
+  final double a4Hz;
   final String chordMode;
   final ValueChanged<String> onChordMode;
   final VoidCallback onClose;
+  final ValueChanged<List<double>>? onHearChord;
   final ValueChanged<String>? onAskAi;
 
   @override
@@ -1094,6 +1278,23 @@ class _GuitarHandlingPreviewState extends State<_GuitarHandlingPreview> {
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Text(name, style: text.titleLarge?.copyWith(color: accentText(context), fontWeight: FontWeight.w700)),
+                                  if (widget.onHearChord != null)
+                                    IconButton.filledTonal(
+                                      key: const ValueKey('chord-preview-play'),
+                                      tooltip: tr('Hear this chord'),
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () {
+                                        final freqs = chordPreviewFrequencies(
+                                          widget.chord,
+                                          mode: widget.chordMode,
+                                          capo: widget.capo,
+                                          preferOpen: _preferOpen,
+                                          a4Hz: widget.a4Hz,
+                                        );
+                                        if (freqs.isNotEmpty) widget.onHearChord!(freqs);
+                                      },
+                                      icon: const Icon(Icons.volume_up_rounded, size: 18),
+                                    ),
                                   SegmentedButton<String>(
                                     key: const ValueKey('preview-mode-toggle'),
                                     showSelectedIcon: false,

@@ -16,10 +16,11 @@ import 'theme.dart';
 import 'tuner_painter.dart';
 
 class TunerPage extends StatefulWidget {
-  const TunerPage({super.key, required this.model, required this.noteNames});
+  const TunerPage({super.key, required this.model, required this.noteNames, this.onBack});
 
   final ChordsModel model;
   final String noteNames;
+  final VoidCallback? onBack;
 
   @override
   State<TunerPage> createState() => _TunerPageState();
@@ -77,6 +78,12 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     if (!m.tunerListening || m.tunerSuppressMic || ev == null || !ev.voiced || ev.hz == null) {
       return null;
     }
+    if (m.tunerChromatic) {
+      return matchChromatic(
+        hz: ev.hz!,
+        a4Hz: m.tunerA4Hz.toDouble(),
+      );
+    }
     return matchPresetString(
       hz: ev.hz!,
       preset: m.tunerPreset,
@@ -97,14 +104,14 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
 
     if (match != null) {
       _anim.voiced = true;
-      _anim.activeString = match.string.index;
+      _anim.activeString = match.isChromatic ? null : match.string.index;
       _anim.direction = match.direction;
       _targetCents = match.gaugeCents;
       if (_reducedMotion || _isTest) {
         _anim.needleCents = _targetCents;
         _anim.lockGlow = match.inTune ? 1.0 : 0.0;
         _anim.amplitude = 0.7;
-        if (match.inTune) {
+        if (match.inTune && !match.isChromatic) {
           final idx = match.string.index;
           if (_reducedHoldIdx != idx) {
             _cancelReducedHold();
@@ -112,7 +119,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
             _reducedHoldTimer = Timer(const Duration(milliseconds: 350), () {
               if (!mounted) return;
               final cur = _currentMatch();
-              if (cur != null && cur.inTune && cur.string.index == idx) {
+              if (cur != null && cur.inTune && !cur.isChromatic && cur.string.index == idx) {
                 m.markTunerStringTuned(idx);
               }
             });
@@ -186,6 +193,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     final waveSpeed = switch (m.tunerInstrument) {
       TunerInstrument.bass => 20.0,
       TunerInstrument.guitar => 28.0,
+      TunerInstrument.ukulele => 32.0,
       TunerInstrument.violin => 36.0,
     };
     _anim.phase = (_anim.phase + dt * waveSpeed) % (math.pi * 200);
@@ -256,10 +264,11 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     TunerInstrument.guitar => tr('Guitar'),
     TunerInstrument.violin => tr('Violin'),
     TunerInstrument.bass => tr('Bass'),
+    TunerInstrument.ukulele => tr('Ukulele'),
   };
 
   String _presetLabel(TuningPreset preset) => switch (preset.id) {
-    'guitar_standard' || 'violin_standard' => tr('Standard'),
+    'guitar_standard' || 'violin_standard' || 'ukulele_standard' => tr('Standard'),
     'guitar_drop_d' => tr('Drop D'),
     'guitar_eb' => tr('Half-step down (Eb)'),
     'guitar_open_g' => tr('Open G'),
@@ -270,6 +279,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     'bass_drop_d_4' => tr('Drop D (4-string)'),
     'bass_eb_4' => tr('Half-step down (4-string)'),
     'bass_standard_5' => tr('Standard (5-string)'),
+    'ukulele_low_g' => tr('Low-G'),
     _ => preset.name,
   };
 
@@ -277,12 +287,14 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     TunerInstrument.guitar => Icons.music_note_rounded,
     TunerInstrument.violin => Icons.audiotrack_rounded,
     TunerInstrument.bass => Icons.waves_rounded,
+    TunerInstrument.ukulele => Icons.queue_music_rounded,
   };
 
   String _instrumentHint(TunerInstrument inst) => switch (inst) {
     TunerInstrument.guitar => tr('Pluck an open string or tap any tuning peg to hear its reference tone.'),
     TunerInstrument.violin => tr('Bow an open string steadily or tap any wooden peg to hear its reference tone.'),
     TunerInstrument.bass => tr('Pluck a bass string cleanly near the neck or tap any cloverleaf key for its tone.'),
+    TunerInstrument.ukulele => tr('Pluck an open ukulele string or tap any tuning peg to hear its reference tone.'),
   };
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent e) {
@@ -337,8 +349,12 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
         children: [
             WindowHeader(
               title: tr('Tuner'),
-              subtitle: '${_instrumentLabel(m.tunerInstrument)} · ${_presetLabel(preset)} (${preset.summary(naming: _naming)})',
+              subtitle: m.tunerChromatic
+                  ? '${tr('Chromatic')} · ${trf('A4 = {0} Hz', [m.tunerA4Hz])}'
+                  : '${_instrumentLabel(m.tunerInstrument)} · ${_presetLabel(preset)} (${preset.summary(naming: _naming)})',
               tr: tr,
+              backKey: const ValueKey('tuner-back'),
+              onBack: widget.onBack,
               actions: [
                 if (m.tunerTunedStrings.isNotEmpty)
                   TextButton.icon(
@@ -351,7 +367,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
                   key: const ValueKey('tuner-listen-btn'),
                   onPressed: m.tunerBusy ? null : () => unawaited(m.toggleTuner()),
                   style: m.tunerListening
-                      ? FilledButton.styleFrom(backgroundColor: tunedColor, foregroundColor: Colors.white)
+                      ? FilledButton.styleFrom(backgroundColor: tunedColor, foregroundColor: onColor(tunedColor))
                       : null,
                   icon: m.tunerBusy
                       ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
@@ -748,9 +764,10 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     double fixedGaugeHeight = 150.0,
   }) {
     final preset = m.tunerPreset;
-    final activeIdx = match?.string.index ?? m.tunerPlayingString ?? m.tunerLockedString;
-    final activeString = activeIdx != null && activeIdx < preset.strings.length ? preset.strings[activeIdx] : null;
-    final targetHz = activeString?.hz(a4Hz: m.tunerA4Hz.toDouble());
+    final matchedIdx = (match != null && !match.isChromatic) ? match.string.index : null;
+    final activeIdx = matchedIdx ?? m.tunerPlayingString ?? m.tunerLockedString;
+    final activeString = activeIdx != null && activeIdx >= 0 && activeIdx < preset.strings.length ? preset.strings[activeIdx] : null;
+    final targetHz = match?.targetHz ?? activeString?.hz(a4Hz: m.tunerA4Hz.toDouble());
 
     final Color statusColor;
     final String statusText;
@@ -771,15 +788,19 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
       statusText = trf('Playing reference {0}', [activeString.label(naming: _naming)]);
     } else if (m.tunerListening) {
       statusColor = scheme.onSurfaceVariant;
-      statusText = tr('Listening — play an open string…');
+      statusText = m.tunerChromatic
+          ? tr('Listening (Chromatic) — play any note…')
+          : tr('Listening — play an open string…');
     } else {
       statusColor = scheme.onSurfaceVariant;
       statusText = tr('Tap a string to hear it, or press Listen (Mic).');
     }
 
-    final noteBig = activeString != null
-        ? activeString.label(naming: _naming)
-        : (match != null ? formatMidiNote(match.detectedMidi, naming: _naming) : '—');
+    final noteBig = (match != null && match.isChromatic)
+        ? formatMidiNote(match.detectedMidi, naming: _naming)
+        : (activeString != null
+            ? activeString.label(naming: _naming)
+            : (match != null ? formatMidiNote(match.detectedMidi, naming: _naming) : '—'));
     final hzLine = match != null
         ? '${match.hz.toStringAsFixed(1)} Hz  /  ${match.targetHz.toStringAsFixed(1)} Hz'
         : (targetHz != null ? '${targetHz.toStringAsFixed(1)} Hz' : trf('A4 = {0} Hz', [m.tunerA4Hz]));
@@ -926,9 +947,16 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
                         ChoiceChip(
                           key: const ValueKey('tuner-auto-chip'),
                           label: Text(tr('Auto')),
-                          selected: m.tunerLockedString == null,
+                          selected: !m.tunerChromatic && m.tunerLockedString == null,
                           visualDensity: VisualDensity.compact,
                           onSelected: (_) => m.setTunerLockedString(null),
+                        ),
+                        ChoiceChip(
+                          key: const ValueKey('tuner-chromatic-chip'),
+                          label: Text(tr('Chromatic')),
+                          selected: m.tunerChromatic,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (v) => m.setTunerChromatic(v),
                         ),
                         FilterChip(
                           key: const ValueKey('tuner-repeat-chip'),

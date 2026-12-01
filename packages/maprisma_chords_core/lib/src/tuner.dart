@@ -1,5 +1,5 @@
 /// Instrument tuner definitions, tuning presets, pitch math, and string matching
-/// for Guitar, Violin, and Bass.
+/// for Guitar, Violin, Bass, and Ukulele (plus Chromatic mode).
 library;
 
 import 'dart:math' as math;
@@ -18,12 +18,16 @@ const double inTuneToleranceCents = 4.0;
 enum TunerInstrument {
   guitar('guitar'),
   violin('violin'),
-  bass('bass');
+  bass('bass'),
+  ukulele('ukulele');
 
   const TunerInstrument(this.id);
 
-  /// Wire/settings identifier (`'guitar'`, `'violin'`, `'bass'`).
+  /// Wire/settings identifier (`'guitar'`, `'violin'`, `'bass'`, `'ukulele'`).
   final String id;
+
+  /// Engine synthesis voice passed to `play_tone` (`ukulele` reuses plucked `'guitar'`).
+  String get toneInstrument => this == TunerInstrument.ukulele ? 'guitar' : id;
 
   static TunerInstrument parse(String? raw) {
     for (final v in values) {
@@ -209,6 +213,20 @@ final List<TuningPreset> tunerPresets = List<TuningPreset>.unmodifiable([
     name: 'Standard (5-string)',
     midiNotes: const [23, 28, 33, 38, 43], // B0 E1 A1 D2 G2
   ),
+
+  // Ukulele (4-string: Standard High-G re-entrant & Low-G)
+  TuningPreset(
+    id: 'ukulele_standard',
+    instrument: TunerInstrument.ukulele,
+    name: 'Standard',
+    midiNotes: const [67, 60, 64, 69], // G4 C4 E4 A4
+  ),
+  TuningPreset(
+    id: 'ukulele_low_g',
+    instrument: TunerInstrument.ukulele,
+    name: 'Low-G',
+    midiNotes: const [55, 60, 64, 69], // G3 C4 E4 A4
+  ),
 ]);
 
 /// All presets belonging to [instrument].
@@ -261,7 +279,7 @@ String formatMidiNote(
   return '$name$oct';
 }
 
-/// Result of matching a detected frequency [hz] against a [TuningPreset].
+/// Result of matching a detected frequency [hz] against a [TuningPreset] or chromatic scale.
 final class TunerMatch {
   const TunerMatch({
     required this.string,
@@ -271,15 +289,17 @@ final class TunerMatch {
     required this.gaugeCents,
     required this.detectedMidi,
     required this.direction,
+    this.isChromatic = false,
   });
 
-  /// Matched open string (either the nearest string or the user-locked string).
+  /// Matched open string (either the nearest string, the user-locked string, or a synthetic
+  /// chromatic note when [isChromatic] is `true`).
   final TunerString string;
 
   /// Measured frequency in Hz.
   final double hz;
 
-  /// Target open-string frequency in Hz.
+  /// Target open-string (or nearest chromatic note) frequency in Hz.
   final double targetHz;
 
   /// Signed cents offset from [targetHz] (unclamped; e.g. `-120` = more than a semitone flat).
@@ -294,7 +314,45 @@ final class TunerMatch {
   /// Flat / in-tune / sharp verdict against [inTuneToleranceCents].
   final TunerDirection direction;
 
+  /// Whether this match was produced in Chromatic mode (not snapped to a preset string).
+  final bool isChromatic;
+
   bool get inTune => direction == TunerDirection.inTune;
+}
+
+/// Evaluates a detected pitch [hz] directly against the nearest chromatic MIDI note
+/// across the engine's full pitch range without snapping to preset strings.
+TunerMatch? matchChromatic({
+  required double hz,
+  double a4Hz = defaultTunerA4Hz,
+  bool preferFlat = false,
+}) {
+  if (!hz.isFinite || hz <= 0 || !a4Hz.isFinite || a4Hz <= 0) {
+    return null;
+  }
+  final detectedMidi = hzToMidiFloat(hz, a4Hz: a4Hz).round();
+  final targetHz = midiToHz(detectedMidi, a4Hz: a4Hz);
+  final cents = centsBetween(hz, targetHz);
+  final gaugeCents = cents.clamp(-50.0, 50.0);
+  final direction = cents.abs() <= inTuneToleranceCents
+      ? TunerDirection.inTune
+      : (cents < 0 ? TunerDirection.flat : TunerDirection.sharp);
+
+  return TunerMatch(
+    string: TunerString(
+      index: -1,
+      stringNumber: 0,
+      midi: detectedMidi,
+      preferFlat: preferFlat,
+    ),
+    hz: hz,
+    targetHz: targetHz,
+    cents: cents,
+    gaugeCents: gaugeCents,
+    detectedMidi: detectedMidi,
+    direction: direction,
+    isChromatic: true,
+  );
 }
 
 /// Matches a detected pitch [hz] to a string in [preset].
