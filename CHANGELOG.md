@@ -40,10 +40,13 @@ Release review (agy, round 2; Lows):
 - **YouTube search results:** a duration with a huge hour or minute count is skipped instead of overflowing
   (`engine/src/youtube.rs` → `parse_duration_text`).
 - The manual names all eight pages and Ctrl+1 … Ctrl+8, the rhythms folder and the rhythm-pack download.
-- Shared helper ids: `maprisma_core_kit` (`validSharedHelperId`) still caps the id saved in
-  `maprisma-ai/settings.json` at 161 characters while Chords saves up to 260; the fix is committed on the kit's
-  local branch `lows-0.3.1` and reaches Chords with the next kit release and a pin bump (this release still
-  pins kit v0.3.0).
+
+Shared code:
+
+- **maprisma-kit v0.3.1** (pinned): shared helper ids up to 260 characters (`validSharedHelperId`; Chords saves
+  up to 260), and the shared `maprisma-ai/settings.json` is read and written only as this account's file in this
+  account's folder (owner, one hard link, not group/other writable, no symlink, no trailing-slash or FIFO tricks;
+  lock, read and rename through the pinned folder); lock files never wait on a FIFO.
 
 ## 1.7.2 (2026-12-01)
 
