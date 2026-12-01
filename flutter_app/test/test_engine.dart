@@ -503,6 +503,9 @@ class FakeAnswers {
   final usedHelpers = <String>[];
   var _i = 0;
 
+  /// How often the helper list was checked (probed).
+  var stateCalls = 0;
+
   /// Set: the helper check waits for it (Ask AI stays "not known yet" until it completes).
   Completer<void>? statesGate;
 
@@ -510,6 +513,7 @@ class FakeAnswers {
     environment: env,
     helperOverride: helperOverride,
     statesOverride: () async {
+      stateCalls++;
       final gate = statesGate;
       if (gate != null) await gate.future;
       return helpers ??

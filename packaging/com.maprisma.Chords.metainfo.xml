@@ -22,7 +22,7 @@
   <releases>
     <release version="1.7.2" date="2026-12-01">
       <description>
-        <p>Review fixes: long local LLM helper ids are saved, the helper choice and Refresh rest while a question runs, and the Chromatic tuner ignores impossible readings.</p>
+        <p>Review fixes: long local LLM helper ids are saved, the helper choice and Refresh rest while a question runs, the tuner ignores impossible readings, and switching Ask AI off stops a running request.</p>
       </description>
     </release>
     <release version="1.7.1" date="2026-12-01"/>

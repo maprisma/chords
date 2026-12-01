@@ -2154,7 +2154,21 @@ class ChordsModel extends ChangeNotifier {
   /// Settings › AI changed (the switch, the helper, the hint): the pages follow.
   void aiSettingsChanged(String key) {
     if (key == 'ai_token_hint' && services.settings.read()['ai_token_hint'] != false) tokenHintClosed = false;
+    if (key == 'ai_enabled' && services.settings.read()['ai_enabled'] == false) _stopAiRequests();
     notifyListeners();
+  }
+
+  /// Ask AI was switched off: every running request stops and a late reply is dropped (no song
+  /// added, no tips saved, no answer under the "Ask AI is off" banner).
+  void _stopAiRequests() {
+    if (job?.stage == 'ai') unawaited(cancelImport());
+    if (askingAi || askingCoach) {
+      services.ai.cancel();
+      _aiSeq++;
+      _coachSeq++;
+      askingAi = false;
+      askingCoach = false;
+    }
   }
 
   /// One helper check at a time; a second caller joins the running one.

@@ -79,4 +79,78 @@ void main() {
     expect(refresh().onPressed, isNotNull);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('Settings › AI opened while a question runs does not re-probe the helpers (agy r1)', (tester) async {
+    final ai = FakeAnswers(const ['{"answer":"Hold it loosely.","tips":[]}'], delay: const Duration(milliseconds: 400));
+    final w = await openWindow(tester, ai: ai);
+    await tester.pumpAndSettle();
+    final home = w.state(tester).home.currentState!;
+    home.open(Section.askAi);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-category-chords')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ask-ai-field')), 'How do I hold a pick?');
+    await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(w.state(tester).model.aiBusy, isTrue);
+    final before = ai.stateCalls;
+
+    home.open(Section.settings);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('settings-ai-helper')), 250,
+        scrollable: find.byType(Scrollable).last);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(ai.stateCalls, before, reason: 'no helper check under a running question');
+
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Ask AI switched off while a question runs: the late answer is dropped (agy r1)', (tester) async {
+    final ai = FakeAnswers(const ['{"answer":"Use a light pick grip.","tips":[]}'], delay: const Duration(milliseconds: 400));
+    final w = await openWindow(tester, ai: ai);
+    await tester.pumpAndSettle();
+    final home = w.state(tester).home.currentState!;
+    final model = w.state(tester).model;
+    home.open(Section.askAi);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-category-chords')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ask-ai-field')), 'How do I hold a pick?');
+    await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(model.aiBusy, isTrue);
+
+    // what Settings › AI's switch does
+    w.services.settings.set('ai_enabled', false);
+    model.aiSettingsChanged('ai_enabled');
+    expect(model.aiBusy, isFalse);
+
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(model.coachAnswer, isNull);
+    expect(model.aiBusy, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Settings › AI lists a helper id only once (agy r1 Low)', (tester) async {
+    final ai = FakeAnswers(const [], helpers: const [
+      {'id': 'pi:a/b/c', 'name': 'pi · a/b/c', 'signed_in': true, 'installed': true, 'local': false},
+      {'id': 'pi:a/b/c', 'name': 'pi · a/b · c', 'signed_in': true, 'installed': true, 'local': false},
+      {'id': 'shared', 'name': 'odd', 'signed_in': true, 'installed': true, 'local': false},
+    ]);
+    final w = await openWindow(tester, ai: ai);
+    await tester.pumpAndSettle();
+    w.state(tester).home.currentState!.open(Section.settings);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('settings-ai-helper')), 250,
+        scrollable: find.byType(Scrollable).last);
+    await tester.pumpAndSettle();
+    final drop = tester.widget<DropdownButton<String>>(
+      find.descendant(of: find.byKey(const ValueKey('settings-ai-helper')), matching: find.byType(DropdownButton<String>)),
+    );
+    final values = [for (final i in drop.items!) i.value];
+    expect(values.toSet().length, values.length);
+    expect(tester.takeException(), isNull);
+  });
 }

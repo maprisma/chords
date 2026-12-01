@@ -10,8 +10,18 @@ Review fixes ported from the Chords plugin 1.4.2 (agy review):
 - **Settings › AI:** the AI agent & LLM drop-down and the Refresh button are greyed out while a question, a practice
   tip or the AI step of an import runs, as on the Ask AI page; the Ask AI page's Refresh button rests too
   (`flutter_app/lib/settings_page.dart`, `flutter_app/lib/ask_ai_page.dart`).
-- **Tuner:** Chromatic matching ignores readings and A4 values outside 1 Hz–100 kHz
-  (`packages/maprisma_chords_core/lib/src/tuner.dart` → `matchChromatic`).
+- **Tuner:** Chromatic and string matching, and the engine's tuner events, ignore readings and A4 values outside
+  1 Hz–100 kHz; the cents and MIDI maths uses log differences, so extreme values never overflow
+  (`packages/maprisma_chords_core/lib/src/tuner.dart` → `tunerHzInRange`, `matchChromatic`, `matchPresetString`,
+  `hzToMidiFloat`, `centsBetween`; `engine.dart` tuner events).
+
+Release review (agy):
+
+- **Settings › AI** opened while a question runs no longer re-checks agents and local LLM ports under it
+  (`settings_page.dart` → `_AiSettingsSectionState.initState`, `_refresh`).
+- **Ask AI switched off** while a request runs stops it: a late reply adds no song, saves no tips and shows no
+  answer under the "Ask AI is off" banner (`model.dart` → `aiSettingsChanged`, `_stopAiRequests`).
+- **Settings › AI** lists each helper id once (two `pi` models could map to the same id and break the drop-down).
 
 ## 1.7.1 (2026-12-01)
 

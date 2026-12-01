@@ -256,7 +256,9 @@ double hzToMidiFloat(double hz, {double a4Hz = defaultTunerA4Hz}) {
   if (!hz.isFinite || hz <= 0 || !a4Hz.isFinite || a4Hz <= 0) {
     throw ArgumentError('hz and a4Hz must be finite and positive');
   }
-  return 69.0 + 12.0 * (math.log(hz / a4Hz) / math.ln2);
+  // log difference instead of log(hz / a4Hz): the quotient of two extreme finite values can
+  // underflow to 0 or overflow to Infinity
+  return 69.0 + 12.0 * ((math.log(hz) - math.log(a4Hz)) / math.ln2);
 }
 
 /// Signed distance in cents from [targetHz] to [hz] (positive = sharp, negative = flat).
@@ -264,8 +266,17 @@ double centsBetween(double hz, double targetHz) {
   if (!hz.isFinite || hz <= 0 || !targetHz.isFinite || targetHz <= 0) {
     return 0.0;
   }
-  return 1200.0 * (math.log(hz / targetHz) / math.ln2);
+  return 1200.0 * ((math.log(hz) - math.log(targetHz)) / math.ln2);
 }
+
+/// Lowest and highest frequency (Hz) a tuner reading or concert pitch may have: far outside any
+/// instrument, but an absurd reading (1e308, a denormal) never becomes a MIDI note thousands of
+/// octaves away.
+const double minTunerHz = 1.0;
+const double maxTunerHz = 100000.0;
+
+/// Whether [hz] is a finite frequency within [minTunerHz]..[maxTunerHz].
+bool tunerHzInRange(double hz) => hz.isFinite && hz >= minTunerHz && hz <= maxTunerHz;
 
 /// Formats a MIDI note number with scientific octave (e.g. `A4`, `H3`, `La4`).
 String formatMidiNote(
@@ -327,11 +338,7 @@ TunerMatch? matchChromatic({
   double a4Hz = defaultTunerA4Hz,
   bool preferFlat = false,
 }) {
-  // 1 Hz–100 kHz: far outside any instrument, but an absurd reading (1e308, a denormal) never
-  // becomes a MIDI note thousands of octaves away
-  if (!hz.isFinite || hz < 1.0 || hz > 100000.0 || !a4Hz.isFinite || a4Hz < 1.0 || a4Hz > 100000.0) {
-    return null;
-  }
+  if (!tunerHzInRange(hz) || !tunerHzInRange(a4Hz)) return null;
   final detectedMidi = hzToMidiFloat(hz, a4Hz: a4Hz).round();
   final targetHz = midiToHz(detectedMidi, a4Hz: a4Hz);
   final cents = centsBetween(hz, targetHz);
@@ -361,16 +368,15 @@ TunerMatch? matchChromatic({
 ///
 /// When [lockedIndex] is provided and in range, compares directly against that string
 /// (manual string tuning mode). Otherwise picks the string with the smallest absolute
-/// cent distance (auto-detect mode). Returns `null` if [hz] is not finite/positive.
+/// cent distance (auto-detect mode). Returns `null` if [hz] or [a4Hz] is outside
+/// [minTunerHz]..[maxTunerHz].
 TunerMatch? matchPresetString({
   required double hz,
   required TuningPreset preset,
   double a4Hz = defaultTunerA4Hz,
   int? lockedIndex,
 }) {
-  if (!hz.isFinite || hz <= 0 || !a4Hz.isFinite || a4Hz <= 0 || preset.strings.isEmpty) {
-    return null;
-  }
+  if (!tunerHzInRange(hz) || !tunerHzInRange(a4Hz) || preset.strings.isEmpty) return null;
   final TunerString target;
   if (lockedIndex != null && lockedIndex >= 0 && lockedIndex < preset.strings.length) {
     target = preset.strings[lockedIndex];

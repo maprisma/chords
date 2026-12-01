@@ -261,7 +261,8 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     // what the window already knows: the switch shows it while the check runs again
     _helpers = widget.model?.aiHelpers;
     widget.model?.addListener(_modelChanged);
-    unawaited(_refresh());
+    // opened while a question runs: no re-probe under it (the known list is shown)
+    if (!_busy) unawaited(_refresh());
   }
 
   @override
@@ -288,6 +289,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
   Future<void> _refresh() async {
     final m = widget.model;
     final ai = widget.ai;
+    if (_busy) return; // never re-probe the helpers under a running question
     if (m == null && ai == null) {
       if (mounted) setState(() => _helpers = const []);
       return;
@@ -310,9 +312,11 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     final saved = (widget.settings['ai_helper'] as String?)?.trim();
     final value = (saved == null || saved.isEmpty) ? 'shared' : saved;
     final list = _helpers ?? const <Map<String, dynamic>>[];
+    // one entry per id (a drop-down item must be unique; 'shared' is the first choice already)
+    final seenIds = <String>{'shared'};
     final ready = [
       for (final h in list)
-        if (h['signed_in'] == true && h['id'] is String) h,
+        if (h['signed_in'] == true && h['id'] is String && seenIds.add(h['id'] as String)) h,
     ];
     final waiting = [
       for (final h in list)

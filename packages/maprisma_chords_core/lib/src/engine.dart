@@ -11,6 +11,7 @@ import 'line_splitter.dart';
 import 'melody.dart';
 import 'song.dart';
 import 'theory.dart';
+import 'tuner.dart' show tunerHzInRange;
 
 /// Error returned by the audio engine or transport layer.
 final class EngineError implements Exception {
@@ -962,8 +963,7 @@ final class EngineClient implements EngineBackend {
         } else if (rawHz is num &&
             rawMidi is num &&
             rawCents is num &&
-            rawHz.isFinite &&
-            rawHz > 0 &&
+            tunerHzInRange(rawHz.toDouble()) &&
             rawMidi.isFinite &&
             rawCents.isFinite) {
           _events.add(
