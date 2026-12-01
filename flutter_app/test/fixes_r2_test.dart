@@ -345,7 +345,7 @@ void main() {
       expect(store.read()['ai_helper'], 'claude');
       expect(() => store.set('ai_helper', 5), throwsArgumentError);
       expect(() => store.set('ai_helper', 'a\x00b'), throwsArgumentError);
-      expect(() => store.set('ai_helper', 'x' * 161), throwsArgumentError);
+      expect(() => store.set('ai_helper', 'x' * (maxAiHelperIdLength + 1)), throwsArgumentError);
       store.set('ai_helper', 'codex');
       expect(store.read()['ai_helper'], 'codex');
     });

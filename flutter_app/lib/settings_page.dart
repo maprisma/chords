@@ -273,8 +273,17 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
   void _modelChanged() {
     final m = widget.model;
     if (!mounted || m == null) return;
-    if (m.aiHelpers != null && !identical(m.aiHelpers, _helpers)) setState(() => _helpers = m.aiHelpers);
+    if (m.aiHelpers != null && !identical(m.aiHelpers, _helpers)) {
+      setState(() => _helpers = m.aiHelpers);
+    } else if (m.aiBusy != _wasBusy) {
+      setState(() {}); // a question started or ended: the helper choice and Refresh follow it
+    }
   }
+
+  /// A question, coach tip or AI step of an import runs: the helper it uses is not switched or
+  /// re-probed under it (as on the Ask AI page).
+  bool get _busy => widget.model?.aiBusy ?? false;
+  bool _wasBusy = false;
 
   Future<void> _refresh() async {
     final m = widget.model;
@@ -297,6 +306,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
 
   @override
   Widget build(BuildContext context) {
+    _wasBusy = _busy;
     final saved = (widget.settings['ai_helper'] as String?)?.trim();
     final value = (saved == null || saved.isEmpty) ? 'shared' : saved;
     final list = _helpers ?? const <Map<String, dynamic>>[];
@@ -385,7 +395,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
                       child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                 ],
-                onChanged: on || checking
+                onChanged: (on || checking) && !_busy
                     ? (v) {
                         if (v != null) widget.onSetting('ai_helper', v);
                       }
@@ -401,7 +411,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
           trailing: IconButton(
             key: const ValueKey('settings-ai-refresh'),
             tooltip: tr('Refresh'),
-            onPressed: _loading ? null : () => unawaited(_refresh()),
+            onPressed: _loading || _busy ? null : () => unawaited(_refresh()),
             icon: _loading
                 ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.refresh, size: 18),

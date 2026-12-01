@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.2 (2026-12-01)
+
+Review fixes ported from the Chords plugin 1.4.2 (agy review):
+
+- **Settings › AI:** a saved `ai_helper` id may now be as long as any id the helper list offers (`pi:<provider>/<model>`
+  with two 128-character names = 260 characters; before, ids over 160 characters could not be saved)
+  (`flutter_app/lib/settings_store.dart` → `maxAiHelperIdLength`).
+- **Settings › AI:** the AI agent & LLM drop-down and the Refresh button are greyed out while a question, a practice
+  tip or the AI step of an import runs, as on the Ask AI page; the Ask AI page's Refresh button rests too
+  (`flutter_app/lib/settings_page.dart`, `flutter_app/lib/ask_ai_page.dart`).
+- **Tuner:** Chromatic matching ignores readings and A4 values outside 1 Hz–100 kHz
+  (`packages/maprisma_chords_core/lib/src/tuner.dart` → `matchChromatic`).
+
 ## 1.7.1 (2026-12-01)
 
 - **Ask AI direct Helper / Local LLM selector:** added a compact Helper dropdown (`Automatic (<resolved>)`, ready CLI agents, and ready local LLMs from Ollama, llama.cpp, LM Studio, and pi) plus a Refresh button right at the top of the Ask AI page. Changing it immediately saves `ai_helper` in sync with Settings › AI, updates the token-usage hint live (*"Runs on this PC with …"* vs cloud agent tokens), and disables while an Ask is running.

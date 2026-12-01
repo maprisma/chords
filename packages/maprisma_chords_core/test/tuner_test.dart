@@ -104,6 +104,15 @@ void main() {
       expect(lowG.strings.first.hz(), closeTo(196.0, 0.05));
     });
 
+    test('matchChromatic ignores readings outside 1 Hz-100 kHz (1.7.2 review port)', () {
+      for (final hz in [1.7e308, 0.5, 5e-324, -1.0, double.nan, double.infinity, 100000.5]) {
+        expect(matchChromatic(hz: hz), isNull, reason: '$hz');
+      }
+      expect(matchChromatic(hz: 440.0, a4Hz: 1e300), isNull);
+      expect(matchChromatic(hz: 440.0, a4Hz: 0.5), isNull);
+      expect(matchChromatic(hz: 440.0)!.detectedMidi, 69);
+    });
+
     test('matchChromatic evaluates any pitch across 28..1400 Hz without snapping to presets', () {
       // Exact F#4 (MIDI 66, ~369.994 Hz)
       final fSharp4Hz = midiToHz(66, a4Hz: 440.0);

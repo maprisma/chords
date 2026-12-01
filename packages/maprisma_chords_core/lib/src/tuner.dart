@@ -327,7 +327,9 @@ TunerMatch? matchChromatic({
   double a4Hz = defaultTunerA4Hz,
   bool preferFlat = false,
 }) {
-  if (!hz.isFinite || hz <= 0 || !a4Hz.isFinite || a4Hz <= 0) {
+  // 1 Hz–100 kHz: far outside any instrument, but an absurd reading (1e308, a denormal) never
+  // becomes a MIDI note thousands of octaves away
+  if (!hz.isFinite || hz < 1.0 || hz > 100000.0 || !a4Hz.isFinite || a4Hz < 1.0 || a4Hz > 100000.0) {
     return null;
   }
   final detectedMidi = hzToMidiFloat(hz, a4Hz: a4Hz).round();

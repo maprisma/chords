@@ -57,6 +57,9 @@ const settingDefaults = <String, Object?>{
 /// The most collapsed Library group cards remembered.
 const maxCollapsedGroups = 500;
 
+/// Longest saved `ai_helper` id: `pi:` + 128 + `/` + 128 (see `_name` in the core's ask_ai.dart).
+const maxAiHelperIdLength = 260;
+
 final class SettingsStore {
   SettingsStore(this.file);
   final String file;
@@ -120,8 +123,10 @@ final class SettingsStore {
         'ai_token_hint' ||
         'practice_count_in' => v is bool,
     'ai_enabled' => v == null || v is bool,
-    // the chosen AI helper's id (Settings › AI); a number or a NUL in it is dropped, not a crash
-    'ai_helper' => v == null || (v is String && v.length <= 160 && !v.contains('\x00')),
+    // the chosen AI helper's id (Settings › AI); a number or a NUL in it is dropped, not a crash.
+    // Long enough for every id the helper list offers: `pi:<provider>/<model>` with both names
+    // up to 128 characters (the `_name` check in ask_ai.dart) is 260 characters.
+    'ai_helper' => v == null || (v is String && v.length <= maxAiHelperIdLength && !v.contains('\x00')),
     'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
     'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
     'timeline_lane_order' => v is List && v.length <= 24 && v.every((x) => x is String && x.isNotEmpty),

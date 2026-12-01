@@ -583,7 +583,8 @@ class _AskAiPageState extends State<AskAiPage> {
             key: const ValueKey('ask-ai-helper-refresh'),
             tooltip: tr('Refresh'),
             visualDensity: VisualDensity.compact,
-            onPressed: m.aiHelpersLoading
+            // not while a question runs: the helper it uses is not re-probed under it
+            onPressed: m.aiHelpersLoading || m.aiBusy
                 ? null
                 : () {
                     unawaited(m.refreshAiHelpers());
