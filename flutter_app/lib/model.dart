@@ -2228,6 +2228,10 @@ class ChordsModel extends ChangeNotifier {
   /// Whether any Ask AI request (song lookup, coach, tips or chord check) is currently running.
   bool get aiBusy => askingAi || askingCoach || job?.stage == 'ai';
   String? coachQuestion;
+
+  /// The Ask AI category the last coach question was asked in (the page stays on it while the
+  /// question runs).
+  String? coachCategory;
   GuitarCoachResult? coachAnswer;
   String? coachError;
 
@@ -2256,6 +2260,7 @@ class ChordsModel extends ChangeNotifier {
     // the song and the question are taken at the click, before the helper check: a Cancel, a
     // song opened or the window closed meanwhile and nothing is asked
     askingCoach = true;
+    coachCategory = category;
     final seq = ++_coachSeq, id = currentId;
     bool current() => !_disposed && seq == _coachSeq && currentId == id;
     if (_aiUnknown) {
@@ -2268,7 +2273,10 @@ class ChordsModel extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    // the answer shown belongs to its question: a new question clears the last answer, so a
+    // Cancel (or Ask AI switched off) never leaves the earlier answer under the new question
     coachQuestion = q;
+    coachAnswer = null;
     coachError = null;
     notifyListeners();
     try {
@@ -3498,12 +3506,26 @@ class ChordsModel extends ChangeNotifier {
 
   bool _disposed = false;
 
+  /// Nothing is told once the window is gone: an import, a look-up or a helper check that ends
+  /// after [dispose] never reaches the listeners (no "used after being disposed" error).
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    // any running import stops with the window, as with Cancel: its later steps return on
+    // `cancelled` (nothing is analysed, opened or announced) and its half-made song is removed
+    // (the engine itself is disposed below)
+    final j = job;
+    if (j != null && !j.cancelled) {
+      j.cancelled = true;
+      if (j.stage != 'ai') _discard(j.entryId);
+    }
     // a running AI request stops with the window (its late reply is dropped by _disposed)
     if (aiBusy) {
-      job?.cancelled = true;
       try {
         services.ai.cancel();
       } on Object {

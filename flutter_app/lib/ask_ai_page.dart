@@ -69,7 +69,7 @@ class AskAiPage extends StatefulWidget {
 class _AskAiPageState extends State<AskAiPage> {
   final _prompt = TextEditingController();
   final _focus = FocusNode(debugLabel: 'ask-ai-prompt');
-  late String _category = _validCategory(widget.initialCategory) ?? (widget.model.hasSong ? 'chords' : 'songs');
+  late String _category = _settled(_validCategory(widget.initialCategory) ?? (widget.model.hasSong ? 'chords' : 'songs'));
   late String _instrument = _initialInstrument();
 
   String _initialInstrument() {
@@ -79,6 +79,19 @@ class _AskAiPageState extends State<AskAiPage> {
   }
 
   static String? _validCategory(String? c) => askAiCategories.any((e) => e.$1 == c) ? c : null;
+
+  /// A song look-up or a coach question runs (whichever category is shown): the page then
+  /// stays on that request's category, so its Cancel and progress stay on screen and no second
+  /// kind of request starts beside it.
+  static bool _requestRuns(ChordsModel m) => m.job?.stage == 'ai' || m.askingCoach;
+
+  /// [wanted], or the running request's category while one runs.
+  String _settled(String wanted) {
+    final m = widget.model;
+    if (m.job?.stage == 'ai') return 'songs';
+    if (m.askingCoach) return _validCategory(m.coachCategory) ?? (wanted == 'songs' ? 'chords' : wanted);
+    return wanted;
+  }
 
   @override
   void initState() {
@@ -95,8 +108,11 @@ class _AskAiPageState extends State<AskAiPage> {
     super.didUpdateWidget(oldWidget);
     if (widget.promptTrigger != oldWidget.promptTrigger && widget.promptTrigger > 0) {
       final cat = _validCategory(widget.initialCategory);
-      if (cat != null) _category = cat;
-      if (widget.initialPrompt != null && widget.initialPrompt!.isNotEmpty) {
+      // while a request runs the page stays on its category; a prompt meant for another one
+      // is not put into the field either (it would be sent to the wrong category)
+      final kept = cat != null && _settled(cat) != cat;
+      if (cat != null) _category = _settled(cat);
+      if (!kept && widget.initialPrompt != null && widget.initialPrompt!.isNotEmpty) {
         _prompt.text = widget.initialPrompt!;
         _prompt.selection = TextSelection.collapsed(offset: _prompt.text.length);
       }
@@ -198,6 +214,7 @@ class _AskAiPageState extends State<AskAiPage> {
     final text = Theme.of(context).textTheme;
     final r = cornerSizes(context).control;
     final running = _category == 'songs' ? (m.job?.stage == 'ai') : m.askingCoach;
+    final anyRunning = _requestRuns(m);
     final off = !m.aiPossible;
     final noteNames = namingOf(widget.settings['note_names'] as String?);
     final catEntry = askAiCategories.firstWhere((e) => e.$1 == _category, orElse: () => askAiCategories.first);
@@ -235,10 +252,13 @@ class _AskAiPageState extends State<AskAiPage> {
                       selected: _category == id,
                       avatar: Icon(icon, size: 16),
                       label: Text(tr(label)),
-                      onSelected: (_) {
-                        setState(() => _category = id);
-                        _focus.requestFocus();
-                      },
+                      // no other category while a request runs (see _requestRuns)
+                      onSelected: anyRunning && _category != id
+                          ? null
+                          : (_) {
+                              setState(() => _category = id);
+                              _focus.requestFocus();
+                            },
                     ),
                 ],
               ),

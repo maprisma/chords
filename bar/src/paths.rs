@@ -4,6 +4,32 @@
 //! flutter_app/linux/runner/my_application.cc).
 use std::path::{Path, PathBuf};
 
+/// The largest settings file read (the window's own cap, `SettingsStore.maxBytes`).
+pub const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
+
+/// A small UTF-8 regular file at `p`, read bounded: no symlink as the last part (`O_NOFOLLOW`),
+/// no wait on a FIFO (`O_NONBLOCK`), nothing but a regular file and at most `max_bytes` (a file
+/// that grows while it is read is refused too). None for anything else.
+pub fn read_small_file(p: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(p)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    f.take(max_bytes.saturating_add(1)).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     pub home: PathBuf,
@@ -37,10 +63,9 @@ impl Paths {
         self.runtime.as_ref().map(|r| r.join("window.pid"))
     }
 
-    /// The language setting (`auto` when missing or broken).
+    /// The language setting (`auto` when missing, broken, too large or not a regular file).
     pub fn language(&self) -> String {
-        std::fs::read_to_string(self.settings())
-            .ok()
+        read_small_file(&self.settings(), MAX_SETTINGS_BYTES)
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v.get("language").and_then(|l| l.as_str()).map(str::to_string))
             .unwrap_or_else(|| "auto".into())
@@ -74,6 +99,39 @@ mod tests {
         std::fs::write(p.settings(), r#"{"language": "nl", "window_size": [1, 2]}"#).unwrap();
         assert_eq!(p.language(), "nl");
         std::fs::write(p.settings(), "{broken").unwrap();
+        assert_eq!(p.language(), "auto");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hostile_settings_files_are_not_read() {
+        let dir = std::env::temp_dir().join(format!("chords-bar-hostile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Paths { home: dir.clone(), config: dir.clone(), runtime: None };
+        // larger than the cap (valid JSON with the language up front): refused, not read whole
+        let pad = "x".repeat(MAX_SETTINGS_BYTES as usize);
+        std::fs::write(p.settings(), format!(r#"{{"language": "nl", "pad": "{pad}"}}"#)).unwrap();
+        assert_eq!(p.language(), "auto");
+        // exactly at the cap still reads
+        let head = r#"{"language": "de", "pad": ""#;
+        let fill = "y".repeat(MAX_SETTINGS_BYTES as usize - head.len() - 2);
+        std::fs::write(p.settings(), format!("{head}{fill}\"}}")).unwrap();
+        assert_eq!(std::fs::metadata(p.settings()).unwrap().len(), MAX_SETTINGS_BYTES);
+        assert_eq!(p.language(), "de");
+        // a symlink to a valid file is not followed
+        std::fs::remove_file(p.settings()).unwrap();
+        let real = dir.join("real.json");
+        std::fs::write(&real, r#"{"language": "fr"}"#).unwrap();
+        std::os::unix::fs::symlink(&real, p.settings()).unwrap();
+        assert_eq!(p.language(), "auto");
+        // a FIFO never blocks the bar (no writer: a blocking open would hang here)
+        std::fs::remove_file(p.settings()).unwrap();
+        let status = std::process::Command::new("mkfifo").arg(p.settings()).status().unwrap();
+        assert!(status.success());
+        assert_eq!(p.language(), "auto");
+        // a folder in its place
+        std::fs::remove_file(p.settings()).unwrap();
+        std::fs::create_dir(p.settings()).unwrap();
         assert_eq!(p.language(), "auto");
         std::fs::remove_dir_all(&dir).unwrap();
     }

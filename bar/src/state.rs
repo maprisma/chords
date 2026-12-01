@@ -48,12 +48,8 @@ pub fn window_alive(proc: &Path, p: Process) -> bool {
 /// Whether the window is shown now (its pid file names a running Chords window).
 pub fn shown(paths: &Paths, proc: &Path) -> bool {
     let Some(file) = paths.pid_file() else { return false };
-    // one short line; a link or anything larger is not ours
-    let Ok(meta) = std::fs::symlink_metadata(&file) else { return false };
-    if !meta.is_file() || meta.len() > 64 {
-        return false;
-    }
-    match std::fs::read_to_string(&file).ok().as_deref().and_then(parse_pid_file) {
+    // one short line; a link, a FIFO or anything larger is not ours
+    match crate::paths::read_small_file(&file, 64).as_deref().and_then(parse_pid_file) {
         Some(process) => window_alive(proc, process),
         None => false,
     }
@@ -165,6 +161,9 @@ mod tests {
         std::fs::write(&other, "4242 5000\n").unwrap();
         std::os::unix::fs::symlink(&other, &file).unwrap();
         assert!(!shown(&paths, &proc), "a link is not followed");
+        std::fs::remove_file(&file).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
+        assert!(!shown(&paths, &proc), "a FIFO is not waited on");
         assert!(!shown(&Paths { runtime: None, ..paths }, &proc));
         std::fs::remove_dir_all(&root).unwrap();
     }

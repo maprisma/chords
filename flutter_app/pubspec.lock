@@ -211,7 +211,7 @@ packages:
       path: "../packages/maprisma_chords_core"
       relative: true
     source: path
-    version: "1.7.2"
+    version: "1.7.3"
   maprisma_core_kit:
     dependency: "direct main"
     description:

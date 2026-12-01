@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.7.3 (2026-12-01)
+
+Low findings of the agy reviews of 2026-12-01:
+
+- **Window closed during an import:** any running import (a file, a YouTube link, a recording, a reanalysis), not
+  only an AI look-up, stops with the window as with Cancel: its later steps return, nothing is analysed or opened,
+  the half-made song is removed, and nothing notifies the disposed model any more ("used after being disposed")
+  (`flutter_app/lib/model.dart` → `ChordsModel.dispose`, `notifyListeners`).
+- **Guitar Coach:** a new question clears the last answer, so cancelling a second question (or switching Ask AI
+  off during it) never leaves the earlier answer under the new question (`model.dart` → `askGuitarCoach`).
+- **Ask AI page:** while a song look-up or a coach question runs, the other categories rest and the page stays on
+  the running request's category (also when another page opens Ask AI with a prompt meanwhile), so its Cancel
+  and progress stay on screen and no second kind of request starts beside it (`flutter_app/lib/ask_ai_page.dart`
+  → `_requestRuns`, `_settled`; `model.dart` → `coachCategory`).
+- **Bar icon (Rust):** `settings.json` is read bounded to 256 KiB (the window's own cap), never through a symlink
+  and never waiting on a FIFO; the window's pid file is read the same way (64 bytes)
+  (`bar/src/paths.rs` → `read_small_file`, `Paths::language`; `bar/src/state.rs` → `shown`).
+- Shared helper ids: `maprisma_core_kit` (`validSharedHelperId`) still caps the id saved in
+  `maprisma-ai/settings.json` at 161 characters while Chords saves up to 260; the fix is committed on the kit's
+  local branch `lows-0.3.1` and reaches Chords with the next kit release and a pin bump (this release still
+  pins kit v0.3.0).
+
 ## 1.7.2 (2026-12-01)
 
 Review fixes ported from the Chords plugin 1.4.2 (agy review):

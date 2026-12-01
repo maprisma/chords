@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-chords-bar"
-version = "1.7.2"
+version = "1.7.3"
 edition = "2024"
 license = "MIT"
 description = "Maprisma Chords's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"
@@ -28,6 +28,7 @@ applet = ["dep:libcosmic"]
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "rt-multi-thread", "sync"] }
 serde_json = "1"
+libc = "0.2"
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic"
