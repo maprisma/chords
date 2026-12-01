@@ -527,6 +527,7 @@ class ChordsHomeState extends State<ChordsHome> {
       key: const ValueKey('ask-ai-page-view'),
       model: model,
       settings: widget.settings,
+      onSetting: widget.onSetting,
       onBack: back,
       onOpenSheet: () => open(Section.sheet),
       onOpenRhythm: () => open(Section.rhythm),

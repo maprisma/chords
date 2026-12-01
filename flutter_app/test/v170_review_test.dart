@@ -366,4 +366,109 @@ void main() {
       expect(find.textContaining('Tuner microphone'), findsOneWidget);
     });
   });
+
+  group('v1.7.1 Ask AI direct helper selector', () {
+    testWidgets('Ask AI helper dropdown lists CLI agents and local LLMs, saves ai_helper, updates token hint, refreshes, and disables while busy', (tester) async {
+      final ai = FakeAnswers(
+        const ['{"answer":"Use a light pick grip.","tips":[]}'],
+        delay: const Duration(milliseconds: 250),
+        helpers: const [
+          {'id': 'claude', 'name': 'Claude Code', 'signed_in': true, 'installed': true, 'local': false},
+          {'id': 'codex', 'name': 'Codex', 'signed_in': true, 'installed': true, 'local': false},
+          {'id': 'ollama:llama3.2', 'name': 'Ollama · llama3.2', 'signed_in': true, 'installed': true, 'local': true},
+          {'id': 'llama:gemma-4', 'name': 'llama.cpp · gemma-4', 'signed_in': true, 'installed': true, 'local': true},
+          {'id': 'lmstudio:qwen2.5', 'name': 'LM Studio · qwen2.5', 'signed_in': true, 'installed': true, 'local': true},
+          {'id': 'pi:local/mistral', 'name': 'pi · mistral', 'signed_in': true, 'installed': true, 'local': true},
+        ],
+      );
+      final w = await openWindow(tester, ai: ai);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('nav-askAi')));
+      await tester.pumpAndSettle();
+
+      final selectFinder = find.byKey(const ValueKey('ask-ai-helper-select'));
+      final refreshFinder = find.byKey(const ValueKey('ask-ai-helper-refresh'));
+      expect(selectFinder, findsOneWidget);
+      expect(refreshFinder, findsOneWidget);
+
+      // Default is Automatic (Claude Code) and token hint shows cloud agent notice.
+      expect(tester.widget<DropdownButton<String>>(selectFinder).value, '');
+      expect(find.text('Automatic (Claude Code)'), findsOneWidget);
+      expect(find.text('Uses the tokens of Claude Code'), findsOneWidget);
+
+      // Open dropdown and verify CLI agents + Ollama, llama.cpp, LM Studio, and pi local LLMs are listed.
+      await tester.tap(selectFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Claude Code').last, findsOneWidget);
+      expect(find.text('Codex').last, findsOneWidget);
+      expect(find.text('Ollama · llama3.2 (Local)').last, findsOneWidget);
+      expect(find.text('llama.cpp · gemma-4 (Local)').last, findsOneWidget);
+      expect(find.text('LM Studio · qwen2.5 (Local)').last, findsOneWidget);
+      expect(find.text('pi · mistral (Local)').last, findsOneWidget);
+
+      // Pick Ollama local LLM: persists ai_helper and updates token hint live to free local notice.
+      await tester.tap(find.text('Ollama · llama3.2 (Local)').last);
+      await tester.pumpAndSettle();
+      expect(w.services.settings.read()['ai_helper'], 'ollama:llama3.2');
+      expect(tester.widget<DropdownButton<String>>(selectFinder).value, 'ollama:llama3.2');
+      expect(find.text('Runs on this PC with Ollama · llama3.2'), findsOneWidget);
+
+      // Pick llama.cpp local LLM.
+      await tester.tap(selectFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('llama.cpp · gemma-4 (Local)').last);
+      await tester.pumpAndSettle();
+      expect(w.services.settings.read()['ai_helper'], 'llama:gemma-4');
+      expect(find.text('Runs on this PC with llama.cpp · gemma-4'), findsOneWidget);
+
+      // Pick LM Studio local LLM.
+      await tester.tap(selectFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('LM Studio · qwen2.5 (Local)').last);
+      await tester.pumpAndSettle();
+      expect(w.services.settings.read()['ai_helper'], 'lmstudio:qwen2.5');
+      expect(find.text('Runs on this PC with LM Studio · qwen2.5'), findsOneWidget);
+
+      // Verify Settings › AI reflects the same saved ai_helper in sync.
+      w.state(tester).home.currentState!.open(Section.settings);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('settings-ai-helper')), 250, scrollable: find.byType(Scrollable).last);
+      await tester.pumpAndSettle();
+      final settingsDrop = tester.widget<DropdownButton<String>>(
+        find.descendant(of: find.byKey(const ValueKey('settings-ai-helper')), matching: find.byType(DropdownButton<String>)),
+      );
+      expect(settingsDrop.value, 'lmstudio:qwen2.5');
+
+      // Return to Ask AI, tap Refresh button, then verify dropdown disables while an Ask is running.
+      w.state(tester).home.currentState!.open(Section.askAi);
+      await tester.pumpAndSettle();
+      await tester.tap(refreshFinder);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.refresh_rounded), findsOneWidget);
+
+      // Start an Ask: dropdown must be disabled while model.aiBusy is true, and dispatch to lmstudio:qwen2.5.
+      await tester.tap(find.byKey(const ValueKey('ask-category-chords')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('ask-ai-field')), 'How do I hold a pick?');
+      await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(w.state(tester).model.aiBusy, isTrue);
+      expect(tester.widget<DropdownButton<String>>(selectFinder).onChanged, isNull);
+
+      await tester.pumpAndSettle();
+      expect(w.state(tester).model.aiBusy, isFalse);
+      expect(tester.widget<DropdownButton<String>>(selectFinder).onChanged, isNotNull);
+      expect(ai.usedHelpers, ['lmstudio:qwen2.5']);
+
+      // Switch back to Automatic ('') -> saves '' and restores cloud agent token hint.
+      await tester.tap(selectFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Automatic (Claude Code)').last);
+      await tester.pumpAndSettle();
+      expect(w.services.settings.read()['ai_helper'], '');
+      expect(find.text('Uses the tokens of Claude Code'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }

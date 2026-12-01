@@ -43,6 +43,7 @@ class AskAiPage extends StatefulWidget {
     required this.settings,
     required this.onBack,
     required this.onOpenSheet,
+    this.onSetting,
     this.onOpenRhythm,
     this.onOpenSettings,
     this.initialPrompt,
@@ -54,6 +55,7 @@ class AskAiPage extends StatefulWidget {
   final Map<String, dynamic> settings;
   final VoidCallback onBack;
   final VoidCallback onOpenSheet;
+  final void Function(String key, Object? value)? onSetting;
   final VoidCallback? onOpenRhythm;
   final VoidCallback? onOpenSettings;
   final String? initialPrompt;
@@ -218,15 +220,9 @@ class _AskAiPageState extends State<AskAiPage> {
             key: const ValueKey('ask-ai-scroll'),
             padding: const EdgeInsets.all(AppSpace.lg),
             children: [
-              // 0. What a question costs (closable; Settings › AI › Token hint brings it back),
-              // or why nothing can be asked
-              if (!m.aiPossible) ...[
-                _offCard(context, m, r),
-                const SizedBox(height: AppSpace.md),
-              ] else if (m.showTokenHint) ...[
-                _tokenHint(context, m, r),
-                const SizedBox(height: AppSpace.md),
-              ],
+              // 0. Direct AI Helper / Local LLM selector + what a question costs (or why Ask AI is off)
+              _topAiBar(context, m, r),
+              const SizedBox(height: AppSpace.sm),
               // 1. Category selector (exact Maprisma Ask AI pattern)
               Wrap(
                 key: const ValueKey('ask-categories'),
@@ -454,6 +450,154 @@ class _AskAiPageState extends State<AskAiPage> {
     );
   }
 
+  void _selectHelper(String helperId) {
+    final onSetting = widget.onSetting;
+    if (onSetting != null) {
+      onSetting('ai_helper', helperId);
+    } else {
+      widget.model.saveSetting('ai_helper', helperId);
+      widget.model.aiSettingsChanged('ai_helper');
+    }
+  }
+
+  /// Top row of Ask AI: direct Helper / Local LLM selector beside the token hint (or off notice)
+  /// on desktop widths, stacking above it on narrow windows so nothing overflows.
+  Widget _topAiBar(BuildContext context, ChordsModel m, double r) {
+    final selector = _helperSelectorRow(context, m, r);
+    final banner = !m.aiPossible ? _offCard(context, m, r) : (m.showTokenHint ? _tokenHint(context, m, r) : null);
+    if (banner == null) return selector;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 720) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 340, child: selector),
+              const SizedBox(width: AppSpace.sm),
+              Expanded(child: banner),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            selector,
+            const SizedBox(height: AppSpace.sm),
+            banner,
+          ],
+        );
+      },
+    );
+  }
+
+  /// Compact row near the top of Ask AI: direct Helper / Local LLM selector dropdown + Refresh.
+  Widget _helperSelectorRow(BuildContext context, ChordsModel m, double r) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final ready = m.aiReadyHelpers;
+    final autoHelper = m.aiAutoHelper;
+    final saved = (widget.settings['ai_helper'] as String?)?.trim() ?? '';
+    final selected = (saved.isEmpty || saved == 'shared') ? '' : saved;
+
+    final autoLabel = autoHelper != null
+        ? trf('Automatic ({0})', [ChordsModel.helperName(autoHelper)])
+        : tr('Automatic');
+
+    final cliAgents = <Map<String, dynamic>>[];
+    final localLlms = <Map<String, dynamic>>[];
+    final seenIds = <String>{''};
+    for (final h in ready) {
+      final id = h['id'] as String;
+      if (!seenIds.add(id)) continue;
+      if (ChordsModel.helperIsLocal(h)) {
+        localLlms.add(h);
+      } else {
+        cliAgents.add(h);
+      }
+    }
+
+    String itemLabel(Map<String, dynamic> h) {
+      final name = ChordsModel.helperName(h);
+      return ChordsModel.helperIsLocal(h) ? trf('{0} (Local)', [name]) : name;
+    }
+
+    final choices = <(String, String)>[
+      ('', autoLabel),
+      for (final h in cliAgents) (h['id'] as String, itemLabel(h)),
+      for (final h in localLlms) (h['id'] as String, itemLabel(h)),
+    ];
+    if (selected.isNotEmpty && !choices.any((c) => c.$1 == selected)) {
+      choices.add((selected, selected));
+    }
+
+    final active = m.aiHelperInUse;
+    final activeLocal = active != null && ChordsModel.helperIsLocal(active);
+    final disabled = m.aiBusy || m.aiSetting == false;
+
+    return Container(
+      key: const ValueKey('ask-ai-helper-row'),
+      padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.xs, AppSpace.xs, AppSpace.xs),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(r),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            activeLocal ? Icons.computer_outlined : Icons.smart_toy_outlined,
+            size: 17,
+            color: scheme.primary,
+          ),
+          const SizedBox(width: AppSpace.sm),
+          Text(
+            '${tr('Helper')}:',
+            style: text.labelMedium?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                key: const ValueKey('ask-ai-helper-select'),
+                value: selected,
+                isExpanded: true,
+                isDense: true,
+                items: [
+                  for (final (id, label) in choices)
+                    DropdownMenuItem<String>(
+                      value: id,
+                      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium),
+                    ),
+                ],
+                onChanged: disabled
+                    ? null
+                    : (v) {
+                        if (v == null) return;
+                        _selectHelper(v);
+                      },
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpace.xs),
+          IconButton(
+            key: const ValueKey('ask-ai-helper-refresh'),
+            tooltip: tr('Refresh'),
+            visualDensity: VisualDensity.compact,
+            onPressed: m.aiHelpersLoading
+                ? null
+                : () {
+                    unawaited(m.refreshAiHelpers());
+                    if (mounted) setState(() {});
+                  },
+            icon: m.aiHelpersLoading
+                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh_rounded, size: 18),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// What a question costs: an online agent's tokens or plan limits, or nothing for a local LLM.
   /// Close hides it for this run; "Don't show again" switches it off (Settings › AI › Token hint).
   Widget _tokenHint(BuildContext context, ChordsModel m, double r) {
@@ -464,7 +608,7 @@ class _AskAiPageState extends State<AskAiPage> {
     final name = ChordsModel.helperName(helper);
     return Container(
       key: const ValueKey('ask-ai-token-hint'),
-      padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.xs, AppSpace.xs),
+      padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.xs, AppSpace.xs, AppSpace.sm),
       decoration: BoxDecoration(
         color: scheme.primary.withValues(alpha: .08),
         borderRadius: BorderRadius.circular(r),
@@ -474,7 +618,7 @@ class _AskAiPageState extends State<AskAiPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(top: 2),
+            padding: const EdgeInsets.only(top: 6),
             child: Icon(local ? Icons.computer_outlined : Icons.info_outline, size: 18, color: accentText(context)),
           ),
           const SizedBox(width: AppSpace.sm),
@@ -482,33 +626,45 @@ class _AskAiPageState extends State<AskAiPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  local ? trf('Runs on this PC with {0}', [name]) : trf('Uses the tokens of {0}', [name]),
-                  key: const ValueKey('ask-ai-token-hint-title'),
-                  style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        local ? trf('Runs on this PC with {0}', [name]) : trf('Uses the tokens of {0}', [name]),
+                        key: const ValueKey('ask-ai-token-hint-title'),
+                        style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey('ask-ai-token-hint-never'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => m.closeTokenHint(forever: true),
+                      child: Text(tr("Don't show again"), style: text.labelSmall?.copyWith(color: accentText(context))),
+                    ),
+                    IconButton(
+                      key: const ValueKey('ask-ai-token-hint-close'),
+                      tooltip: tr('Close'),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                      icon: const Icon(Icons.close, size: 17),
+                      onPressed: m.closeTokenHint,
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2),
                 Text(
                   local
                       ? tr('No tokens and no costs: the question never leaves this computer.')
                       : tr('Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (Ollama, llama.cpp, LM Studio) answers for free: choose it in Settings › AI.'),
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
-                TextButton(
-                  key: const ValueKey('ask-ai-token-hint-never'),
-                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 4)),
-                  onPressed: () => m.closeTokenHint(forever: true),
-                  child: Text(tr("Don't show again")),
-                ),
               ],
             ),
-          ),
-          IconButton(
-            key: const ValueKey('ask-ai-token-hint-close'),
-            tooltip: tr('Close'),
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.close, size: 17),
-            onPressed: m.closeTokenHint,
           ),
         ],
       ),

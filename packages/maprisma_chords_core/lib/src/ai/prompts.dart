@@ -896,7 +896,7 @@ final class ChordsAi {
     if (preferred != null && preferred.isNotEmpty && preferred != 'shared') {
       if (ready.contains(preferred)) return preferred;
       // Allow explicit direct local LLM ids even if discovery raced with startup.
-      if (preferred.startsWith('llama:') || preferred.startsWith('ollama:')) return preferred;
+      if (preferred.startsWith('llama:') || preferred.startsWith('ollama:') || preferred.startsWith('lmstudio:')) return preferred;
     }
     final choice = readSharedHelper(_sharedSettingsFile);
     final selected = resolveSharedHelper(choice, ready);

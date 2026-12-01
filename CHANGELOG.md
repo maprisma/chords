@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 (2026-12-01)
+
+- **Ask AI direct Helper / Local LLM selector:** added a compact Helper dropdown (`Automatic (<resolved>)`, ready CLI agents, and ready local LLMs from Ollama, llama.cpp, LM Studio, and pi) plus a Refresh button right at the top of the Ask AI page. Changing it immediately saves `ai_helper` in sync with Settings › AI, updates the token-usage hint live (*"Runs on this PC with …"* vs cloud agent tokens), and disables while an Ask is running.
+- **LM Studio local server support:** `helperStates` and `AskRunner` now also discover and query trusted local LM Studio servers (`127.0.0.1:1234`, `lmstudio:<model>`), alongside Ollama (`:11434`) and llama.cpp (`:8080`).
+
 ## 1.7.0 (2026-12-01)
 
 Deep-review fixes, WCAG contrast & security hardening, plus four musician improvements:

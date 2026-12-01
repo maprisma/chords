@@ -421,7 +421,7 @@ Future<List<Map<String, dynamic>>> helperStates(
     });
   }
 
-  // Direct local LLM servers (llama-server on :8080, Ollama on :11434) when trusted & running.
+  // Direct local LLM servers (llama-server on :8080, Ollama on :11434, LM Studio on :1234) when trusted & running.
   if (portIsTrusted(8080) == true) {
     final res = await localJson('GET', '127.0.0.1', 8080, '/v1/models');
     final data = res is Map ? res['data'] : null;
@@ -432,7 +432,7 @@ Future<List<Map<String, dynamic>>> helperStates(
         if (!seenLocal.add('8080|$id')) continue;
         out.add({
           'id': 'llama:$id',
-          'name': 'Local LLM · $id',
+          'name': 'llama.cpp · $id',
           'installed': true,
           'signed_in': true,
           'local': true,
@@ -459,6 +459,27 @@ Future<List<Map<String, dynamic>>> helperStates(
           'local': true,
           'login': '',
           'note': 'Direct local Ollama model (127.0.0.1:11434).',
+          'verified': true,
+        });
+      }
+    }
+  }
+  if (portIsTrusted(1234) == true) {
+    final res = await localJson('GET', '127.0.0.1', 1234, '/v1/models');
+    final data = res is Map ? res['data'] : null;
+    if (data is List) {
+      for (final item in data.whereType<Map>()) {
+        final id = '${item['id'] ?? ''}'.trim();
+        if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
+        if (!seenLocal.add('1234|$id')) continue;
+        out.add({
+          'id': 'lmstudio:$id',
+          'name': 'LM Studio · $id',
+          'installed': true,
+          'signed_in': true,
+          'local': true,
+          'login': '',
+          'note': 'Direct local LM Studio model (127.0.0.1:1234).',
           'verified': true,
         });
       }
@@ -987,7 +1008,7 @@ final class AskRunner {
     if (!identical(current, _session)) throw AskError('another Ask is running');
     try {
       if (current.cancelled) throw AskError('cancelled');
-      if (helperId.startsWith('llama:') || helperId.startsWith('ollama:')) {
+      if (helperId.startsWith('llama:') || helperId.startsWith('ollama:') || helperId.startsWith('lmstudio:')) {
         return await _runDirectLocalLlm(helperId, prompt, timeout);
       }
       final helper = helperFor(helperId);
@@ -1253,13 +1274,14 @@ final class AskRunner {
     }
   }
 
-  /// Sends a single chat-completion request directly to a trusted local llama-server (:8080)
-  /// or Ollama (:11434) instance over loopback HTTP.
+  /// Sends a single chat-completion request directly to a trusted local llama-server (:8080),
+  /// Ollama (:11434) or LM Studio (:1234) instance over loopback HTTP.
   Future<String> _runDirectLocalLlm(String helperId, String prompt, Duration timeout) async {
     final isOllama = helperId.startsWith('ollama:');
-    final model = helperId.substring(isOllama ? 7 : 6);
+    final isLmStudio = helperId.startsWith('lmstudio:');
+    final model = helperId.substring(isOllama ? 7 : (isLmStudio ? 9 : 6));
     if (!_name.hasMatch(model)) throw AskError('unknown local model');
-    final port = debugLocalLlmPort ?? (isOllama ? 11434 : 8080);
+    final port = debugLocalLlmPort ?? (isOllama ? 11434 : (isLmStudio ? 1234 : 8080));
     const host = '127.0.0.1';
     if ((debugPortIsTrusted ?? portIsTrusted)(port) != true) {
       throw AskError('the local LLM server on port $port is not running');

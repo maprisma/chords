@@ -2095,16 +2095,10 @@ class ChordsModel extends ChangeNotifier {
   /// Automatic and not checked yet: it may turn out on (entry points stay usable meanwhile).
   bool get aiPossible => aiEnabled || (aiAuto && aiHelpers == null);
 
-  /// The helper a question would go to: the one chosen in Settings › AI when it is ready, else
-  /// Maprisma Settings' choice, else the first one ready (as ChordsAi resolves it).
-  Map<String, dynamic>? get aiHelperInUse {
+  /// The helper Automatic mode would pick: Maprisma Settings' choice when ready, else the first ready.
+  Map<String, dynamic>? get aiAutoHelper {
     final ready = aiReadyHelpers;
     if (ready.isEmpty) return null;
-    final chosen = (services.settings.read()['ai_helper'] as String?)?.trim();
-    if (chosen != null && chosen.isNotEmpty && chosen != 'shared') {
-      final match = ready.where((h) => h['id'] == chosen).firstOrNull;
-      if (match != null) return match;
-    }
     String shared;
     try {
       shared = services.ai.sharedHelperId ?? '';
@@ -2115,10 +2109,36 @@ class ChordsModel extends ChangeNotifier {
     return ready.where((h) => h['id'] == id).firstOrNull ?? ready.first;
   }
 
+  /// The helper a question would go to: the one chosen in Settings › AI (or the Ask AI page)
+  /// when it is ready, else [aiAutoHelper].
+  Map<String, dynamic>? get aiHelperInUse {
+    final ready = aiReadyHelpers;
+    if (ready.isEmpty) return null;
+    final chosen = (services.settings.read()['ai_helper'] as String?)?.trim();
+    if (chosen != null && chosen.isNotEmpty && chosen != 'shared') {
+      final match = ready.where((h) => h['id'] == chosen).firstOrNull;
+      if (match != null) return match;
+    }
+    return aiAutoHelper;
+  }
+
   /// [h] runs on this PC (a local LLM): no tokens.
   static bool helperIsLocal(Map<String, dynamic> h) => h['local'] == true || h['kind'] == 'local' || h['tokens'] == 'free';
 
-  static String helperName(Map<String, dynamic> h) => (h['name'] as String?)?.trim().isNotEmpty == true ? h['name'] as String : '${h['id']}';
+  static String helperName(Map<String, dynamic> h) {
+    final raw = (h['name'] as String?)?.trim();
+    final id = '${h['id'] ?? ''}';
+    if (raw != null && raw.isNotEmpty) {
+      if (id.startsWith('llama:') && raw.startsWith('Local LLM · ')) {
+        return 'llama.cpp · ${raw.substring('Local LLM · '.length)}';
+      }
+      return raw;
+    }
+    if (id.startsWith('ollama:')) return 'Ollama · ${id.substring(7)}';
+    if (id.startsWith('llama:')) return 'llama.cpp · ${id.substring(6)}';
+    if (id.startsWith('lmstudio:')) return 'LM Studio · ${id.substring(9)}';
+    return id;
+  }
 
   /// The token hint card on the Ask AI page: not closed, not switched off, a helper in use.
   bool get showTokenHint => !tokenHintClosed && services.settings.read()['ai_token_hint'] != false && aiEnabled && aiHelperInUse != null;
@@ -2187,6 +2207,9 @@ class ChordsModel extends ChangeNotifier {
   // --- AI on the sheet & interactive Guitar Coach -------------------------------------------------
   bool askingAi = false;
   bool askingCoach = false;
+
+  /// Whether any Ask AI request (song lookup, coach, tips or chord check) is currently running.
+  bool get aiBusy => askingAi || askingCoach || job?.stage == 'ai';
   String? coachQuestion;
   GuitarCoachResult? coachAnswer;
   String? coachError;
