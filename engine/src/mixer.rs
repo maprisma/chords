@@ -58,6 +58,16 @@ struct MixData {
     drum_times: Vec<f64>,
 }
 
+/// Longest time stamp the mixer accepts from an `analysis.json` (twice the
+/// decoder's maximum track length); anything later, negative or not finite is
+/// dropped, so a malformed or hand-edited file never yields a reversed or
+/// overflowing frame range.
+const MAX_TIME_S: f64 = decode::MAX_SECONDS * 2.0;
+
+fn valid_span(start: f64, end: f64) -> bool {
+    start.is_finite() && end.is_finite() && 0.0 <= start && start <= end && end <= MAX_TIME_S
+}
+
 impl MixData {
     fn from_analysis_json(v: &Value) -> Self {
         let mut notes = Vec::new();
@@ -66,6 +76,9 @@ impl MixData {
                 let Some(start) = item.get("start").and_then(Value::as_f64) else { continue };
                 let Some(end) = item.get("end").and_then(Value::as_f64) else { continue };
                 let Some(midi) = item.get("midi").and_then(Value::as_i64) else { continue };
+                if !valid_span(start, end) || !(0..=127).contains(&midi) {
+                    continue;
+                }
                 let inst = item
                     .get("instrument")
                     .and_then(Value::as_str)
@@ -84,13 +97,18 @@ impl MixData {
                 ) else {
                     continue;
                 };
+                if !valid_span(s, e) || !(0..=127).contains(&m) {
+                    continue;
+                }
                 bass_notes.push((s, e, m as i32));
             }
         }
         let mut drum_times = Vec::new();
         if let Some(arr) = v.get("band").and_then(|b| b.get("drums")).and_then(Value::as_array) {
             for item in arr {
-                if let Some(t) = item.get("time").and_then(Value::as_f64) {
+                if let Some(t) = item.get("time").and_then(Value::as_f64)
+                    && valid_span(t, t)
+                {
                     drum_times.push(t);
                 }
             }
@@ -109,9 +127,14 @@ pub fn available_stems(audio_path: &Path) -> Vec<String> {
     let Some(dir) = stems_dir_for(audio_path) else {
         return Vec::new();
     };
+    // The stems folder and each stem must be real (not symlinks): a link could
+    // point the decoder at any file this account can read.
+    if crate::fsutil::check_real_dir(&dir).is_err() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for name in ["drums", "bass", "guitar", "piano", "vocals", "other"] {
-        if dir.join(format!("{name}.wav")).is_file() {
+        if crate::fsutil::is_regular_nonempty(&dir.join(format!("{name}.wav"))) {
             out.push(name.to_string());
         }
     }
@@ -170,7 +193,7 @@ fn try_render_from_stems(
             continue;
         }
         let path = dir.join(format!("{stem}.wav"));
-        let Ok(dec) = decode::decode_file_with_limit(&path, decode::MAX_SECONDS, cancel, &mut |_| {}) else {
+        let Ok(dec) = decode::decode_file_nofollow(&path, decode::MAX_SECONDS, cancel, &mut |_| {}) else {
             return None;
         };
         if dec.sample_rate != sample_rate || dec.channels != channels {
@@ -345,7 +368,10 @@ pub fn render_mix(
                 continue;
             }
             let a = time_to_frame((n.start - 0.015).max(0.0)).min(n_stft);
-            let b = (time_to_frame(n.end + 0.025) + 1).min(n_stft);
+            let b = time_to_frame(n.end + 0.025).saturating_add(1).min(n_stft);
+            if a >= b {
+                continue;
+            }
             for slot in &mut frame_muted_midis[a..b] {
                 if !slot.contains(&n.midi) {
                     slot.push(n.midi);
@@ -358,7 +384,10 @@ pub fn render_mix(
     if mute_bass {
         for &(s, e, midi) in &data.bass_notes {
             let a = time_to_frame((s - 0.015).max(0.0)).min(n_stft);
-            let b = (time_to_frame(e + 0.025) + 1).min(n_stft);
+            let b = time_to_frame(e + 0.025).saturating_add(1).min(n_stft);
+            if a >= b {
+                continue;
+            }
             for slot in &mut frame_muted_bass[a..b] {
                 if !slot.contains(&midi) {
                     slot.push(midi);
@@ -371,7 +400,10 @@ pub fn render_mix(
     if mute_drums {
         for &dt in &data.drum_times {
             let a = time_to_frame((dt - 0.035).max(0.0)).min(n_stft);
-            let b = (time_to_frame(dt + 0.045) + 1).min(n_stft);
+            let b = time_to_frame(dt + 0.045).saturating_add(1).min(n_stft);
+            if a >= b {
+                continue;
+            }
             for flag in &mut frame_near_drum[a..b] {
                 *flag = true;
             }
@@ -670,6 +702,71 @@ mod tests {
         let b_after = power_at(&mixed, 110.0);
         assert!(v_after < v_before * 0.20, "expected >=14 dB violin attenuation: before={v_before} after={v_after}");
         assert!(b_after > b_before * 0.85, "expected bass preserved: before={b_before} after={b_after}");
+    }
+
+    #[test]
+    fn malformed_analysis_times_are_dropped_and_never_panic() {
+        let ana = json!({
+            "melody": {"notes": [
+                {"start": 5.0, "end": 0.1, "midi": 64, "instrument": "violin"},
+                {"start": 0.1, "end": 1e300, "midi": 64, "instrument": "violin"},
+                {"start": -1.0, "end": 0.5, "midi": 64, "instrument": "violin"},
+                {"start": 0.1, "end": 0.5, "midi": -7, "instrument": "violin"},
+                {"start": 0.1, "end": 0.5, "midi": 64, "instrument": "violin"}
+            ]},
+            "band": {
+                "bass": [{"start": 3.0, "end": 1.0, "midi": 40}, {"start": 0.0, "end": 1e300, "midi": 40}],
+                "drums": [{"time": 1e300}, {"time": -0.5}, {"time": 0.5}]
+            }
+        });
+        let d = MixData::from_analysis_json(&ana);
+        assert_eq!(d.notes.len(), 1);
+        assert!(d.bass_notes.is_empty());
+        assert_eq!(d.drum_times, vec![0.5]);
+
+        // render_mix with that file never panics (it used to slice reversed / overflowing ranges).
+        let sr = 22050u32;
+        let orig = Arc::new(vec![0.05f32; sr as usize * 2]);
+        let cancel = AtomicBool::new(false);
+        let muted: Vec<String> = vec!["violin".into(), "bass".into(), "drums".into()];
+        let r = render_mix(&orig, 1, sr, Path::new("/nonexistent/audio.wav"), Some(&ana), &muted, &cancel);
+        assert!(r.is_some());
+    }
+
+    #[test]
+    fn stems_behind_symlinks_are_ignored() {
+        let dir = crate::decode::tests::temp_dir("mixer_stem_links");
+        let audio = dir.join("audio.wav");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let names = ["drums", "bass", "guitar", "other"];
+        for n in names {
+            crate::decode::tests::write_wav(&elsewhere.join(format!("{n}.wav")), &[0.1; 4410], 1, 22050);
+        }
+        // A symlinked stems folder is refused as a whole.
+        std::os::unix::fs::symlink(&elsewhere, dir.join("stems")).unwrap();
+        assert!(available_stems(&audio).is_empty());
+        std::fs::remove_file(dir.join("stems")).unwrap();
+
+        // A real folder whose stems are symlinks lists none of them.
+        let stems = dir.join("stems");
+        std::fs::create_dir_all(&stems).unwrap();
+        for n in names {
+            std::os::unix::fs::symlink(elsewhere.join(format!("{n}.wav")), stems.join(format!("{n}.wav"))).unwrap();
+        }
+        assert!(available_stems(&audio).is_empty());
+        // ... and the decoder refuses to open one through the link.
+        let cancel = AtomicBool::new(false);
+        assert!(decode::decode_file_nofollow(&stems.join("bass.wav"), 60.0, &cancel, &mut |_| {}).is_err());
+
+        // Real stems are listed and decode.
+        for n in names {
+            std::fs::remove_file(stems.join(format!("{n}.wav"))).unwrap();
+            crate::decode::tests::write_wav(&stems.join(format!("{n}.wav")), &[0.1; 4410], 1, 22050);
+        }
+        assert_eq!(available_stems(&audio).len(), 4);
+        assert!(decode::decode_file_nofollow(&stems.join("bass.wav"), 60.0, &cancel, &mut |_| {}).is_ok());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

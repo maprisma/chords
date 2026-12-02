@@ -97,11 +97,21 @@ fn map_sym_error(e: SymError) -> EngineError {
 /// never waits on, or reads endlessly from, something that is not a file.
 /// Symlinks to regular files are fine (a library may link its audio).
 pub fn open_regular(path: &Path) -> EResult<File> {
+    open_regular_flags(path, 0)
+}
+
+/// [`open_regular`] that also refuses a symlink as the last path element
+/// (`O_NOFOLLOW`), for files the engine finds by itself in a song folder.
+pub fn open_regular_nofollow(path: &Path) -> EResult<File> {
+    open_regular_flags(path, libc::O_NOFOLLOW)
+}
+
+fn open_regular_flags(path: &Path, extra: libc::c_int) -> EResult<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let cant = |what: String| EngineError::new(ErrorCode::Io, format!("cannot open {}: {what}", path.display()));
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | extra)
         .open(path)
         .map_err(|e| cant(e.to_string()))?;
     let meta = file.metadata().map_err(|e| cant(e.to_string()))?;
@@ -132,9 +142,28 @@ pub fn decode_file_with_limit(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> EResult<Decoded> {
+    decode_opened(open_regular(path)?, path, max_seconds, cancel, progress)
+}
+
+/// [`decode_file_with_limit`] that refuses a symlink (see [`open_regular_nofollow`]).
+pub fn decode_file_nofollow(
+    path: &Path,
+    max_seconds: f64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Decoded> {
+    decode_opened(open_regular_nofollow(path)?, path, max_seconds, cancel, progress)
+}
+
+fn decode_opened(
+    file: File,
+    path: &Path,
+    max_seconds: f64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> EResult<Decoded> {
     let limit = max_seconds.clamp(60.0, MAX_SECONDS);
     let limit_min = (limit / 60.0).round() as u32;
-    let file = open_regular(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {

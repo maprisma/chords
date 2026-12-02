@@ -2097,6 +2097,10 @@ final class SongLibrary {
 
   /// Re-analyses an entry using [engine] (local audio file or YouTube URL),
   /// saving the new `analysis.json` and optionally updating `song.cho`.
+  ///
+  /// [isCancelled] is asked after the load and after the analysis: once it says yes, a
+  /// `LibraryError('cancelled')` is thrown and nothing is analysed or written (a Cancel between
+  /// the load and the analysis has no engine job to stop yet).
   Future<LibraryEntry> reanalyse(
     String id,
     EngineBackend engine, {
@@ -2104,7 +2108,12 @@ final class SongLibrary {
     int beatsPerBar = 4,
     int? maxSeconds,
     String? capture,
+    bool Function()? isCancelled,
   }) async {
+    void stopIfCancelled() {
+      if (isCancelled?.call() ?? false) throw LibraryError('cancelled', 'The reanalysis of "$id" was cancelled');
+    }
+
     final entry = _require(id);
     final dir = entryDir(id);
     final localAudio = audioFilePath(id);
@@ -2125,7 +2134,9 @@ final class SongLibrary {
       throw LibraryError('no_audio', 'Entry "$id" has no audio source to analyse');
     }
 
+    stopIfCancelled();
     final analysis = await engine.analyse(capture: capture);
+    stopIfCancelled();
     var updated = lock(() {
       writeAnalysis(id, analysis);
       var next = _require(id).copyWith(

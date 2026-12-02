@@ -266,8 +266,10 @@ class _SheetPageState extends State<SheetPage> with SingleTickerProviderStateMix
       ),
     ),
     menuChildren: [
-      MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.askTips, child: Text(tr('Beginner tips and strumming'))),
-      MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: (b.timeline ?? const []).isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
+      // tips and the chord check rest while any Ask AI request runs (a song look-up or a coach
+      // question too): the helper answers one request at a time
+      MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.aiBusy ? null : model.askTips, child: Text(tr('Beginner tips and strumming'))),
+      MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: model.aiBusy || (b.timeline ?? const []).isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
       if (widget.onAskAi != null)
         MenuItemButton(key: const ValueKey('ai-coach'), leadingIcon: const Icon(Icons.auto_awesome), onPressed: () => widget.onAskAi!(category: 'chords'), child: Text(tr('Open Ask AI…'))),
     ],

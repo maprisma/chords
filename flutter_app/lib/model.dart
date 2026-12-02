@@ -1066,6 +1066,9 @@ class ChordsModel extends ChangeNotifier {
         // a song already in the library: its own length, also beyond today's import limit
         maxSeconds: engineMaxSeconds(entry, maxImportMinutes),
         capture: noteCapture,
+        // a Cancel (or the window closed) between the load and the analysis: nothing is analysed
+        // or written (the engine has no job to stop yet)
+        isCancelled: () => j.cancelled || _disposed,
       );
       if (j.cancelled) return;
       _loaded = id;
@@ -1124,6 +1127,7 @@ class ChordsModel extends ChangeNotifier {
       if (busy) notice(tr('An import is running; wait for it or cancel it.'));
       return;
     }
+    if (_aiTaken()) return;
     // the job runs from the click on: Cancel reaches the helper check too, a second click waits
     final j = ImportJob(words, stage: 'ai');
     if (!_startJob(j)) return;
@@ -2214,6 +2218,15 @@ class ChordsModel extends ChangeNotifier {
 
   /// Whether any Ask AI request (song lookup, coach, tips or chord check) is currently running.
   bool get aiBusy => askingAi || askingCoach || job?.stage == 'ai';
+
+  /// True (and a notice) while another Ask AI request runs: the helper answers one request at a
+  /// time, so a second one (from another page) would fail with "another Ask is running", and a
+  /// Cancel of either would stop both.
+  bool _aiTaken() {
+    if (!aiBusy) return false;
+    notice(tr('Another Ask AI request is running; wait for it or cancel it.'));
+    return true;
+  }
   String? coachQuestion;
 
   /// The Ask AI category the last coach question was asked in (the page stays on it while the
@@ -2243,7 +2256,7 @@ class ChordsModel extends ChangeNotifier {
 
   Future<void> askGuitarCoach(String question, {String category = 'chords', String? instrument, String? language}) async {
     final q = question.trim();
-    if (q.isEmpty || askingCoach) return;
+    if (q.isEmpty || _aiTaken()) return;
     // the song and the question are taken at the click, before the helper check: a Cancel, a
     // song opened or the window closed meanwhile and nothing is asked
     askingCoach = true;
@@ -2314,7 +2327,7 @@ class ChordsModel extends ChangeNotifier {
   static const defaultStrum = 'D DU UDU';
 
   Future<void> askTips() async {
-    if (sheet == null || askingAi) return;
+    if (sheet == null || _aiTaken()) return;
     askingAi = true;
     final seq = ++_aiSeq, id = currentId;
     bool current() => !_disposed && seq == _aiSeq && currentId == id;
@@ -2346,7 +2359,7 @@ class ChordsModel extends ChangeNotifier {
 
   Future<void> askCheck() async {
     final a = analysis;
-    if (a == null || a.chords.isEmpty || askingAi) return;
+    if (a == null || a.chords.isEmpty || _aiTaken()) return;
     askingAi = true;
     final seq = ++_aiSeq, id = currentId;
     bool current() => !_disposed && seq == _aiSeq && currentId == id && identical(analysis, a);

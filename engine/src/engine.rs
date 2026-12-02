@@ -1111,51 +1111,51 @@ impl Engine {
         std::thread::Builder::new()
             .name("mixer".into())
             .spawn(move || {
-                let Some(mixed) = mixer::render_mix(
-                    &track.pcm,
-                    track.channels,
-                    track.sample_rate,
-                    &track.audio_path,
-                    analysis_json.as_ref(),
-                    &muted,
-                    &cancel,
-                ) else {
-                    out.reply(&id, Ok(json!({"muted": muted, "superseded": true})));
-                    return;
-                };
-                // Drop stale render if a newer set_mix arrived while we were computing.
-                if seq != mix_seq.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
-                    out.reply(&id, Ok(json!({"muted": muted, "superseded": true})));
-                    return;
-                }
-                // Offload device-rate resampling onto this mixer thread so the player thread never stalls.
-                let dev_rate = dev_rate_atom.load(Ordering::Acquire);
-                let play_pcm = if dev_rate > 0 && dev_rate != track.sample_rate {
-                    match decode::resample(&mixed, track.channels, track.sample_rate, dev_rate) {
-                        Ok(res) => Some((Arc::new(res), dev_rate)),
-                        Err(_) => None,
+                // A panic (a malformed analysis.json, a bug) still answers the request
+                // instead of leaving `set_mix` waiting for the RPC timeout.
+                let r = guarded("the mixer", || {
+                    let superseded = || Ok(json!({"muted": muted, "superseded": true}));
+                    let Some(mixed) = mixer::render_mix(
+                        &track.pcm,
+                        track.channels,
+                        track.sample_rate,
+                        &track.audio_path,
+                        analysis_json.as_ref(),
+                        &muted,
+                        &cancel,
+                    ) else {
+                        return superseded();
+                    };
+                    // Drop stale render if a newer set_mix arrived while we were computing.
+                    if seq != mix_seq.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                        return superseded();
                     }
-                } else {
-                    None
-                };
-                if seq != mix_seq.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
-                    out.reply(&id, Ok(json!({"muted": muted, "superseded": true})));
-                    return;
-                }
-                let _ = player_tx.send(PlayerMsg::SetMix {
-                    track_id: track.id,
-                    seq,
-                    track_pcm: mixed,
-                    play_pcm,
-                });
-                let stems = mixer::available_stems(&track.audio_path);
-                out.reply(
-                    &id,
+                    // Offload device-rate resampling onto this mixer thread so the player thread never stalls.
+                    let dev_rate = dev_rate_atom.load(Ordering::Acquire);
+                    let play_pcm = if dev_rate > 0 && dev_rate != track.sample_rate {
+                        match decode::resample(&mixed, track.channels, track.sample_rate, dev_rate) {
+                            Ok(res) => Some((Arc::new(res), dev_rate)),
+                            Err(_) => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if seq != mix_seq.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                        return superseded();
+                    }
+                    let _ = player_tx.send(PlayerMsg::SetMix {
+                        track_id: track.id,
+                        seq,
+                        track_pcm: mixed,
+                        play_pcm,
+                    });
+                    let stems = mixer::available_stems(&track.audio_path);
                     Ok(json!({
                         "muted": muted,
                         "mode": if stems.len() >= 4 { "stems" } else { "dsp" },
-                    })),
-                );
+                    }))
+                });
+                out.reply(&id, r);
             })
             .map_err(|e| EngineError::new(ErrorCode::Internal, format!("mixer thread: {e}")))?;
         Ok(())
@@ -1189,13 +1189,22 @@ impl Engine {
         let id = req.id.clone();
         if let Err(e) = std::thread::Builder::new().name("yt-search".into()).spawn(move || {
             let _guard = guard;
-            let r = youtube::search(&query, limit, max_seconds).map(|videos| json!({ "videos": videos }));
+            let r = guarded("the YouTube search", || {
+                youtube::search(&query, limit, max_seconds).map(|videos| json!({ "videos": videos }))
+            });
             out.reply(&id, r);
         }) {
             return Err(EngineError::new(ErrorCode::Internal, format!("search thread: {e}")));
         }
         Ok(())
     }
+}
+
+/// Run `work` on a worker thread's behalf: a panic becomes an `internal` error
+/// reply ("<what> failed") instead of a thread that dies without answering.
+fn guarded(what: &str, work: impl FnOnce() -> EResult<Value>) -> EResult<Value> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| err(ErrorCode::Internal, format!("{what} failed")))
 }
 
 /// Make `track` the current one and hand its PCM to the player. Adds the
@@ -2675,6 +2684,45 @@ mod tests {
         assert_eq!(r5["ok"], json!(true), "{r5}");
         assert_eq!(r5["muted"], json!([]));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn set_mix_answers_on_a_malformed_sibling_analysis_json() {
+        // Reversed spans, huge, negative and non-numeric times in a reopened song's
+        // analysis.json used to slice a reversed / overflowing frame range and kill the
+        // mixer thread without a reply (set_mix then waited for the RPC timeout).
+        let h = Harness::new();
+        let dir = temp_dir("eng-set-mix-bad-json");
+        let p = song_wav(&dir);
+        let bad = json!({
+            "melody": {"notes": [
+                {"start": 5.0, "end": 0.1, "midi": 64, "instrument": "violin"},
+                {"start": 0.1, "end": 1e300, "midi": 64, "instrument": "violin"},
+                {"start": -3.0, "end": 1.0, "midi": 64, "instrument": "violin"},
+                {"start": 0.2, "end": 0.9, "midi": 99999, "instrument": "violin"},
+                {"start": 0.2, "end": 0.9, "midi": 64, "instrument": "violin"}
+            ]},
+            "band": {
+                "bass": [{"start": 9.0, "end": 1.0, "midi": 40}, {"start": 0.0, "end": 1e300, "midi": 40}],
+                "drums": [{"time": 1e300}, {"time": -1.0}, {"time": 0.5}]
+            }
+        });
+        std::fs::write(dir.join("analysis.json"), bad.to_string()).unwrap();
+        h.send(&json!({"id":1,"cmd":"load","path":p}).to_string());
+        assert_eq!(h.reply(1)["ok"], json!(true));
+        h.send(r#"{"id":2,"cmd":"set_mix","muted":["violin","bass","drums"]}"#);
+        let r = h.reply(2);
+        assert_eq!(r["ok"], json!(true), "{r}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn guarded_turns_a_worker_panic_into_an_internal_error() {
+        let r = guarded("the YouTube search", || panic!("boom"));
+        let e = r.unwrap_err();
+        assert_eq!(e.code.as_str(), "internal");
+        assert!(e.message.contains("the YouTube search failed"), "{}", e.message);
+        assert_eq!(guarded("x", || Ok(json!(1))).unwrap(), json!(1));
     }
 
     #[test]

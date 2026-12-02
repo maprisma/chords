@@ -133,7 +133,10 @@ class _AskAiPageState extends State<AskAiPage> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    // a request started from outside the page (a song look-up from the Library's notice, a
+    // coach question …) moves the page to that request's category, so its progress and Cancel
+    // show and the other categories rest
+    if (mounted) setState(() => _category = _settled(_category));
   }
 
   String _about(String cat) => switch (cat) {
@@ -200,8 +203,9 @@ class _AskAiPageState extends State<AskAiPage> {
     final text = _prompt.text.trim();
     if (text.isEmpty) return;
     final m = widget.model;
-    // Ask AI off: nothing is sent (the field and Ask are off too)
-    if (!m.aiPossible) return;
+    // Ask AI off, or another Ask AI request (tips, a chord check …) runs: nothing is sent (the
+    // field and Ask are off too)
+    if (!m.aiPossible || m.aiBusy) return;
     if (_category == 'songs') {
       if (m.busy) return;
       await m.askAiForSong(text);
@@ -220,6 +224,9 @@ class _AskAiPageState extends State<AskAiPage> {
     final running = _category == 'songs' ? (m.job?.stage == 'ai') : m.askingCoach;
     final anyRunning = _requestRuns(m);
     final off = !m.aiPossible;
+    // the composer rests while any Ask AI request runs (also tips or a chord check started on
+    // the Sheet page): the helper answers one request at a time
+    final resting = off || m.aiBusy;
     final noteNames = namingOf(widget.settings['note_names'] as String?);
     final catEntry = askAiCategories.firstWhere((e) => e.$1 == _category, orElse: () => askAiCategories.first);
     final examples = _examples(_category);
@@ -329,7 +336,7 @@ class _AskAiPageState extends State<AskAiPage> {
                             avatar: Icon(examples[i].$1, size: 15, color: scheme.primary),
                             label: Text(examples[i].$2, style: text.bodySmall),
                             visualDensity: VisualDensity.compact,
-                            onPressed: running || off ? null : () => _fillExample(examples[i].$2),
+                            onPressed: resting ? null : () => _fillExample(examples[i].$2),
                           ),
                       ],
                     ),
@@ -359,7 +366,7 @@ class _AskAiPageState extends State<AskAiPage> {
                       key: const ValueKey('ask-ai-field'),
                       controller: _prompt,
                       focusNode: _focus,
-                      enabled: !running && !off,
+                      enabled: !resting,
                       minLines: 1,
                       maxLines: 3,
                       textInputAction: TextInputAction.send,
@@ -372,7 +379,7 @@ class _AskAiPageState extends State<AskAiPage> {
                           tr: tr,
                           controller: _prompt,
                           focusNode: _focus,
-                          enabled: !running && !off,
+                          enabled: !resting,
                         ),
                       ),
                     ),
@@ -424,7 +431,7 @@ class _AskAiPageState extends State<AskAiPage> {
                         const SizedBox(width: AppSpace.xs),
                         FilledButton.icon(
                           key: const ValueKey('ask-ai-send'),
-                          onPressed: running || off ? null : () => unawaited(_send()),
+                          onPressed: resting ? null : () => unawaited(_send()),
                           icon: running
                               ? SizedBox.square(
                                   dimension: 16,

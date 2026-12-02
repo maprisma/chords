@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.7.4 (2026-12-02)
+
+Leftover Low findings of the 1.7.3 release reviews:
+
+- **One Ask AI request at a time, on every page:** a song look-up, a Guitar Coach question, beginner tips and
+  the chord check each refuse to start while another of them runs, with a notice ("Another Ask AI request is
+  running; wait for it or cancel it.") instead of failing with "another Ask is running" or stopping the running
+  one with its Cancel (`flutter_app/lib/model.dart` → `_aiTaken`, `askAiForSong`, `askGuitarCoach`, `askTips`,
+  `askCheck`). The Sheet page's Ask AI menu rests *Beginner tips and strumming* and *Check the detected chords*,
+  and the Ask AI page's prompt field, dictation, examples and Ask button rest, while any AI request runs
+  (`sheet_page.dart` → `_aiMenu`; `ask_ai_page.dart` → `build`, `_send`).
+- **Ask AI page** open on a coach category moves to *Songs* when a song look-up starts from outside the page
+  (e.g. the Library notice's Ask AI), so its progress and Cancel show (`ask_ai_page.dart` → `_changed`).
+- **Find the chords again:** a Cancel (or the window closed) after the audio is loaded but before the analysis
+  starts no longer analyses anyway and overwrites `analysis.json`, the entry and the sheet; the library asks
+  after the load and after the analysis (`packages/maprisma_chords_core/lib/src/library.dart` →
+  `SongLibrary.reanalyse(isCancelled:)`; `model.dart` → `reanalyse`).
+- **Engine mixer:** note, bass and drum times from `analysis.json` are used only when finite, not negative,
+  start ≤ end and at most 4 hours (a damaged or hand-edited file could panic the mixer thread), frame ranges are
+  computed saturating, and the mixer thread answers `set_mix` with an `internal` error if it ever panics instead
+  of leaving the request to time out (`engine/src/mixer.rs` → `MixData::from_analysis_json`, `valid_span`,
+  `render_mix`; `engine/src/engine.rs` → `handle_set_mix`, `guarded`).
+- **Engine stems:** `stems/*.wav` are used only from a real `stems` folder (not a symlink) and opened with
+  `O_NOFOLLOW`, so a link there never points the decoder at another file (`mixer.rs` → `available_stems`,
+  `try_render_from_stems`; `engine/src/decode.rs` → `open_regular_nofollow`, `decode_file_nofollow`).
+- **Engine YouTube search** runs under `catch_unwind` too: a panic answers the request with an `internal` error
+  (`engine.rs` → `handle_youtube_search`).
+
 ## 1.7.3 (2026-12-01)
 
 Low findings of the agy reviews of 2026-12-01:
