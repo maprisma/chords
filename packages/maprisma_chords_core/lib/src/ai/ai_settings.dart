@@ -8,6 +8,8 @@
 ///   agent's tokens; closing it or switching it off in Settings writes `false`.
 library;
 
+import 'package:maprisma_core_kit/ai.dart' show sharedHelperAuto;
+
 /// The settings keys and their defaults (`null` = automatic).
 const aiSettingDefaults = <String, Object?>{'ai_enabled': null, 'ai_token_hint': true};
 
@@ -30,3 +32,29 @@ List<String> readyHelperIds(Iterable<Map<String, dynamic>> states) => [
   for (final s in states)
     if (s['signed_in'] == true && s['id'] is String) s['id'] as String,
 ];
+
+/// The helper Ask AI asks, from the ids in [ready] (`readyHelperIds`):
+///
+/// - [appChoice]: the helper chosen in Chords' Settings › AI (or on the Ask AI page); empty or
+///   the legacy `"shared"` follow Maprisma Settings.
+/// - [sharedChoice]: Maprisma Settings' choice (`maprisma-ai/settings.json`; `"auto"` or empty:
+///   automatic).
+///
+/// A chosen helper that is not ready is never replaced by another one: `use` is then null and
+/// `missing` names it (Ask AI stops with "… is not available"). Only automatic picks a helper
+/// itself: the first ready one (`use` null when none is).
+({String? use, String? missing}) chooseAskHelper({
+  String? appChoice,
+  String? sharedChoice,
+  required List<String> ready,
+}) {
+  final app = appChoice?.trim() ?? '';
+  final shared = sharedChoice?.trim() ?? '';
+  final chosen = app.isNotEmpty && app != 'shared'
+      ? app
+      : (shared.isNotEmpty && shared != sharedHelperAuto ? shared : null);
+  if (chosen != null) {
+    return ready.contains(chosen) ? (use: chosen, missing: null) : (use: null, missing: chosen);
+  }
+  return (use: ready.firstOrNull, missing: null);
+}

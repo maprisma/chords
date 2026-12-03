@@ -55,7 +55,9 @@ Every song you bring in is kept here, ready to practise again. At the top are th
 - **Ask AI for a song**: type title and artist (or dictate with the microphone button) and press
   **Ask AI**. The AI helper chosen in Settings › AI gives the chords and the song's structure,
   **never the lyrics**. Paste the words yourself if you want them on the sheet. The line under
-  the field says where the title goes and whether it uses tokens. **Enter** in this field only
+  the field says where the title goes and whether it uses tokens. A chosen helper that is not
+  available is never replaced by another one: the line says so and Ask AI sends nothing (only
+  automatic picks a helper itself). **Enter** in this field only
   searches your library; it never sends anything to an AI. With Ask AI off, the field only
   imports links.
 
@@ -232,9 +234,9 @@ page's question field).
 - settings: `~/.config/maprisma-chords`;
 - exports: `~/Documents/Maprisma Chords`.
 
-What leaves this PC: a YouTube link you paste is fetched from YouTube; when you click **Find
-videos & streams** on the sheet of a song without audio, its title and artist are searched on
-YouTube; a rhythm-pack link you type into Rhythm › Web Packs & Import is downloaded (HTTPS only,
+What leaves this PC: a YouTube link you paste is fetched from YouTube; when you click **Search
+YouTube** (or Retry / refresh) on the sheet of a song without audio, its title and artist are
+searched on YouTube (Ask AI never does it by itself); a rhythm-pack link you type into Rhythm › Web Packs & Import is downloaded (HTTPS only,
 public addresses only); with Ask AI on, your request goes to the AI helper you chose, and only
 when you press Ask. Nothing else.
 

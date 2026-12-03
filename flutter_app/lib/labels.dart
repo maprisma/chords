@@ -87,6 +87,10 @@ String errorText(Object e) => switch (e) {
   EngineError(code: 'process_exited' || 'disposed') => tr('The audio engine stopped.'),
   EngineError(code: 'timeout') => tr('The audio engine did not answer in time.'),
   EngineError(:final code, :final message) => trf('The audio engine failed: {0}', [message.isEmpty ? code : message]),
+  // nothing was sent: the chosen helper is down (never another one instead), or the helper the
+  // window showed is not the one Ask AI found at the Ask
+  HelperUnavailable(:final helper) => trf('{0} is not available. Start it or choose another helper in Settings › AI.', [helper]),
+  HelperChanged(:final helper) => trf('The AI helper changed to {0}. Ask again to use it.', [helper]),
   AskError(:final message) when message.contains('no signed-in') => tr('No AI helper is ready. Choose one in Maprisma Settings › AI.'),
   AskError(:final message) => trf('The AI failed: {0}', [message]),
   FormatException() => tr('The AI’s answer could not be used.'),

@@ -8,8 +8,12 @@ import 'core_bridge.dart';
 import 'model.dart';
 import 'theme.dart';
 
+/// What a YouTube search sends, said on its buttons (it is never part of an Ask AI question).
+String youTubeSearchHint() => tr('Searches YouTube online: the song’s title and artist go to YouTube.');
+
 /// Displays real YouTube videos/streams for an AI-looked-up song (or Ask AI query) with
-/// 1-click **Import** and **Open in browser** buttons.
+/// 1-click **Import** and **Open in browser** buttons. YouTube is searched only when the user
+/// clicks **Search YouTube** (or Retry / refresh): the title and artist then go to YouTube.
 class SuggestedVideosCard extends StatelessWidget {
   const SuggestedVideosCard({
     super.key,
@@ -32,6 +36,8 @@ class SuggestedVideosCard extends StatelessWidget {
     final searching = matches && model.searchingVideos;
     final searchError = matches ? model.videoSearchError : null;
     final effectiveQuery = ((matches ? model.suggestedVideosQuery : null) ?? queryFallback ?? '').trim();
+    // this card's song was searched on YouTube already (by a click)
+    final searched = matches && model.suggestedVideosQuery != null;
 
     return Container(
       key: const ValueKey('suggested-videos-card'),
@@ -75,7 +81,7 @@ class SuggestedVideosCard extends StatelessWidget {
                 const SizedBox(width: AppSpace.xs),
                 IconButton(
                   key: const ValueKey('refresh-suggested-videos'),
-                  tooltip: tr('Find videos & streams'),
+                  tooltip: youTubeSearchHint(),
                   visualDensity: VisualDensity.compact,
                   icon: searching
                       ? const SizedBox.square(dimension: 15, child: CircularProgressIndicator(strokeWidth: 1.8))
@@ -115,12 +121,15 @@ class SuggestedVideosCard extends StatelessWidget {
                 ),
                 if (effectiveQuery.isNotEmpty) ...[
                   const SizedBox(width: AppSpace.xs),
-                  OutlinedButton.icon(
-                    key: const ValueKey('retry-suggested-videos'),
-                    style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                    onPressed: () => unawaited(model.searchVideosForSong(effectiveQuery, forSongId: forSongId, force: true)),
-                    icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: Text(tr('Retry')),
+                  Tooltip(
+                    message: youTubeSearchHint(),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('retry-suggested-videos'),
+                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                      onPressed: () => unawaited(model.searchVideosForSong(effectiveQuery, forSongId: forSongId, force: true)),
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: Text(tr('Retry')),
+                    ),
                   ),
                 ],
               ],
@@ -131,17 +140,22 @@ class SuggestedVideosCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    tr('No videos found yet.'),
+                    // not searched yet: what the button sends, before it is clicked
+                    searched || effectiveQuery.isEmpty ? tr('No videos found yet.') : youTubeSearchHint(),
+                    key: const ValueKey('suggested-videos-empty'),
                     style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
                 if (effectiveQuery.isNotEmpty)
-                  OutlinedButton.icon(
-                    key: const ValueKey('retry-suggested-videos'),
-                    style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                    onPressed: () => unawaited(model.searchVideosForSong(effectiveQuery, forSongId: forSongId, force: true)),
-                    icon: const Icon(Icons.search_rounded, size: 16),
-                    label: Text(tr('Find videos & streams')),
+                  Tooltip(
+                    message: youTubeSearchHint(),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('retry-suggested-videos'),
+                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                      onPressed: () => unawaited(model.searchVideosForSong(effectiveQuery, forSongId: forSongId, force: true)),
+                      icon: const Icon(Icons.search_rounded, size: 16),
+                      label: Text(tr('Search YouTube')),
+                    ),
                   ),
               ],
             ),

@@ -405,6 +405,9 @@ class _LibraryPageState extends State<LibraryPage> {
   String? _aiHint() {
     final words = widget.askField.text.trim();
     if (words.isEmpty || !model.aiEnabled || _isLink(words)) return null;
+    // the chosen helper is down: Ask AI stops (it never sends the title to another helper)
+    final missing = model.aiHelperUnavailable;
+    if (missing != null) return trf('{0} is not available. Start it or choose another helper in Settings › AI.', [missing]);
     final helper = model.aiHelperInUse;
     if (helper == null) return null;
     final name = ChordsModel.helperName(helper);

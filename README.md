@@ -78,7 +78,12 @@ the song is over.
 
 Ask AI follows the AI helper chosen for all Maprisma apps in Maprisma Settings › AI until you
 pick another one in Chords' own **Settings › AI** (an AI agent, or a local LLM through llama.cpp,
-Ollama, LM Studio or pi); the same page switches Ask AI on or off. It can look up a song by title and artist, check the detected chords, and give
+Ollama, LM Studio or pi); the same page switches Ask AI on or off. A chosen helper (in Chords or
+in Maprisma Settings) that is not available is never replaced by another one: Ask AI then says
+"… is not available. Start it or choose another helper in Settings › AI." and sends nothing; only
+automatic picks a helper by itself. A question goes only to the helper the window shows: when the
+helpers changed since (an agent signed in, a local LLM stopped), nothing is sent and the window
+says "The AI helper changed to …. Ask again to use it." It can look up a song by title and artist, check the detected chords, and give
 beginner tips and a strumming pattern. **It returns chords and the song's structure only, never
 lyrics.** If you want the words on your sheet, paste them yourself. Its answers are suggestions:
 nothing changes until you apply them.
@@ -95,9 +100,10 @@ Everything stays on this computer, private to your user (folders 0700, files 060
 | PDF, ChordPro, notes PDF and rhythm (`.rhythm.json`) exports, each a new file (`name (2)…` when the name is taken) | `~/Documents/Maprisma Chords/` |
 | F12 screenshots and notes | `~/Pictures/Maprisma Chords/` |
 
-What leaves the computer: a YouTube link you paste is fetched from YouTube; when you click **Find
-videos & streams** on the sheet of a song without audio, its title and artist are searched on
-YouTube (never by themselves: opening a saved song stays offline); a rhythm-pack link you
+What leaves the computer: a YouTube link you paste is fetched from YouTube; when you click **Search
+YouTube** (or Retry / refresh) on the sheet of a song without audio, its title and artist are
+searched on YouTube (never by themselves: neither Ask AI nor opening a saved song searches YouTube,
+so a question to a local LLM stays on this computer); a rhythm-pack link you
 type into Rhythm › Web Packs & Import is downloaded (HTTPS only, public addresses only, 15 s and
 512 KiB at most; the four starter packs are built in); and with Ask AI your request (title and
 artist, or the detected chords) goes to the AI helper you chose. Nothing else; no telemetry.

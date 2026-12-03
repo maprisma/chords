@@ -31,6 +31,26 @@ final class AskError implements Exception {
   String toString() => message;
 }
 
+/// The helper chosen in Settings › AI (or followed from Maprisma Settings) can not answer now.
+/// Ask AI then stops: it never switches to another helper by itself (a local LLM that is down
+/// must not hand the question to a signed-in cloud agent).
+final class HelperUnavailable extends AskError {
+  HelperUnavailable(this.helper) : super('$helper is not available');
+
+  /// The chosen helper's name.
+  final String helper;
+}
+
+/// The helper Ask AI would use now is not the one the window showed (Automatic, and the helpers
+/// changed since the window last checked, e.g. an agent signed in while a local LLM was shown as
+/// "never leaves this computer"). Nothing is sent: the window checks again, the user asks again.
+final class HelperChanged extends AskError {
+  HelperChanged(this.helper) : super('the AI helper changed to $helper');
+
+  /// The name of the helper Ask AI would use now.
+  final String helper;
+}
+
 /// One helper: how it runs without tools, and how its sign-in is recognised.
 typedef Helper = ({
   String id,

@@ -7,7 +7,6 @@ import 'dart:io';
 import 'dart:math' show max, min, pow;
 
 import 'package:flutter/foundation.dart';
-import 'package:maprisma_core_kit/ai.dart' show resolveSharedHelper;
 import 'package:path/path.dart' as p;
 
 import 'core_bridge.dart';
@@ -1120,7 +1119,7 @@ class ChordsModel extends ChangeNotifier {
   }
 
   /// Ask AI for a song: chords and structure only (no lyrics), as a library entry. YouTube is
-  /// not searched here (only on the sheet card's "Find videos & streams" click).
+  /// not searched here (only on the sheet card's "Search YouTube" click).
   Future<void> askAiForSong(String request) async {
     final words = request.trim();
     if (words.isEmpty || busy) {
@@ -1139,10 +1138,10 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     final (title, artist) = splitRequest(words);
-    // YouTube is searched only on a click on "Find videos & streams" (the sheet's card), never
+    // YouTube is searched only on a click on "Search YouTube" (the sheet's card), never
     // by itself: the request goes to the helper the user chose, not to YouTube too.
     try {
-      final result = await services.ai.lookupSong(title: title, artist: artist);
+      final result = await services.ai.lookupSong(title: title, artist: artist, shown: aiHelperShown);
       if (_disposed || j.cancelled || !identical(job, j)) return;
       final song = result.toSong(title: title, artist: artist);
       final entry = library.add(
@@ -1159,6 +1158,8 @@ class ChordsModel extends ChangeNotifier {
     } on Object catch (e) {
       if (j.cancelled || _disposed) return;
       _endJob();
+      // the helpers changed since the window's check: nothing was sent, the banner follows
+      if (e is HelperChanged) unawaited(refreshAiHelpers());
       // as a failed import: the notice stays, the desktop hears of it while hidden
       _importFailed(words, e);
     }
@@ -1428,7 +1429,7 @@ class ChordsModel extends ChangeNotifier {
     }
     notifyListeners();
     // An AI-created sheet without audio shows the "Videos & streams to import" card; YouTube is
-    // searched only when its "Find videos & streams" button is clicked (opening a song stays offline).
+    // searched only when its "Search YouTube" button is clicked (opening a song stays offline).
     // Songs analysed before the latest melody/band/neural-instrument classifier version
     // get refreshed automatically without touching the chords or sheet.
     final needsMelody = _needsMelodyRefresh(analysis);
@@ -2089,31 +2090,54 @@ class ChordsModel extends ChangeNotifier {
   /// Automatic and not checked yet: it may turn out on (entry points stay usable meanwhile).
   bool get aiPossible => aiEnabled || (aiAuto && aiHelpers == null);
 
-  /// The helper Automatic mode would pick: Maprisma Settings' choice when ready, else the first ready.
-  Map<String, dynamic>? get aiAutoHelper {
-    final ready = aiReadyHelpers;
-    if (ready.isEmpty) return null;
-    String shared;
+  /// Maprisma Settings' helper choice (`"auto"` or an id; `"auto"` when it cannot be read).
+  String get _sharedHelperChoice {
     try {
-      shared = services.ai.sharedHelperId ?? '';
+      return services.ai.sharedHelperId ?? '';
     } on Object {
-      shared = '';
+      return '';
     }
-    final id = resolveSharedHelper(shared, [for (final h in ready) h['id'] as String]);
-    return ready.where((h) => h['id'] == id).firstOrNull ?? ready.first;
   }
 
+  /// [chooseAskHelper] over the helpers found, as the core decides at an Ask ([appChoice] null:
+  /// Automatic, i.e. Maprisma Settings' choice).
+  ({String? use, String? missing}) _askHelper(String? appChoice) => chooseAskHelper(
+    appChoice: appChoice,
+    sharedChoice: _sharedHelperChoice,
+    ready: [for (final h in aiReadyHelpers) h['id'] as String],
+  );
+
+  Map<String, dynamic>? _readyHelper(String? id) => id == null ? null : aiReadyHelpers.where((h) => h['id'] == id).firstOrNull;
+
+  /// The helper Automatic would pick: Maprisma Settings' choice while it is ready (none while it
+  /// is not: no switch to another helper), with Maprisma Settings on automatic the first ready.
+  Map<String, dynamic>? get aiAutoHelper => _readyHelper(_askHelper(null).use);
+
   /// The helper a question would go to: the one chosen in Settings › AI (or the Ask AI page)
-  /// when it is ready, else [aiAutoHelper].
-  Map<String, dynamic>? get aiHelperInUse {
-    final ready = aiReadyHelpers;
-    if (ready.isEmpty) return null;
-    final chosen = (services.settings.read()['ai_helper'] as String?)?.trim();
-    if (chosen != null && chosen.isNotEmpty && chosen != 'shared') {
-      final match = ready.where((h) => h['id'] == chosen).firstOrNull;
-      if (match != null) return match;
-    }
-    return aiAutoHelper;
+  /// while it is ready, none while it is not (Ask AI then says "… is not available", it never
+  /// switches to another helper), else Automatic ([aiAutoHelper]).
+  Map<String, dynamic>? get aiHelperInUse => _readyHelper(_askHelper(services.settings.read()['ai_helper'] as String?).use);
+
+  /// The name of the chosen helper (Settings › AI, or Maprisma Settings' choice followed) while it
+  /// can not answer, else null. Null too while the helpers are not checked yet.
+  String? get aiHelperUnavailable {
+    if (aiHelpers == null) return null;
+    final missing = _askHelper(services.settings.read()['ai_helper'] as String?).missing;
+    if (missing == null) return null;
+    final h = aiHelpers!.where((h) => h['id'] == missing).firstOrNull;
+    return h == null ? missing : helperName(h);
+  }
+
+  /// The helper the window shows for Ask AI (its banner and hints). Every Ask passes it on: the
+  /// core sends nothing when the helper it finds then is another one ([HelperChanged]).
+  ShownHelper get aiHelperShown => ShownHelper(aiHelperInUse?['id'] as String?);
+
+  /// [errorText] for an Ask AI error; when the helpers changed since the window's last check
+  /// ([HelperChanged]: nothing was sent), the window checks again so its banner names the helper
+  /// the next question uses.
+  String aiErrorText(Object e) {
+    if (e is HelperChanged && !_disposed) unawaited(refreshAiHelpers());
+    return errorText(e);
   }
 
   /// [h] runs on this PC (a local LLM): no tokens.
@@ -2191,8 +2215,9 @@ class ChordsModel extends ChangeNotifier {
     });
   }
 
-  /// Ask AI's state is not known yet: automatic and the helpers not checked.
-  bool get _aiUnknown => !aiEnabled && aiAuto && aiHelpers == null;
+  /// The helpers are not checked yet (and Ask AI is not switched off): an Ask waits for the check,
+  /// so the window knows which helper it shows (and automatic whether Ask AI is on).
+  bool get _aiUnknown => aiHelpers == null && aiSetting != false;
 
   /// While automatic and not checked yet, the check is waited for (never sends anything by
   /// itself). Only then: the Ask call follows [_aiOff] without another await, so a Cancel
@@ -2294,12 +2319,13 @@ class ChordsModel extends ChangeNotifier {
         capo: s?.capo ?? 0,
         tempoBpm: shownTempo,
         language: language,
+        shown: aiHelperShown,
       );
       if (!current()) return;
       coachAnswer = res;
     } on Object catch (e) {
       if (!current()) return;
-      coachError = errorText(e);
+      coachError = aiErrorText(e);
     } finally {
       if (current()) {
         askingCoach = false;
@@ -2343,12 +2369,12 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     try {
-      final t = await services.ai.beginnerTips(chords: s.played.distinctChords, key: s.soundingKey, tempoBpm: base?.tempo, capo: s.capo);
+      final t = await services.ai.beginnerTips(chords: s.played.distinctChords, key: s.soundingKey, tempoBpm: base?.tempo, capo: s.capo, shown: aiHelperShown);
       if (!current()) return;
       tips = t;
       _savePractice(practiceState.copyWith(strum: t.strumming));
     } on Object catch (e) {
-      if (current()) notice(errorText(e));
+      if (current()) notice(aiErrorText(e));
     } finally {
       if (current()) {
         askingAi = false;
@@ -2380,12 +2406,12 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     try {
-      final r = await services.ai.checkDetection(timeline: a.chords, key: a.key?.key, tempoBpm: a.tempoBpm > 0 ? a.tempoBpm : null);
+      final r = await services.ai.checkDetection(timeline: a.chords, key: a.key?.key, tempoBpm: a.tempoBpm > 0 ? a.tempoBpm : null, shown: aiHelperShown);
       if (!current()) return;
       corrections = r;
       if (r.corrections.isEmpty) notice(tr('The AI found nothing to correct.'));
     } on Object catch (e) {
-      if (current()) notice(errorText(e));
+      if (current()) notice(aiErrorText(e));
     } finally {
       if (seq == _aiSeq && !_disposed) {
         askingAi = false;

@@ -105,6 +105,9 @@ class _AskAiPageState extends State<AskAiPage> {
       _prompt.selection = TextSelection.collapsed(offset: _prompt.text.length);
     }
     widget.model.addListener(_changed);
+    // the helpers again (not under a running question): the page names the helper the next
+    // question really uses, also when an agent signed in or a local LLM started since the last check
+    if (!widget.model.aiBusy) unawaited(widget.model.refreshAiHelpers());
   }
 
   @override
@@ -396,6 +399,11 @@ class _AskAiPageState extends State<AskAiPage> {
                                 () {
                                   final use = m.aiHelperInUse;
                                   if (use != null) return trf('AI: {0} · Never returns lyrics.', [ChordsModel.helperName(use)]);
+                                  // the chosen helper is down: Ask AI stops, it never asks another one
+                                  final missing = m.aiHelperUnavailable;
+                                  if (missing != null) {
+                                    return trf('{0} is not available. Start it or choose another helper in Settings › AI.', [missing]);
+                                  }
                                   return tr('Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.');
                                 }(),
                                 style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),

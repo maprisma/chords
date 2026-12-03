@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.5" date="2026-12-03">
+      <description>
+        <p>Ask AI never hands a question to another helper by itself: a chosen helper that is not available stops it with a message, and a question goes only to the helper the window shows. YouTube is searched only on a click on Search YouTube, whose buttons say what goes to YouTube.</p>
+      </description>
+    </release>
     <release version="1.7.4" date="2026-12-02">
       <description>
         <p>Review fixes: one Ask AI request at a time across all pages (the other AI buttons rest while one runs), the Ask AI page follows a request started elsewhere, a reanalysis cancelled right after loading writes nothing, and the engine refuses stem files behind symlinks and always answers a mix or YouTube search, also on a damaged analysis file.</p>

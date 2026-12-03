@@ -15,7 +15,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/ai.dart'
-    show readSharedHelper, resolveSharedHelper, sharedAiSettingsFile;
+    show readSharedHelper, sharedAiSettingsFile;
 import 'package:maprisma_core_kit/files.dart' show userHome, xdgConfigHome;
 
 import '../rhythm.dart';
@@ -837,8 +837,16 @@ GuitarCoachResult parseGuitarCoachAnswer(String raw) {
 // High-level AI facade using Maprisma's shared helper settings
 // ---------------------------------------------------------------------------
 
+/// The helper the window showed for an Ask (its banner and hints; [id] null: none). An Ask that
+/// carries it sends nothing when the helper found at the Ask is another one ([HelperChanged]).
+final class ShownHelper {
+  const ShownHelper(this.id);
+  final String? id;
+}
+
 /// Runs the Maprisma Chords AI prompts through either the app's selected AI agent/LLM
 /// (`ai_helper`) or the shared AI helper configured in `~/.config/maprisma-ai/settings.json`.
+/// A chosen helper that is not ready is never replaced by another one ([HelperUnavailable]).
 final class ChordsAi {
   ChordsAi({
     Map<String, String>? environment,
@@ -886,27 +894,35 @@ final class ChordsAi {
 
   static const _aiOff = 'Ask AI is off; turn it on in Settings › AI';
 
-  String _resolveHelper(List<Map<String, dynamic>> states) {
+  /// The helper to ask now ([chooseAskHelper]: the chosen one or nothing, only automatic picks
+  /// one itself). [shown]: the helper the window showed; another one found now sends nothing.
+  String _resolveHelper(List<Map<String, dynamic>> states, ShownHelper? shown) {
     final ready = readyHelperIds(states);
     final enabled = _aiEnabled;
     if (enabled != null && !aiEffective(enabled(), ready)) {
       throw AskError(_aiOff);
     }
-    final preferred = _helperOverride?.call()?.trim();
-    if (preferred != null && preferred.isNotEmpty && preferred != 'shared') {
-      if (ready.contains(preferred)) return preferred;
-      // Allow explicit direct local LLM ids even if discovery raced with startup.
-      if (preferred.startsWith('llama:') || preferred.startsWith('ollama:') || preferred.startsWith('lmstudio:')) return preferred;
+    String name(String id) {
+      final raw = states.where((s) => s['id'] == id).firstOrNull?['name'];
+      return raw is String && raw.trim().isNotEmpty ? raw.trim() : id;
     }
-    final choice = readSharedHelper(_sharedSettingsFile);
-    final selected = resolveSharedHelper(choice, ready);
+
+    final pick = chooseAskHelper(
+      appChoice: _helperOverride?.call(),
+      sharedChoice: readSharedHelper(_sharedSettingsFile),
+      ready: ready,
+    );
+    final missing = pick.missing;
+    if (missing != null) throw HelperUnavailable(name(missing));
+    final selected = pick.use;
     if (selected == null) {
       throw AskError('no signed-in AI helper available');
     }
+    if (shown != null && shown.id != selected) throw HelperChanged(name(selected));
     return selected;
   }
 
-  Future<String> _ask(String prompt) async {
+  Future<String> _ask(String prompt, ShownHelper? shown) async {
     // one runner session from the helper look-up on: a cancel() while the helpers are probed
     // stops this Ask instead of being lost (the runner used to clear it when the helper started)
     final session = _runner.begin();
@@ -916,7 +932,7 @@ final class ChordsAi {
       if (_aiEnabled?.call() == false) throw AskError(_aiOff);
       final states = await listHelpers();
       if (session.cancelled) throw AskError('cancelled');
-      final helperId = _resolveHelper(states);
+      final helperId = _resolveHelper(states, shown);
       if (_askOverride != null) {
         final answer = await _askOverride(helperId, prompt);
         if (session.cancelled) throw AskError('cancelled');
@@ -929,9 +945,10 @@ final class ChordsAi {
   }
 
   /// Prompt 1: looks up chords & section structure (never lyrics) for a song.
-  Future<SongLookupResult> lookupSong({required String title, String artist = ''}) async {
+  /// [shown]: the helper the window showed (see [ShownHelper]).
+  Future<SongLookupResult> lookupSong({required String title, String artist = '', ShownHelper? shown}) async {
     final prompt = buildSongLookupPrompt(title: title, artist: artist);
-    final answer = await _ask(prompt);
+    final answer = await _ask(prompt, shown);
     return parseSongLookupAnswer(answer);
   }
 
@@ -940,13 +957,14 @@ final class ChordsAi {
     required List<TimedChord> timeline,
     MusicalKey? key,
     double? tempoBpm,
+    ShownHelper? shown,
   }) async {
     final prompt = buildCheckDetectionPrompt(
       timeline: timeline,
       key: key,
       tempoBpm: tempoBpm,
     );
-    final answer = await _ask(prompt);
+    final answer = await _ask(prompt, shown);
     return parseCheckDetectionAnswer(answer, timeline: timeline);
   }
 
@@ -956,6 +974,7 @@ final class ChordsAi {
     MusicalKey? key,
     double? tempoBpm,
     int capo = 0,
+    ShownHelper? shown,
   }) async {
     final prompt = buildBeginnerTipsPrompt(
       chords: chords,
@@ -963,7 +982,7 @@ final class ChordsAi {
       tempoBpm: tempoBpm,
       capo: capo,
     );
-    final answer = await _ask(prompt);
+    final answer = await _ask(prompt, shown);
     return parseBeginnerTipsAnswer(answer);
   }
 
@@ -980,6 +999,7 @@ final class ChordsAi {
     int capo = 0,
     double? tempoBpm,
     String? language,
+    ShownHelper? shown,
   }) async {
     final prompt = buildGuitarCoachPrompt(
       question: question,
@@ -994,7 +1014,7 @@ final class ChordsAi {
       tempoBpm: tempoBpm,
       language: language,
     );
-    final answer = await _ask(prompt);
+    final answer = await _ask(prompt, shown);
     return parseGuitarCoachAnswer(answer);
   }
 }

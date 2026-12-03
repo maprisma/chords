@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.7.5 (2026-12-03)
+
+Port of the Chords plugin 1.4.5 (marketplace review #16363, both Mediums):
+
+- **A chosen AI helper that is not available is never replaced by another one:** when the helper chosen in
+  Settings › AI (or Maprisma Settings' choice that Chords follows) cannot answer, e.g. a local LLM that is not
+  running, Ask AI sends nothing and says "<helper> is not available. Start it or choose another helper in
+  Settings › AI." instead of asking the first signed-in agent; only automatic picks a helper itself. The
+  "explicit local LLM id" shortcut that asked a chosen local LLM discovery did not list is gone too
+  (`packages/maprisma_chords_core/lib/src/ai/ai_settings.dart` → `chooseAskHelper`; `ai/prompts.dart` →
+  `ChordsAi._resolveHelper`; `ai/ask_ai.dart` → `HelperUnavailable`; `flutter_app/lib/labels.dart` →
+  `errorText`). The window says so where Ask AI is pressed: the Library field's hint and the Ask AI page
+  (`model.dart` → `aiHelperInUse`, `aiAutoHelper`, `aiHelperUnavailable`; `library_page.dart` → `_aiHint`;
+  `ask_ai_page.dart`).
+- **A question goes only to the helper the window showed:** every Ask (song look-up, coach, tips, chord check)
+  passes the helper the window names (`model.dart` → `aiHelperShown`, `ShownHelper`) and the core sends
+  nothing when the helper it finds at the Ask is another one (`HelperChanged`, e.g. an agent signed in while a
+  local LLM was shown as "never leaves this computer"); the window checks the helpers again and says "The AI
+  helper changed to <helper>. Ask again to use it." (`model.dart` → `aiErrorText`). An Ask waits for the
+  first helper check also with Ask AI switched on (`_aiUnknown`), and the Ask AI page checks the helpers each
+  time it opens (not while a question runs; `ask_ai_page.dart` → `initState`).
+- **YouTube only on a click, said on the button:** (Ask AI and opening an AI song stopped searching YouTube in
+  1.7.3.) The videos card's button is now **Search YouTube**; before a search the card, and the button, Retry
+  and the refresh icon as tooltip, say "Searches YouTube online: the song’s title and artist go to YouTube."
+  (`suggested_videos_card.dart` → `youTubeSearchHint`). Settings › About › Your data, README and manual say
+  so; new texts in all 8 languages.
+
 ## 1.7.4 (2026-12-02)
 
 Leftover Low findings of the 1.7.3 release reviews:
