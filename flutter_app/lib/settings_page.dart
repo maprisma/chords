@@ -238,7 +238,7 @@ class ChordsSettingsPage extends StatelessWidget {
 
 /// Settings › AI: the Ask AI switch (automatic until the user switches it: on while an AI agent
 /// or local LLM is ready), which agent or local LLM answers (Claude Code, Codex, Gemini,
-/// Antigravity, pi local models, llama-server, Ollama, or Maprisma Settings › AI's choice), the
+/// Antigravity, pi, Hermes, llama-server, Ollama, LM Studio, or Maprisma Settings › AI's choice), the
 /// helpers found, and the token hint of the Ask AI page.
 class _AiSettingsSection extends StatefulWidget {
   const _AiSettingsSection({required this.settings, required this.onSetting, this.ai, this.model});

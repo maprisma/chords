@@ -101,7 +101,7 @@ its own process group, so Cancel stops all of it, and a cap on the files it writ
 private folder, with a minimal environment that holds only its own API key, no tools, and the
 answer size and time bounded. Codex runs inside `bwrap` (bubblewrap), read-only, without shell or
 web. A local model server is asked directly over HTTP; Chords never starts or stops a server or a
-service (no `systemctl`): one that is not running is "not available". Looking for helpers reads
+service: one that is not running is "not available". Looking for helpers reads
 `PATH`, the agents' sign-in files and the loopback ports' owners (`sock_diag`), nothing else.
 
 ## Privacy and data
