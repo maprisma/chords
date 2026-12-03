@@ -206,6 +206,11 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     // advertise text/uri-list or UTF-8 text when Flutter's Clipboard.getData
     // returns empty. Bounded at 4 MiB so an oversized clipboard never causes an
     // unbounded copy.
+    // Known GTK3 limit: the wait_for_* calls buffer the whole selection before the size check
+    // and have no deadline of ours. They spin a nested main loop (the window keeps drawing), Dart
+    // gives up after 400 ms (window.dart → clipboardText), and this runs only on an explicit Paste
+    // when Flutter's own clipboard read came back empty. An async rewrite (request_* + timeout)
+    // needs a live paste test on Wayland/X11 first.
     constexpr gint kMaxClipboardBytes = 4 * 1024 * 1024;
     GtkClipboard* cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
     gboolean oversized = FALSE;

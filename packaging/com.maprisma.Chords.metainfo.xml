@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.6" date="2026-12-04">
+      <description>
+        <p>Review fixes: a chosen local model server that is not running is named the same way in the hints and in the error, and a mise-managed AI helper that disappears during a question ends it with an error instead of an unexpected failure.</p>
+      </description>
+    </release>
     <release version="1.7.5" date="2026-12-03">
       <description>
         <p>Ask AI never hands a question to another helper by itself: a chosen helper that is not available stops it with a message, and a question goes only to the helper the window shows. Only llama-server, Ollama and LM Studio count as local; AI agents never do, and Chords starts no model server. YouTube is searched only on a click on Search YouTube, whose buttons say what goes to YouTube.</p>

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.6 (2026-12-04)
+
+Leftover Low findings of the 1.7.5 release review (agy round 2):
+
+- A chosen local model server that is stopped (so discovery no longer lists it) is named in the Library hint
+  and on the Ask AI page as the "… is not available" error names it, e.g. "Ollama · llama3.2" instead of
+  `ollama:llama3.2` (`flutter_app/lib/model.dart` → `aiHelperUnavailable`).
+- A `mise which` target that disappears or turns into a broken link between the check and its resolution is
+  "no binary" (`packages/maprisma_chords_core/lib/src/ai/ask_ai.dart` → `realBinary`), so the Ask ends with an
+  `AskError` instead of an unwrapped `FileSystemException`.
+- The GTK3 clipboard fallback's limit (whole selection buffered by GTK, no deadline of its own; Dart gives up
+  after 400 ms) is documented where it runs (`flutter_app/linux/runner/my_application.cc` → `window_call_cb`);
+  an async rewrite waits for a live paste test.
+
 ## 1.7.5 (2026-12-03)
 
 Port of the Chords plugin 1.4.5 (marketplace review #16363, both Mediums):

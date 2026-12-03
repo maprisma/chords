@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-chords-bar"
-version = "1.7.5"
+version = "1.7.6"
 edition = "2024"
 license = "MIT"
 description = "Maprisma Chords's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"

@@ -2144,8 +2144,9 @@ class ChordsModel extends ChangeNotifier {
     if (aiHelpers == null) return null;
     final missing = _askHelper().missing;
     if (missing == null) return null;
+    // a stopped local server is not listed: its name from the id, as in the error ([askHelperName])
     final h = aiHelpers!.where((h) => h['id'] == missing).firstOrNull;
-    return h == null ? missing : helperName(h);
+    return helperName(h ?? {'id': missing});
   }
 
   /// The helper the window shows for Ask AI (its banner and hints, from the snapshot above).

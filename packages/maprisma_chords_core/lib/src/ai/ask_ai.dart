@@ -673,7 +673,11 @@ Future<String?> realBinary(String command, Map<String, String> environment) asyn
       includeParentEnvironment: false,
     ))?.trim();
     if (out == null || out.isEmpty || !FileSystemEntity.isFileSync(out)) return null;
-    return File(out).resolveSymbolicLinksSync();
+    try {
+      return File(out).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return null; // gone or a broken link since the check: no binary, as for [whichCommand]
+    }
   }
   return real;
 }
