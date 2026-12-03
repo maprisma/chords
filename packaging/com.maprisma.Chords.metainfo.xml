@@ -22,7 +22,7 @@
   <releases>
     <release version="1.7.5" date="2026-12-03">
       <description>
-        <p>Ask AI never hands a question to another helper by itself: a chosen helper that is not available stops it with a message, and a question goes only to the helper the window shows. YouTube is searched only on a click on Search YouTube, whose buttons say what goes to YouTube.</p>
+        <p>Ask AI never hands a question to another helper by itself: a chosen helper that is not available stops it with a message, and a question goes only to the helper the window shows. Only llama-server, Ollama and LM Studio count as local; AI agents never do, and Chords starts no model server. YouTube is searched only on a click on Search YouTube, whose buttons say what goes to YouTube.</p>
       </description>
     </release>
     <release version="1.7.4" date="2026-12-02">

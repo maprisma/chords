@@ -378,7 +378,8 @@ void main() {
           {'id': 'ollama:llama3.2', 'name': 'Ollama · llama3.2', 'signed_in': true, 'installed': true, 'local': true},
           {'id': 'llama:gemma-4', 'name': 'llama.cpp · gemma-4', 'signed_in': true, 'installed': true, 'local': true},
           {'id': 'lmstudio:qwen2.5', 'name': 'LM Studio · qwen2.5', 'signed_in': true, 'installed': true, 'local': true},
-          {'id': 'pi:local/mistral', 'name': 'pi · mistral', 'signed_in': true, 'installed': true, 'local': true},
+          // an agent is never local (1.7.5), even with a local flag from an older helper list
+          {'id': 'pi', 'name': 'pi · mistral', 'signed_in': true, 'installed': true, 'local': true},
         ],
       );
       final w = await openWindow(tester, ai: ai);
@@ -397,7 +398,7 @@ void main() {
       expect(find.text('Automatic (Claude Code)'), findsOneWidget);
       expect(find.text('Uses the tokens of Claude Code'), findsOneWidget);
 
-      // Open dropdown and verify CLI agents + Ollama, llama.cpp, LM Studio, and pi local LLMs are listed.
+      // Open dropdown and verify CLI agents (pi too) + Ollama, llama.cpp and LM Studio local LLMs are listed.
       await tester.tap(selectFinder);
       await tester.pumpAndSettle();
       expect(find.text('Claude Code').last, findsOneWidget);
@@ -405,7 +406,8 @@ void main() {
       expect(find.text('Ollama · llama3.2 (Local)').last, findsOneWidget);
       expect(find.text('llama.cpp · gemma-4 (Local)').last, findsOneWidget);
       expect(find.text('LM Studio · qwen2.5 (Local)').last, findsOneWidget);
-      expect(find.text('pi · mistral (Local)').last, findsOneWidget);
+      expect(find.text('pi · mistral').last, findsOneWidget);
+      expect(find.text('pi · mistral (Local)'), findsNothing);
 
       // Pick Ollama local LLM: persists ai_helper and updates token hint live to free local notice.
       await tester.tap(find.text('Ollama · llama3.2 (Local)').last);

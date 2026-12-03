@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and install Maprisma Chords for this user (no sudo):
+# Build and install Maprisma Chords for this user (no root):
 #
 #   tools/install-local [--no-build]
 #   tools/install-local --stage <dir>    build into <dir> only, nothing installed (tools/build-release.py)

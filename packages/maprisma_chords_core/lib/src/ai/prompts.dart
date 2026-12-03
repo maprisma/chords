@@ -837,11 +837,23 @@ GuitarCoachResult parseGuitarCoachAnswer(String raw) {
 // High-level AI facade using Maprisma's shared helper settings
 // ---------------------------------------------------------------------------
 
-/// The helper the window showed for an Ask (its banner and hints; [id] null: none). An Ask that
-/// carries it sends nothing when the helper found at the Ask is another one ([HelperChanged]).
+/// The helper the window showed for an Ask (its banner and hints; [id] null: none) and whether it
+/// was shown as local ("never leaves this computer"). An Ask that carries it sends nothing when
+/// the helper found at the Ask is another one or not as local ([HelperChanged]).
 final class ShownHelper {
-  const ShownHelper(this.id);
+  const ShownHelper(this.id, {required this.local});
   final String? id;
+  final bool local;
+}
+
+/// A helper's name for a message: its listed name, else one made from a local server id.
+String askHelperName(String id, List<Map<String, dynamic>> states) {
+  final raw = states.where((s) => s['id'] == id).firstOrNull?['name'];
+  if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+  for (final (prefix, label) in const [('llama:', 'llama.cpp'), ('ollama:', 'Ollama'), ('lmstudio:', 'LM Studio')]) {
+    if (id.startsWith(prefix)) return '$label · ${id.substring(prefix.length)}';
+  }
+  return id;
 }
 
 /// Runs the Maprisma Chords AI prompts through either the app's selected AI agent/LLM
@@ -902,10 +914,7 @@ final class ChordsAi {
     if (enabled != null && !aiEffective(enabled(), ready)) {
       throw AskError(_aiOff);
     }
-    String name(String id) {
-      final raw = states.where((s) => s['id'] == id).firstOrNull?['name'];
-      return raw is String && raw.trim().isNotEmpty ? raw.trim() : id;
-    }
+    String name(String id) => askHelperName(id, states);
 
     final pick = chooseAskHelper(
       appChoice: _helperOverride?.call(),
@@ -918,7 +927,10 @@ final class ChordsAi {
     if (selected == null) {
       throw AskError('no signed-in AI helper available');
     }
-    if (shown != null && shown.id != selected) throw HelperChanged(name(selected));
+    // another helper, or one no longer as local as shown: nothing is sent
+    if (shown != null && (shown.id != selected || shown.local != isLocalHelperId(selected))) {
+      throw HelperChanged(name(selected));
+    }
     return selected;
   }
 

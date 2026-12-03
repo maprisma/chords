@@ -27,6 +27,29 @@ Port of the Chords plugin 1.4.5 (marketplace review #16363, both Mediums):
   (`suggested_videos_card.dart` → `youTubeSearchHint`). Settings › About › Your data, README and manual say
   so; new texts in all 8 languages.
 
+Release review (agy, round 1):
+
+- **AI agents are never local** (one rule, as Maprisma Radio 0.9.5): only llama-server, Ollama and LM Studio,
+  which Chords itself talks to over loopback (`llama:` / `ollama:` / `lmstudio:` ids), count as local and get
+  "the question never leaves this computer". pi and Hermes stay agents whatever model they are set up with:
+  the `pi:<provider>/<model>` helpers, pi's and Hermes' local-model detection, the `--offline --provider
+  --model` pinning and the model unloading are gone; their default model shows in their name only, and they
+  need their own sign-in (`ask_ai.dart` → `isLocalHelperId`, `piDefaultModel`, `hermesDefaultModel`,
+  `helperStates`, `AskRunner.run`; `model.dart` → `helperIsLocal`; `settings_page.dart`).
+- **No `systemctl --user start` any more:** `AskRunner.ensureLocalServer` (it started `llama-server.service` /
+  `ollama.service` for a pi/Hermes local model) is removed; a local server that is not running is "not
+  available". README › Ask AI documents what Ask AI runs (`setsid`, `prlimit`, `bwrap` for Codex, `mise which`,
+  loopback HTTP, `sock_diag`).
+- **The shown helper is what the window drew:** the helper choices (Chords' `ai_helper`, Maprisma Settings'
+  choice) are a snapshot taken only when the window redraws (`refreshAiHelpers`, `aiSettingsChanged`,
+  `refreshFromOutside`), not read from disk at the click, so a choice changed in Maprisma Settings after the
+  banner showed a local helper makes the Ask stop with "The AI helper changed to …" (`model.dart` →
+  `_takeAiChoices`). `ShownHelper` carries `local` too and the core refuses when id or locality differ; the
+  shown helper is taken at the click, before the first helper check (`askAiForSong`, `askGuitarCoach`,
+  `askTips`, `askCheck`).
+- `HelperUnavailable` re-checks the helpers too, and a stopped local server is named as the window names it
+  (`prompts.dart` → `askHelperName`). `tools/install-local`: "(no root)".
+
 ## 1.7.4 (2026-12-02)
 
 Leftover Low findings of the 1.7.3 release reviews:

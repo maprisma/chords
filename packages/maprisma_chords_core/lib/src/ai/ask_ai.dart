@@ -252,93 +252,57 @@ List<String> withWebTools(Helper helper, List<String> argv) {
 }
 
 Helper? helperFor(String id) {
-  final base = id.startsWith('pi:') ? 'pi' : id;
   for (final h in helpers) {
-    if (h.id == base) return h;
+    if (h.id == id) return h;
   }
   return null;
 }
 
 // --- local models ---------------------------------------------------------------------
-
-typedef LocalModel = ({String provider, String model, String host, int port});
+//
+// "Local" is decided by the helper id alone: only llama-server, Ollama and LM Studio, which
+// Chords itself talks to over loopback HTTP (`llama:` / `ollama:` / `lmstudio:` ids). AI agents
+// (Claude Code, Codex, pi, Hermes and every other CLI) are never local, whatever model they are
+// set up with; pi and Hermes show their default model in their label only.
 
 const localHosts = {'127.0.0.1', 'localhost', '::1'};
-const localUnits = {8080: 'llama-server.service', 11434: 'ollama.service'};
 final _name = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$');
 final _notChat = RegExp(
   r'tts|whisper|embed|rerank|tokenizer|mmproj|clip|vae|diffusion|flux|sdxl|stable-?diffusion|speech|asr|vision-encoder',
   caseSensitive: false,
 );
 
-(String, int)? _localUrl(Object? value) {
-  final url = Uri.tryParse('${value ?? ''}');
-  if (url == null || !localHosts.contains(url.host)) return null;
-  return (url.host, url.hasPort ? url.port : (url.scheme == 'https' ? 443 : 80));
+/// A helper id Chords answers itself over loopback HTTP (llama-server, Ollama, LM Studio): the
+/// only helpers that count as local.
+bool isLocalHelperId(String id) => id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
+
+/// pi's default model (`~/.pi/agent/settings.json`), for its label only.
+String? piDefaultModel(String home) {
+  final bytes = readRegularBytes(p.join(home, '.pi/agent/settings.json'), maxBytes: 1024 * 1024, follow: false);
+  if (bytes == null) return null;
+  try {
+    final data = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+    final model = data is Map ? data['defaultModel'] : null;
+    return model is String && _name.hasMatch(model) ? model : null;
+  } on FormatException {
+    return null;
+  }
 }
 
-String localHelperId(LocalModel m) => 'pi:${m.provider}/${m.model}';
-String localKey(LocalModel m) => '${m.host}|${m.port}|${m.model}';
-
-({List<LocalModel> local, String? provider, String? model}) piModels(String home) {
-  Map? read(String name) {
-    final bytes = readRegularBytes(
-      p.join(home, '.pi/agent', name),
-      maxBytes: 1024 * 1024,
-      follow: false,
-    );
-    if (bytes == null) return null;
-    try {
-      final data = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-      return data is Map ? data : null;
-    } on FormatException {
-      return null;
-    }
-  }
-
-  final local = <LocalModel>[];
-  final providers = read('models.json')?['providers'];
-  if (providers is Map) {
-    for (final e in providers.entries) {
-      final provider = '${e.key}';
-      final conf = e.value;
-      if (conf is! Map || !_name.hasMatch(provider)) continue;
-      final where = _localUrl(conf['baseUrl']);
-      if (where == null) continue;
-      final seen = <String>{};
-      final models = conf['models'];
-      for (final m in models is List ? models : const []) {
-        final id = m is Map ? '${m['id'] ?? ''}' : '$m';
-        if (!_name.hasMatch(id) || _notChat.hasMatch(id) || !seen.add(id)) continue;
-        local.add((provider: provider, model: id, host: where.$1, port: where.$2));
-      }
-    }
-  }
-  final settings = read('settings.json');
-  final provider = settings?['defaultProvider'];
-  final model = settings?['defaultModel'];
-  return (
-    local: local.take(40).toList(),
-    provider: provider is String && _name.hasMatch(provider) ? provider : null,
-    model: model is String && _name.hasMatch(model) ? model : null,
-  );
-}
-
-({String? model, LocalModel? local}) hermesModel(String home) {
-  final bytes = readRegularBytes(
-    p.join(home, '.hermes/config.yaml'),
-    maxBytes: 1024 * 1024,
-    follow: false,
-  );
-  if (bytes == null) return (model: null, local: null);
-  String? model, provider;
-  final apis = <String, String>{};
-  final path = <(int, String)>[];
+/// Hermes' default model (`model: default:` in `~/.hermes/config.yaml`), for its label only.
+String? hermesDefaultModel(String home) {
+  final bytes = readRegularBytes(p.join(home, '.hermes/config.yaml'), maxBytes: 1024 * 1024, follow: false);
+  if (bytes == null) return null;
+  var inModel = false;
   for (final raw in utf8.decode(bytes, allowMalformed: true).split('\n')) {
     final line = raw.replaceAll('\t', '        ');
     final m = RegExp(r'^(\s*)([A-Za-z0-9_.-]+):\s*(.*?)\s*$').firstMatch(line);
     if (m == null || line.trimLeft().startsWith('#')) continue;
-    final indent = m[1]!.length, key = m[2]!;
+    if (m[1]!.isEmpty) {
+      inModel = m[2] == 'model';
+      continue;
+    }
+    if (!inModel || m[2] != 'default') continue;
     var value = m[3]!;
     if (value.startsWith('"') || value.startsWith("'")) {
       final close = value.indexOf(value[0], 1);
@@ -347,27 +311,9 @@ String localKey(LocalModel m) => '${m.host}|${m.port}|${m.model}';
       final hash = value.indexOf(' #');
       if (hash >= 0) value = value.substring(0, hash).trimRight();
     }
-    while (path.isNotEmpty && path.last.$1 >= indent) {
-      path.removeLast();
-    }
-    final parents = [for (final (_, k) in path) k];
-    if (parents.length == 1 && parents[0] == 'model') {
-      if (key == 'default') model = value;
-      if (key == 'provider') provider = value;
-    } else if (parents.length == 2 && parents[0] == 'providers' && key == 'api') {
-      apis[parents[1]] = value;
-    }
-    path.add((indent, key));
+    return _name.hasMatch(value) ? value : null;
   }
-  if (model == null || !_name.hasMatch(model)) return (model: null, local: null);
-  final where =
-      provider != null && _name.hasMatch(provider) ? _localUrl(apis[provider]) : null;
-  return (
-    model: model,
-    local: where == null
-        ? null
-        : (provider: provider!, model: model, host: where.$1, port: where.$2),
-  );
+  return null;
 }
 
 Future<List<Map<String, dynamic>>> helperStates(
@@ -388,10 +334,8 @@ Future<List<Map<String, dynamic>>> helperStates(
           : found[program] = await findHelperCommand(program, home, environment)) !=
       null;
   final jail = whichCommand('bwrap', environment) != null;
-  final pi = await has('pi') ? piModels(home) : null;
-  final hermes = await has('hermes') ? hermesModel(home) : null;
-  final piLocalDefault =
-      pi != null && pi.local.any((m) => m.provider == pi.provider && m.model == pi.model);
+  final piModel = await has('pi') ? piDefaultModel(home) : null;
+  final hermesModel = await has('hermes') ? hermesDefaultModel(home) : null;
   final out = <Map<String, dynamic>>[];
   for (final h in all) {
     final installed = await has(h.argv.first) && (jail || h.jail == null);
@@ -403,21 +347,16 @@ Future<List<Map<String, dynamic>>> helperStates(
               FileSystemEntity.typeSync(p.join(home, f), followLinks: false) !=
               FileSystemEntityType.notFound,
         );
-    var name = h.name;
-    var local = false;
-    if (h.id == 'pi' && pi?.model != null) {
-      name = 'pi · ${pi!.model}';
-      local = piLocalDefault;
-    } else if (h.id == 'hermes' && hermes?.model != null) {
-      name = 'Hermes · ${hermes!.model}';
-      local = hermes.local != null;
-    }
+    // an agent is never local, whatever model it is set up with (the model is in its label only)
+    final name = h.id == 'pi' && piModel != null
+        ? 'pi · $piModel'
+        : (h.id == 'hermes' && hermesModel != null ? 'Hermes · $hermesModel' : h.name);
     out.add({
       'id': h.id,
       'name': name,
       'installed': installed,
-      'signed_in': installed && (signedIn || local),
-      'local': local,
+      'signed_in': installed && signedIn,
+      'local': false,
       'login': h.login,
       'note': h.jail != null && !jail && found[h.argv.first] != null
           ? 'Needs bubblewrap (bwrap) to run jailed.'
@@ -426,20 +365,6 @@ Future<List<Map<String, dynamic>>> helperStates(
     });
   }
   final seenLocal = <String>{};
-  for (final m in pi?.local ?? const <LocalModel>[]) {
-    seenLocal.add('${m.port}|${m.model}');
-    if (m.provider == pi!.provider && m.model == pi.model) continue;
-    out.add({
-      'id': localHelperId(m),
-      'name': 'pi · ${m.model}',
-      'installed': true,
-      'signed_in': true,
-      'local': true,
-      'login': '',
-      'note': 'Local model (${m.provider}).',
-      'verified': true,
-    });
-  }
 
   // Direct local LLM servers (llama-server on :8080, Ollama on :11434, LM Studio on :1234) when trusted & running.
   if (portIsTrusted(8080) == true) {
@@ -507,21 +432,6 @@ Future<List<Map<String, dynamic>>> helperStates(
   }
 
   return out;
-}
-
-LocalModel? localModelOf(String? helperId, String home) {
-  if (helperId == null) return null;
-  if (helperId == 'pi' || helperId.startsWith('pi:')) {
-    final pi = piModels(home);
-    if (helperId == 'pi') {
-      return pi.local
-          .where((m) => m.provider == pi.provider && m.model == pi.model)
-          .firstOrNull;
-    }
-    return pi.local.where((m) => localHelperId(m) == helperId).firstOrNull;
-  }
-  if (helperId == 'hermes') return hermesModel(home).local;
-  return null;
 }
 
 // --- netlink sock_diag ------------------------------------------------------------------
@@ -622,16 +532,6 @@ bool? portIsTrusted(int port, {List<(int, int)>? Function(int)? lister}) {
   return found.every((l) => l.$2 == mine || l.$2 <= systemUidMax);
 }
 
-Future<bool> _portOpen(String host, int port) async {
-  try {
-    final s = await Socket.connect(host, port, timeout: const Duration(milliseconds: 500));
-    s.destroy();
-    return true;
-  } on Object {
-    return false;
-  }
-}
-
 Future<Object?> localJson(
   String method,
   String host,
@@ -721,34 +621,6 @@ Uint8List? unchunk(Uint8List payload, {int maxChunks = 4096}) {
     pos = start + size + 2;
   }
   return null;
-}
-
-Future<(String?, bool?)> localState(LocalModel m) async {
-  final routed = await localJson('GET', m.host, m.port, '/models');
-  if (routed is Map &&
-      routed['data'] is List &&
-      (routed['data'] as List).any((e) => e is Map && e.containsKey('status'))) {
-    final entry = (routed['data'] as List)
-        .whereType<Map>()
-        .where((e) => e['id'] == m.model)
-        .firstOrNull;
-    if (entry == null) return ('llama', null);
-    final status = entry['status'];
-    final value = status is Map ? status['value'] : status;
-    return (
-      'llama',
-      value is String ? const {'loaded', 'loading', 'sleeping'}.contains(value) : null,
-    );
-  }
-  final running = await localJson('GET', m.host, m.port, '/api/ps');
-  if (running is Map && running['models'] is List) {
-    final names = {
-      for (final e in (running['models'] as List).whereType<Map>())
-        '${e['name'] ?? e['model'] ?? ''}',
-    };
-    return ('ollama', names.contains(m.model) || names.contains('${m.model}:latest'));
-  }
-  return (null, null);
 }
 
 // --- running a helper -------------------------------------------------------------------
@@ -1002,9 +874,6 @@ final class AskRunner {
     _busy = false;
   }
 
-  final owned = <String, (LocalModel, String?)>{};
-  Future<void> _unloading = Future.value();
-
   void cancel() {
     _session?._cancelled = true;
     final proc = _running;
@@ -1029,119 +898,16 @@ final class AskRunner {
     if (!identical(current, _session)) throw AskError('another Ask is running');
     try {
       if (current.cancelled) throw AskError('cancelled');
-      if (helperId.startsWith('llama:') || helperId.startsWith('ollama:') || helperId.startsWith('lmstudio:')) {
+      if (isLocalHelperId(helperId)) {
         return await _runDirectLocalLlm(helperId, prompt, timeout);
       }
       final helper = helperFor(helperId);
       if (helper == null) throw AskError('unknown helper');
-      final local = localModelOf(helperId, home);
-      if (helper.id == 'pi' && helperId != 'pi' && local == null) {
-        throw AskError('unknown helper');
-      }
-      final extra = <String>[];
-      bool? before;
-      if (local != null) {
-        await _unloading;
-        before = await _portOpen(local.host, local.port) ? (await localState(local)).$2 : false;
-        if (before == false) owned.putIfAbsent(localKey(local), () => (local, null));
-        try {
-          await ensureLocalServer(local);
-        } on AskError {
-          await _remember(local, before);
-          rethrow;
-        }
-        if (helper.id == 'pi') {
-          extra.addAll(['--offline', '--provider', local.provider, '--model', local.model]);
-        }
-      }
-      try {
-        return await _runHelper(
-          helper,
-          extra,
-          prompt,
-          timeout,
-          web: web && helper.web != null,
-        );
-      } finally {
-        if (local != null) await _remember(local, before);
-      }
+      // an agent runs as it is set up (its own model and provider); Chords starts no service
+      return await _runHelper(helper, const [], prompt, timeout, web: web && helper.web != null);
     } finally {
       if (own) end(current);
     }
-  }
-
-  Future<void> _remember(LocalModel m, bool? before) async {
-    if (before != false) return;
-    final (kind, now) = await localState(m);
-    final key = localKey(m);
-    if (kind != null && now == true) {
-      owned[key] = (m, kind);
-    } else if (owned[key]?.$2 == null) {
-      owned.remove(key);
-    }
-  }
-
-  Future<List<String>> release({String? keep}) {
-    final done = <String>[];
-    final job = _unloading.then((_) async {
-      if (_busy) return;
-      for (final e in owned.entries.toList()) {
-        if (e.key == keep) continue;
-        final m = e.value.$1;
-        final kind = e.value.$2 ?? (await localState(m)).$1;
-        final reply = switch (kind) {
-          'llama' => await localJson('POST', m.host, m.port, '/models/unload', {'model': m.model}),
-          'ollama' => await localJson('POST', m.host, m.port, '/api/generate', {
-            'model': m.model,
-            'prompt': '',
-            'keep_alive': 0,
-          }),
-          _ => null,
-        };
-        if (reply != null) {
-          owned.remove(e.key);
-          done.add(e.key);
-        }
-      }
-    });
-    _unloading = job.catchError((_) {});
-    return job.then((_) => done, onError: (_) => done);
-  }
-
-  Future<void> ensureLocalServer(
-    LocalModel m, {
-    Duration wait = const Duration(seconds: 60),
-  }) async {
-    if (await _portOpen(m.host, m.port)) {
-      if (portIsTrusted(m.port) != true) {
-        throw AskError('port ${m.port} is not your model server');
-      }
-      return;
-    }
-    final unit = localUnits[m.port];
-    final systemctl = whichCommand('systemctl', environment);
-    if (unit == null || systemctl == null) {
-      throw AskError('the local model server (${m.provider}) is not running');
-    }
-    final (code, _) = await runBounded(
-      [systemctl, '--user', 'start', '--no-block', unit],
-      timeout: const Duration(seconds: 10),
-      environment: environment,
-      includeParentEnvironment: false,
-    );
-    if (code == null) throw AskError('could not start $unit');
-    final end = DateTime.now().add(wait);
-    while (DateTime.now().isBefore(end)) {
-      if (_cancelled) throw AskError('cancelled');
-      if (await _portOpen(m.host, m.port)) {
-        if (portIsTrusted(m.port) != true) {
-          throw AskError('port ${m.port} is not your model server');
-        }
-        return;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    throw AskError('$unit did not answer');
   }
 
   Future<String> _runHelper(

@@ -9,7 +9,7 @@ export 'package:maprisma_core_kit/files.dart';
 export 'package:maprisma_core_kit/screenshot.dart';
 
 export 'src/ai/ai_settings.dart';
-export 'src/ai/ask_ai.dart' show AskError, AskRunner, AskSession, HelperChanged, HelperUnavailable, canSearchWeb, helperStates;
+export 'src/ai/ask_ai.dart' show AskError, AskRunner, AskSession, HelperChanged, HelperUnavailable, canSearchWeb, helperStates, isLocalHelperId;
 export 'src/ai/prompts.dart';
 export 'src/ai/sanitize.dart' show clipLine, dropInvisible, frame, frameTag;
 export 'src/cli.dart' show CliArgs, UsageError, runCli;

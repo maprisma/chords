@@ -124,8 +124,8 @@ final class SettingsStore {
         'practice_count_in' => v is bool,
     'ai_enabled' => v == null || v is bool,
     // the chosen AI helper's id (Settings › AI); a number or a NUL in it is dropped, not a crash.
-    // Long enough for every id the helper list offers: `pi:<provider>/<model>` with both names
-    // up to 128 characters (the `_name` check in ask_ai.dart) is 260 characters.
+    // Long enough for every id the helper list offers (`lmstudio:<model>` with a 128-character
+    // name, the `_name` check in ask_ai.dart); 260 characters, as when ids were `pi:<p>/<m>`.
     'ai_helper' => v == null || (v is String && v.length <= maxAiHelperIdLength && !v.contains('\x00')),
     'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
     'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),

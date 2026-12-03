@@ -4,6 +4,7 @@
 import 'dart:io';
 
 import 'package:maprisma_chords_core/maprisma_chords_core.dart';
+import 'package:maprisma_chords_core/src/ai/ask_ai.dart' show hermesDefaultModel, piDefaultModel;
 import 'package:maprisma_core_kit/ai.dart' show writeSharedHelper;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -74,18 +75,77 @@ void main() {
       final ai = make([_cloud, _localUp], used);
       // the window showed the local LLM, Automatic now finds the agent: nothing is sent
       await expectLater(
-        ai.lookupSong(title: 'Jolene', shown: const ShownHelper('ollama:llama3.2')),
+        ai.lookupSong(title: 'Jolene', shown: const ShownHelper('ollama:llama3.2', local: true)),
         throwsA(isA<HelperChanged>().having((e) => e.helper, 'helper', 'Claude Code')),
       );
       await expectLater(
-        ai.beginnerTips(chords: [Chord.parse('G')], shown: const ShownHelper(null)),
+        ai.beginnerTips(chords: [Chord.parse('G')], shown: const ShownHelper(null, local: false)),
         throwsA(isA<HelperChanged>()),
       );
       expect(used, isEmpty);
-      await ai.lookupSong(title: 'Jolene', shown: const ShownHelper('claude'));
+      await ai.lookupSong(title: 'Jolene', shown: const ShownHelper('claude', local: false));
       // not bound (scripts, the CLI): the helper found is used
       await ai.lookupSong(title: 'Jolene');
       expect(used, ['claude', 'claude']);
+    });
+
+    test('the same id shown as local but not local now (or the reverse): nothing is sent', () async {
+      final used = <String>[];
+      final ai = make([_cloud], used, chosen: 'claude');
+      await expectLater(
+        ai.lookupSong(title: 'Jolene', shown: const ShownHelper('claude', local: true)),
+        throwsA(isA<HelperChanged>()),
+      );
+      expect(used, isEmpty);
+    });
+
+    test('a stopped local server is named as the window names it', () async {
+      final used = <String>[];
+      await expectLater(
+        make([_cloud], used, chosen: 'ollama:llama3.2').lookupSong(title: 'Jolene'),
+        throwsA(isA<HelperUnavailable>().having((e) => e.helper, 'helper', 'Ollama · llama3.2')),
+      );
+    });
+  });
+
+  group('agents are never local', () {
+    late Directory home;
+    setUp(() => home = Directory.systemTemp.createTempSync('chords-175-home-'));
+    tearDown(() => home.deleteSync(recursive: true));
+
+    test('only llama: / ollama: / lmstudio: ids are local', () {
+      for (final id in ['llama:gemma', 'ollama:llama3.2', 'lmstudio:qwen']) {
+        expect(isLocalHelperId(id), isTrue, reason: id);
+      }
+      for (final id in ['pi', 'hermes', 'claude', 'codex', 'pi:local/mistral', 'gemini']) {
+        expect(isLocalHelperId(id), isFalse, reason: id);
+      }
+    });
+
+    test('pi and Hermes set up with a loopback model: their model in the label only', () async {
+      Directory(p.join(home.path, '.pi/agent')).createSync(recursive: true);
+      File(p.join(home.path, '.pi/agent/settings.json')).writeAsStringSync('{"defaultProvider":"local","defaultModel":"mistral"}');
+      File(p.join(home.path, '.pi/agent/models.json'))
+          .writeAsStringSync('{"providers":{"local":{"baseUrl":"http://127.0.0.1:8080/v1","models":[{"id":"mistral"}]}}}');
+      Directory(p.join(home.path, '.hermes')).createSync(recursive: true);
+      File(p.join(home.path, '.hermes/config.yaml'))
+          .writeAsStringSync('model:\n  default: qwen\n  provider: local\nproviders:\n  local:\n    api: http://127.0.0.1:11434/v1\n');
+      expect(piDefaultModel(home.path), 'mistral');
+      expect(hermesDefaultModel(home.path), 'qwen');
+      final bin = Directory(p.join(home.path, 'bin'))..createSync();
+      for (final name in ['pi', 'hermes']) {
+        final f = File(p.join(bin.path, name))..writeAsStringSync('#!/bin/sh\n');
+        await Process.run('chmod', ['755', f.path]);
+      }
+      final states = await helperStates(home.path, {'HOME': home.path, 'PATH': bin.path});
+      final pi = states.firstWhere((s) => s['id'] == 'pi');
+      final hermes = states.firstWhere((s) => s['id'] == 'hermes');
+      expect(pi['name'], 'pi · mistral');
+      expect(hermes['name'], 'Hermes · qwen');
+      expect([pi['local'], hermes['local']], [false, false]);
+      // no sign-in files: not ready, whatever model they point at
+      expect([pi['signed_in'], hermes['signed_in']], [false, false]);
+      expect(states.where((s) => '${s['id']}'.startsWith('pi:')), isEmpty);
     });
   });
 }

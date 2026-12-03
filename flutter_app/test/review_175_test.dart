@@ -90,6 +90,43 @@ void main() {
     expect(ai.usedHelpers, ['claude']);
   });
 
+  test('Maprisma Settings’ choice changed on disk after the window showed a local helper: nothing is sent', () async {
+    final ai = FakeAnswers(const [_song], helpers: const [_cloud, _localUp]);
+    final w = testServices(ai: ai);
+    final shared = sharedAiSettingsFile('${w.dir.path}/.config');
+    writeSharedHelper(shared, 'ollama:llama3.2');
+    final m = ChordsModel(w.services);
+    addTearDown(m.dispose);
+    final notices = <String>[];
+    final sub = m.notices.listen((n) => notices.add(n.text));
+    addTearDown(sub.cancel);
+    await m.refreshAiHelpers();
+    expect(m.aiHelperInUse?['id'], 'ollama:llama3.2');
+    expect(m.aiHelperShown.local, isTrue, reason: 'the banner says the question stays on this PC');
+    // switched in Maprisma Settings (another window, the CLI) without Chords redrawing
+    writeSharedHelper(shared, 'claude');
+    expect(m.aiHelperInUse?['id'], 'ollama:llama3.2', reason: 'what the window shows is a snapshot, not a disk read');
+    await m.askAiForSong('Jolene');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(ai.usedHelpers, isEmpty);
+    expect(notices.last, 'The AI helper changed to Claude Code. Ask again to use it.');
+    expect(m.aiHelperInUse?['id'], 'claude', reason: 'the banner follows after the check');
+    expect(m.aiHelperShown.local, isFalse);
+  });
+
+  test('pi set up with a local model is an agent: never shown as local', () async {
+    final ai = FakeAnswers(const [], helpers: const [
+      {'id': 'pi', 'name': 'pi · mistral', 'signed_in': true, 'installed': true, 'local': true},
+    ]);
+    final w = testServices(ai: ai);
+    final m = ChordsModel(w.services);
+    addTearDown(m.dispose);
+    await m.refreshAiHelpers();
+    expect(m.aiHelperInUse?['id'], 'pi');
+    expect(ChordsModel.helperIsLocal(m.aiHelperInUse!), isFalse);
+    expect(m.aiHelperShown.local, isFalse);
+  });
+
   testWidgets('the Library hint and the Ask AI page say the chosen helper is not available', (tester) async {
     final ai = FakeAnswers(const [], helpers: const [_cloud, _localDown]);
     final w = await openWindow(tester, ai: ai, settings: {'ai_helper': 'ollama:llama3.2'});

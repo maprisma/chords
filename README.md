@@ -52,6 +52,8 @@ resampling, chord and beat detection, the YouTube download, the desktop recordin
 slowed-down playback are its own code and Rust libraries linked into one binary,
 `maprisma-chords-engine` (see [engine/README.md](engine/README.md) for its JSON-lines protocol).
 The only system libraries it needs are ALSA (`libasound`) and PipeWire (`libpipewire-0.3`).
+Ask AI is the one exception, and only on your click: it runs the AI agent you chose (see
+[Ask AI](#ask-ai)).
 
 ## How the chords are found
 
@@ -78,7 +80,12 @@ the song is over.
 
 Ask AI follows the AI helper chosen for all Maprisma apps in Maprisma Settings › AI until you
 pick another one in Chords' own **Settings › AI** (an AI agent, or a local LLM through llama.cpp,
-Ollama, LM Studio or pi); the same page switches Ask AI on or off. A chosen helper (in Chords or
+Ollama or LM Studio); the same page switches Ask AI on or off. **Only llama-server, Ollama and
+LM Studio count as local** ("the question never leaves this computer"): Chords talks to them
+itself over loopback HTTP (127.0.0.1 ports 8080, 11434 and 1234, and only when every listener on
+the port belongs to you or a system service). AI agents (Claude Code, Codex, pi, Hermes
+and every other one) are never local, whatever model they are set up with; pi and Hermes show
+their default model in their name only. A chosen helper (in Chords or
 in Maprisma Settings) that is not available is never replaced by another one: Ask AI then says
 "… is not available. Start it or choose another helper in Settings › AI." and sends nothing; only
 automatic picks a helper by itself. A question goes only to the helper the window shows: when the
@@ -87,6 +94,15 @@ says "The AI helper changed to …. Ask again to use it." It can look up a song 
 beginner tips and a strumming pattern. **It returns chords and the song's structure only, never
 lyrics.** If you want the words on your sheet, paste them yourself. Its answers are suggestions:
 nothing changes until you apply them.
+
+What Ask AI runs, only when you press Ask: the chosen agent's own command-line program (found on
+`PATH`, or through `mise which` for a mise shim), started under `setsid` and `prlimit` (util-linux:
+its own process group, so Cancel stops all of it, and a cap on the files it writes) in a fresh
+private folder, with a minimal environment that holds only its own API key, no tools, and the
+answer size and time bounded. Codex runs inside `bwrap` (bubblewrap), read-only, without shell or
+web. A local model server is asked directly over HTTP; Chords never starts or stops a server or a
+service (no `systemctl`): one that is not running is "not available". Looking for helpers reads
+`PATH`, the agents' sign-in files and the loopback ports' owners (`sock_diag`), nothing else.
 
 ## Privacy and data
 

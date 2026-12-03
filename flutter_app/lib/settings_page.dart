@@ -348,7 +348,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
           h['id'] as String,
           () {
             final raw = h['name'] as String? ?? h['id'] as String;
-            if (h['local'] == true && !raw.startsWith('Local LLM')) {
+            if (isLocalHelperId(h['id'] as String) && !raw.startsWith('Local LLM')) {
               return trf('{0} (local LLM)', [raw]);
             }
             return raw;
