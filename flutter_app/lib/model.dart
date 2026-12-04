@@ -2069,7 +2069,7 @@ class ChordsModel extends ChangeNotifier {
   }
 
   // --- Ask AI: on, off or automatic (Settings › AI) ------------------------------------------------
-  /// The AI agents and local LLMs found (null: not checked yet).
+  /// The AI agents and model servers found (null: not checked yet).
   List<Map<String, dynamic>>? aiHelpers;
   bool aiHelpersLoading = false;
   Future<List<Map<String, dynamic>>>? _aiHelpersTask;
@@ -2167,13 +2167,41 @@ class ChordsModel extends ChangeNotifier {
     return errorText(e);
   }
 
-  /// [h] runs on this PC: only llama-server and LM Studio, which Chords talks to itself over
-  /// loopback (`llama:` / `lmstudio:`). Ollama is not ([helperIsOllama]: it can forward a question
-  /// to a cloud model), and an AI agent (pi, Hermes, …) never is, whatever model it is set up with.
+  /// [h] is llama-server or LM Studio (`llama:` / `lmstudio:`): the model-server tier before
+  /// Ollama, and no API tokens of an online service. A tier only: no text promises that a
+  /// question stays on this computer (a proxy on the port can pass it on).
   static bool helperIsLocal(Map<String, dynamic> h) => h['id'] is String && isLocalHelperId(h['id'] as String);
 
-  /// [h] is an Ollama model: never "runs on this PC", worded as possibly forwarded to the cloud.
+  /// [h] is an Ollama model (its own tier, after llama-server and LM Studio).
   static bool helperIsOllama(Map<String, dynamic> h) => h['id'] is String && isOllamaHelperId(h['id'] as String);
+
+  /// Where a question to [h] goes: its name, and for a model server its address too
+  /// ("llama.cpp · gemma at 127.0.0.1:8080").
+  static String helperDestination(Map<String, dynamic> h) {
+    final name = helperName(h);
+    final address = h['id'] is String ? modelServerAddress(h['id'] as String) : null;
+    return address == null ? name : trf('{0} at {1}', [name, address]);
+  }
+
+  /// The warning shown with every send, whatever the helper (Chords cannot see past it).
+  static String forwardingWarning(Map<String, dynamic> h) => trf(
+    '{0} may pass your question on to other services (for example a cloud model); Maprisma Chords cannot check this.',
+    [helperName(h)],
+  );
+
+  /// The destination line of every Ask AI entry point (Ask AI page, Library, the sheet's Ask AI
+  /// menu): the helper a question goes to now, with a model server's address; null while no
+  /// helper is ready (the entry point says why instead). Never hidden by the token hint setting.
+  String? get aiSendsTo {
+    final h = aiHelperInUse;
+    return h == null ? null : trf('Your question goes to {0}.', [helperDestination(h)]);
+  }
+
+  /// [forwardingWarning] for the helper in use (null while none is ready).
+  String? get aiForwardingWarning {
+    final h = aiHelperInUse;
+    return h == null ? null : forwardingWarning(h);
+  }
 
   static String helperName(Map<String, dynamic> h) {
     final raw = (h['name'] as String?)?.trim();
@@ -2190,8 +2218,13 @@ class ChordsModel extends ChangeNotifier {
     return id;
   }
 
-  /// The token hint card on the Ask AI page: not closed, not switched off, a helper in use.
-  bool get showTokenHint => !tokenHintClosed && services.settings.read()['ai_token_hint'] != false && aiEnabled && aiHelperInUse != null;
+  /// The token hint card on the Ask AI page (what a question costs): not closed, not switched off,
+  /// an AI agent or llama-server / LM Studio in use (for Ollama, whose cloud models may count
+  /// against its own account, there is no cost to state). Where a question goes is shown anyway.
+  bool get showTokenHint {
+    final h = aiHelperInUse;
+    return !tokenHintClosed && services.settings.read()['ai_token_hint'] != false && aiEnabled && h != null && !helperIsOllama(h);
+  }
 
   /// Close (this run) or "Don't show again" ([forever]: setting ai_token_hint off).
   void closeTokenHint({bool forever = false}) {
@@ -2269,7 +2302,7 @@ class ChordsModel extends ChangeNotifier {
   /// True (and a notice) when Ask AI is off.
   bool _aiOff() {
     if (aiEnabled) return false;
-    notice(aiAuto ? tr('No AI agent or local LLM is ready. Sign in to an agent or start a local LLM, then try again.') : tr('Ask AI is off. Turn it on in Settings › AI.'), action: tr('Open Settings'), onAction: () => onOpenPage?.call('settings'));
+    notice(aiAuto ? tr('No AI agent or model server is ready. Sign in to an agent or start a model server, then try again.') : tr('Ask AI is off. Turn it on in Settings › AI.'), action: tr('Open Settings'), onAction: () => onOpenPage?.call('settings'));
     return true;
   }
 

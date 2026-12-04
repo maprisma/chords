@@ -398,44 +398,45 @@ void main() {
       expect(find.text('Automatic (Claude Code)'), findsOneWidget);
       expect(find.text('Uses the tokens of Claude Code'), findsOneWidget);
 
-      // Open dropdown and verify CLI agents (pi too), llama.cpp and LM Studio local LLMs and Ollama
-      // (1.7.8: listed, never "Local") are there.
+      // Open dropdown and verify CLI agents (pi too) and the model servers with their addresses
+      // (1.7.9: never a "Local" label) are there.
       await tester.tap(selectFinder);
       await tester.pumpAndSettle();
       expect(find.text('Claude Code').last, findsOneWidget);
       expect(find.text('Codex').last, findsOneWidget);
-      expect(find.text('Ollama · llama3.2').last, findsOneWidget);
-      expect(find.text('Ollama · llama3.2 (Local)'), findsNothing);
-      expect(find.text('llama.cpp · gemma-4 (Local)').last, findsOneWidget);
-      expect(find.text('LM Studio · qwen2.5 (Local)').last, findsOneWidget);
+      expect(find.text('Ollama · llama3.2 at 127.0.0.1:11434').last, findsOneWidget);
+      expect(find.text('llama.cpp · gemma-4 at 127.0.0.1:8080').last, findsOneWidget);
+      expect(find.text('LM Studio · qwen2.5 at 127.0.0.1:1234').last, findsOneWidget);
+      expect(find.textContaining('(Local)'), findsNothing);
       expect(find.text('pi · mistral').last, findsOneWidget);
       expect(find.text('pi · mistral (Local)'), findsNothing);
 
-      // Pick Ollama: persists ai_helper; the token hint never says it stays on this PC (1.7.8).
-      await tester.tap(find.text('Ollama · llama3.2').last);
+      // Pick Ollama: persists ai_helper; no cost card, the destination and warning stay (1.7.9).
+      await tester.tap(find.text('Ollama · llama3.2 at 127.0.0.1:11434').last);
       await tester.pumpAndSettle();
       expect(w.services.settings.read()['ai_helper'], 'ollama:llama3.2');
       expect(tester.widget<DropdownButton<String>>(selectFinder).value, 'ollama:llama3.2');
-      expect(find.text('Runs on this PC with Ollama · llama3.2'), findsNothing);
-      expect(find.text('Every question goes to Ollama · llama3.2'), findsOneWidget);
-      expect(find.textContaining('Chords does not promise that it stays on this PC'), findsOneWidget);
-      expect(find.textContaining('never leaves this computer.'), findsNothing);
+      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
+      expect(find.text('Your question goes to Ollama · llama3.2 at 127.0.0.1:11434.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-ai-warning')), findsOneWidget);
+      expect(find.textContaining('never leaves this computer'), findsNothing);
 
-      // Pick llama.cpp local LLM.
+      // Pick llama.cpp.
       await tester.tap(selectFinder);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('llama.cpp · gemma-4 (Local)').last);
+      await tester.tap(find.text('llama.cpp · gemma-4 at 127.0.0.1:8080').last);
       await tester.pumpAndSettle();
       expect(w.services.settings.read()['ai_helper'], 'llama:gemma-4');
-      expect(find.text('Runs on this PC with llama.cpp · gemma-4'), findsOneWidget);
+      expect(find.text('No API tokens with llama.cpp · gemma-4'), findsOneWidget);
 
-      // Pick LM Studio local LLM.
+      // Pick LM Studio.
       await tester.tap(selectFinder);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('LM Studio · qwen2.5 (Local)').last);
+      await tester.tap(find.text('LM Studio · qwen2.5 at 127.0.0.1:1234').last);
       await tester.pumpAndSettle();
       expect(w.services.settings.read()['ai_helper'], 'lmstudio:qwen2.5');
-      expect(find.text('Runs on this PC with LM Studio · qwen2.5'), findsOneWidget);
+      expect(find.text('No API tokens with LM Studio · qwen2.5'), findsOneWidget);
+      expect(find.text('Your question goes to LM Studio · qwen2.5 at 127.0.0.1:1234.'), findsOneWidget);
 
       // Verify Settings › AI reflects the same saved ai_helper in sync.
       w.state(tester).home.currentState!.open(Section.settings);

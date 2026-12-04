@@ -351,6 +351,11 @@ class _LibraryPageState extends State<LibraryPage> {
                       padding: const EdgeInsets.only(top: AppSpace.xs, left: AppSpace.xs),
                       child: Text(hint, key: const ValueKey('ask-field-hint'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
                     ),
+                  if (_aiWarning() case final warning?)
+                    Padding(
+                      padding: const EdgeInsets.only(left: AppSpace.xs),
+                      child: Text(warning, key: const ValueKey('ask-field-warning'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                    ),
                   const SizedBox(height: AppSpace.md),
                   Wrap(
                     spacing: AppSpace.sm,
@@ -400,8 +405,9 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  /// Under the quick-add field while its button says Ask AI: where the title goes and what it
-  /// costs; null when the button imports.
+  /// Under the quick-add field while its button says Ask AI: where the title goes (the helper,
+  /// a model server with its address) and what it costs; null when the button imports. The
+  /// forwarding warning follows below it ([_aiWarning]).
   String? _aiHint() {
     final words = widget.askField.text.trim();
     if (words.isEmpty || !model.aiEnabled || _isLink(words)) return null;
@@ -410,13 +416,18 @@ class _LibraryPageState extends State<LibraryPage> {
     if (missing != null) return trf('{0} is not available. Start it or choose another helper in Settings › AI.', [missing]);
     final helper = model.aiHelperInUse;
     if (helper == null) return null;
-    final name = ChordsModel.helperName(helper);
-    if (ChordsModel.helperIsLocal(helper)) return trf('Ask AI runs on this PC with {0}.', [name]);
-    // Ollama may forward the title to a cloud model: never "runs on this PC"
-    if (ChordsModel.helperIsOllama(helper)) {
-      return trf('Ask AI sends the title to {0}, which may forward it to a cloud model. Enter only searches your library.', [name]);
+    final to = ChordsModel.helperDestination(helper);
+    if (modelServerAddress(helper['id'] as String) != null) {
+      return trf('Ask AI sends the title to {0}. Enter only searches your library.', [to]);
     }
-    return trf('Ask AI sends the title to {0} and uses its tokens. Enter only searches your library.', [name]);
+    return trf('Ask AI sends the title to {0} and uses its tokens. Enter only searches your library.', [to]);
+  }
+
+  /// The forwarding warning under [_aiHint], whenever the button sends the title to a helper.
+  String? _aiWarning() {
+    final words = widget.askField.text.trim();
+    if (words.isEmpty || !model.aiEnabled || _isLink(words) || model.aiHelperUnavailable != null) return null;
+    return model.aiForwardingWarning;
   }
 
   /// Listen: a live level meter, the time, Stop and Cancel.

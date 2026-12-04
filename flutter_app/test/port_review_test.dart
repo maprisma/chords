@@ -64,7 +64,7 @@ void main() {
       expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsOneWidget);
     });
 
-    testWidgets('a local LLM: the hint says it runs on this PC for free', (tester) async {
+    testWidgets('llama-server: the hint states the cost only, the destination names its address', (tester) async {
       final ai = FakeAnswers(const [], helpers: [
         {'id': 'llama:gemma', 'name': 'llama.cpp · gemma', 'signed_in': true, 'installed': true, 'local': true},
       ]);
@@ -72,8 +72,11 @@ void main() {
       await _settle(tester);
       await tester.tap(find.byKey(const ValueKey('nav-askAi')));
       await tester.pumpAndSettle();
-      expect(find.text('Runs on this PC with llama.cpp · gemma'), findsOneWidget);
-      expect(find.textContaining('No tokens and no costs'), findsOneWidget);
+      expect(find.text('No API tokens with llama.cpp · gemma'), findsOneWidget);
+      expect(find.text('llama.cpp and LM Studio use no API tokens of an online service.'), findsOneWidget);
+      expect(find.text('Your question goes to llama.cpp · gemma at 127.0.0.1:8080.'), findsOneWidget);
+      expect(find.textContaining('Runs on this PC'), findsNothing);
+      expect(find.textContaining('never leaves'), findsNothing);
     });
 
     testWidgets('automatic without a helper: off, nothing can be sent, and the page says why', (tester) async {

@@ -45,7 +45,7 @@ const settingDefaults = <String, Object?>{
   'sheet_diagrams': true,
   'sheet_chords': true,
   'sheet_solo': true,
-  // Ask AI: null = automatic (on while an AI agent or local LLM is ready), true/false = the
+  // Ask AI: null = automatic (on while an AI agent or model server is ready), true/false = the
   // user's choice (Settings › AI)
   'ai_enabled': null,
   // the Ask AI page's token-use card (Don't show again sets it false; Settings › AI brings it back)

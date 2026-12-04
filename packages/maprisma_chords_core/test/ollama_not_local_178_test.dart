@@ -63,6 +63,16 @@ Future<AskRunner> _server(int status, List<String> paths, {bool? Function(int)? 
 
 void main() {
   group('Ollama is never local', () {
+    test('1.7.9: every model server by its address, an agent by its name only', () {
+      expect(modelServerAddress('llama:gemma'), '127.0.0.1:8080');
+      expect(modelServerAddress('lmstudio:qwen'), '127.0.0.1:1234');
+      expect(modelServerAddress('ollama:llama3.2'), '127.0.0.1:11434');
+      for (final id in ['claude', 'codex', 'pi', 'gemini']) {
+        expect(modelServerAddress(id), isNull, reason: id);
+      }
+      expect(ollamaNote, isNot(contains('local')));
+    });
+
     test('ids', () {
       expect(isLocalHelperId('llama:gemma'), isTrue);
       expect(isLocalHelperId('lmstudio:qwen'), isTrue);
@@ -165,7 +175,8 @@ void main() {
     test('Ollama answering 503: an error after one /api/chat, never a resend', () async {
       final paths = <String>[];
       final runner = await _server(503, paths);
-      await expectLater(runner.run('ollama:qwen3', 'hi'), throwsA(isA<AskError>().having((e) => e.message, 'message', contains('503'))));
+      // 1.7.9: the server's own name in the error, never "local LLM"
+      await expectLater(runner.run('ollama:qwen3', 'hi'), throwsA(isA<AskError>().having((e) => e.message, 'message', 'Ollama returned HTTP 503')));
       expect(paths, ['/api/show', '/api/chat']);
     });
 
@@ -173,7 +184,11 @@ void main() {
       for (final (id, status) in [('llama:gemma', 503), ('lmstudio:qwen', 500)]) {
         final paths = <String>[];
         final runner = await _server(status, paths);
-        await expectLater(runner.run(id, 'hi'), throwsA(isA<AskError>()), reason: id);
+        await expectLater(
+          runner.run(id, 'hi'),
+          throwsA(isA<AskError>().having((e) => e.message, 'message', '${id.startsWith('llama:') ? 'llama-server' : 'LM Studio'} returned HTTP $status')),
+          reason: id,
+        );
         expect(paths, ['/v1/chat/completions'], reason: id);
       }
     });

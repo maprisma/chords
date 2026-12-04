@@ -837,9 +837,10 @@ GuitarCoachResult parseGuitarCoachAnswer(String raw) {
 // High-level AI facade using Maprisma's shared helper settings
 // ---------------------------------------------------------------------------
 
-/// The helper the window showed for an Ask (its banner and hints; [id] null: none) and whether it
-/// was shown as local ("never leaves this computer": llama-server / LM Studio only, never Ollama). An Ask that carries it sends nothing when
-/// the helper found at the Ask is another one or not as local ([HelperChanged]).
+/// The helper the window showed for an Ask (its destination line; [id] null: none) and whether it
+/// was in the llama-server / LM Studio tier ([isLocalHelperId]; a tier, not a promise). An Ask that
+/// carries it sends nothing when the helper found at the Ask is another one or in another tier
+/// ([HelperChanged]).
 final class ShownHelper {
   const ShownHelper(this.id, {required this.local});
   final String? id;
@@ -900,7 +901,7 @@ final class ChordsAi {
   /// The helper ID configured in Maprisma Settings › AI (`~/.config/maprisma-ai/settings.json`), if any.
   String? get sharedHelperId => readSharedHelper(_sharedSettingsFile);
 
-  /// Discovers all installed & ready AI agents and local LLMs.
+  /// Discovers all installed & ready AI agents and model servers.
   Future<List<Map<String, dynamic>>> listHelpers() async =>
       await (_statesOverride?.call() ?? helperStates(userHome(_env), _env));
 
@@ -940,7 +941,7 @@ final class ChordsAi {
     final session = _runner.begin();
     try {
       // switched off by the user: refuse before the helper look-up (it scans PATH, runs
-      // `mise which`, reads sock_diag and probes the local LLM ports)
+      // `mise which`, reads sock_diag and probes the model servers' loopback ports)
       if (_aiEnabled?.call() == false) throw AskError(_aiOff);
       final states = await listHelpers();
       if (session.cancelled) throw AskError('cancelled');

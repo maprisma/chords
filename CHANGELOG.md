@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.7.9 (2026-12-04)
+
+Port of the Chords plugin 1.4.10 (marketplace review #16363, new Mediums: an entry point could send
+without naming where the question goes, and the window still promised that llama.cpp / LM Studio
+questions stay local, although a loopback listener can pass a question on):
+
+- **No locality promise anywhere.** No "(Local)", "Runs on this PC", "never leaves this computer" or
+  "local LLM" text is left in the window, the error messages, the helper notes, README or manual.
+  `isLocalHelperId` (`llama:` / `lmstudio:`) only sorts helpers into a tier now.
+- **Every send names its destination and always warns** (`flutter_app/lib/ai_destination.dart`,
+  `ChordsModel.aiSendsTo` / `aiForwardingWarning` / `helperDestination`, core `modelServerAddress`):
+  - Ask AI page (song look-ups, coach questions, the quick tips / chord-check buttons): "Your question
+    goes to llama.cpp · gemma at 127.0.0.1:8080." plus "… may pass your question on to other services
+    (for example a cloud model); Maprisma Chords cannot check this.", shown whenever a helper is ready,
+    also with the token hint closed or switched off.
+  - Library quick-add: the hint names the destination ("Ask AI sends the title to … at 127.0.0.1:…")
+    with the warning below it, whenever the button would send.
+  - Sheet page Ask AI menu (tips, chord check): the same two lines at the top of the menu.
+  - Ask AI and Settings › AI drop-downs list model servers with their address instead of "(Local)" /
+    "(local LLM)".
+- **The token hint states cost only:** agents "Uses the tokens of …"; llama.cpp / LM Studio "No API
+  tokens with …" ("llama.cpp and LM Studio use no API tokens of an online service."); no card for
+  Ollama.
+- 1.7.8 Lows (agy round 1): model-server errors name the server ("Ollama returned HTTP 503",
+  "invalid JSON reply from LM Studio", …) instead of "local LLM"; Settings › AI speaks of AI agents
+  and model servers (llama.cpp, LM Studio, Ollama) instead of "a local LLM on this PC".
+- Unchanged: agents first, then llama.cpp / LM Studio, Ollama last (the same pick everywhere); one
+  request per question; a chosen helper that is not ready is an error, never replaced; no service is
+  started.
+- New strings in all 8 languages (the old locality strings removed); README and manual updated.
+
 ## 1.7.8 (2026-12-04)
 
 Port of the Chords plugin 1.4.8 (marketplace review #16363, Medium: the window promised that a question

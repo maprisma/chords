@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:maprisma_ui/window.dart' show EscFallback;
 
+import 'ai_destination.dart';
 import 'app_look.dart';
 import 'bass_diagram.dart';
 import 'chord_diagram.dart';
@@ -266,6 +267,13 @@ class _SheetPageState extends State<SheetPage> with SingleTickerProviderStateMix
       ),
     ),
     menuChildren: [
+      // where tips and the chord check go, with the forwarding warning, before either is clicked
+      if (model.aiSendsTo != null)
+        Padding(
+          key: const ValueKey('sheet-ai-destination-box'),
+          padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.md, AppSpace.xs),
+          child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360), child: AiDestination(model: model, keyPrefix: 'sheet-ai', icon: false)),
+        ),
       // tips and the chord check rest while any Ask AI request runs (a song look-up or a coach
       // question too): the helper answers one request at a time
       MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.aiBusy ? null : model.askTips, child: Text(tr('Beginner tips and strumming'))),

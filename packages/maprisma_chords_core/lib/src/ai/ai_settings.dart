@@ -26,20 +26,33 @@ bool validAiSetting(String key, Object? value) => switch (key) {
 bool aiEffective(Object? setting, Iterable<Object?> readyHelpers) =>
     setting is bool ? setting : readyHelpers.isNotEmpty;
 
-// --- local, Ollama, agents: one order for every place that lists or picks a helper ----------
+// --- model servers and agents: one order for every place that lists or picks a helper -------
 //
-// "Local" ("runs on this PC", "never leaves this computer") is decided by the helper id alone:
-// only llama-server and LM Studio, which Chords talks to itself over loopback and which run every
-// model on this PC. Ollama is not local (1.7.8): its daemon can forward a question to a cloud
-// model, and its /api/chat takes a bare model name with no local-only switch, so no check before
-// the send can hold for the send itself. AI agents (Claude Code, Codex, pi, Hermes, …) are never
-// local, whatever model they are set up with.
+// Chords asks three model servers itself over loopback HTTP: llama-server (`llama:`), LM Studio
+// (`lmstudio:`) and Ollama (`ollama:`). None of them, and no AI agent, is promised to keep a
+// question on this computer (1.7.9): a loopback listener is no proof of where the model runs (a
+// proxy can pass the question on, Ollama can forward to a cloud model). Every send names its
+// destination ([modelServerAddress]) with a forwarding warning instead. The ids below only sort
+// the helpers into tiers.
 
-/// A helper id that counts as local: `llama:` (llama-server) or `lmstudio:` (LM Studio).
+/// A `llama:` (llama-server) or `lmstudio:` (LM Studio) helper id: the model-server tier before
+/// Ollama. A tier only, never a promise that a question stays on this computer.
 bool isLocalHelperId(String id) => id.startsWith('llama:') || id.startsWith('lmstudio:');
 
-/// An `ollama:` helper id: its own tier, never local.
+/// An `ollama:` helper id: its own tier, after llama-server and LM Studio.
 bool isOllamaHelperId(String id) => id.startsWith('ollama:');
+
+/// The loopback port Chords asks a model server at (`llama:` 8080, `lmstudio:` 1234, `ollama:`
+/// 11434); null for an AI agent.
+int? modelServerPort(String id) =>
+    id.startsWith('llama:') ? 8080 : (id.startsWith('lmstudio:') ? 1234 : (id.startsWith('ollama:') ? 11434 : null));
+
+/// Where a model-server question goes ("127.0.0.1:8080" …), shown before every send; null for an
+/// AI agent (its own program, which talks to its own provider).
+String? modelServerAddress(String id) {
+  final port = modelServerPort(id);
+  return port == null ? null : '127.0.0.1:$port';
+}
 
 /// 0 an AI agent, 1 a local server (llama-server / LM Studio), 2 Ollama: by the id alone.
 int helperTier(String id) => isOllamaHelperId(id) ? 2 : (isLocalHelperId(id) ? 1 : 0);

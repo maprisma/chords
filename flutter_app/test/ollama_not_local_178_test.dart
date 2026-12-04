@@ -79,10 +79,11 @@ void main() {
     expect(ai.usedHelpers, ['ollama:llama3.2']);
   });
 
-  testWidgets('the Library hint never says an Ollama question runs on this PC', (tester) async {
+  testWidgets('the Library hint never says a question runs on this PC', (tester) async {
     for (final (helper, expected, never) in [
-      (_ollama, 'Ask AI sends the title to Ollama · llama3.2, which may forward it to a cloud model. Enter only searches your library.', 'Ask AI runs on this PC with Ollama · llama3.2.'),
-      (_llama, 'Ask AI runs on this PC with llama.cpp · gemma.', 'uses its tokens'),
+      // 1.7.9: every model server by its address, no "runs on this PC" for any helper
+      (_ollama, 'Ask AI sends the title to Ollama · llama3.2 at 127.0.0.1:11434. Enter only searches your library.', 'on this PC'),
+      (_llama, 'Ask AI sends the title to llama.cpp · gemma at 127.0.0.1:8080. Enter only searches your library.', 'on this PC'),
     ]) {
       final ai = FakeAnswers(const [], helpers: [helper]);
       await openWindow(tester, ai: ai);

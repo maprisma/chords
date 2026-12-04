@@ -237,7 +237,7 @@ class ChordsSettingsPage extends StatelessWidget {
 }
 
 /// Settings › AI: the Ask AI switch (automatic until the user switches it: on while an AI agent
-/// or local LLM is ready), which agent or local LLM answers (Claude Code, Codex, Gemini,
+/// or model server is ready), which agent or model server answers (Claude Code, Codex, Gemini,
 /// Antigravity, pi, Hermes, llama-server, Ollama, LM Studio, or Maprisma Settings › AI's choice), the
 /// helpers found, and the token hint of the Ask AI page.
 class _AiSettingsSection extends StatefulWidget {
@@ -347,13 +347,8 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
       for (final h in ready)
         (
           h['id'] as String,
-          () {
-            final raw = h['name'] as String? ?? h['id'] as String;
-            if (isLocalHelperId(h['id'] as String) && !raw.startsWith('Local LLM')) {
-              return trf('{0} (local LLM)', [raw]);
-            }
-            return raw;
-          }(),
+          // a model server with its address (where a question goes), never a "local" label
+          ChordsModel.helperDestination(h),
         ),
     ];
     if (!choices.any((c) => c.$1 == value)) {
@@ -361,9 +356,9 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     }
     final readyNames = [for (final h in ready) (h['name'] as String? ?? h['id'] as String)];
     var statusText = loading
-        ? tr('Checking available agents and local LLMs…')
+        ? tr('Checking available agents and model servers…')
         : (readyNames.isEmpty
-              ? tr('No signed-in AI agent or running local LLM found. Sign in to an agent or start a local LLM server.')
+              ? tr('No signed-in AI agent or running model server found. Sign in to an agent or start a model server (llama.cpp, LM Studio, Ollama).')
               : trf('Ready: {0}', [readyNames.join(', ')]));
     if (waiting.isNotEmpty && !loading) statusText += ' · ${trf('Installed but not ready: {0}', [waiting.join(', ')])}';
 
@@ -374,7 +369,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
           SettingsItem(
             key: const ValueKey('settings-ai-enabled'),
             title: tr('Ask AI'),
-            description: tr('Checking available agents and local LLMs…'),
+            description: tr('Checking available agents and model servers…'),
             trailing: const SizedBox.square(key: ValueKey('settings-ai-checking'), dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
           )
         else
@@ -382,15 +377,15 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
             key: const ValueKey('settings-ai-enabled'),
             title: tr('Ask AI'),
             description: auto
-                ? tr('Song look-ups, chord checks, tips and the practice coach through an AI agent or a local LLM on this PC. On by itself as soon as one is installed, until you switch it off. Off: nothing is sent anywhere.')
-                : tr('Song look-ups, chord checks, tips and the practice coach through an AI agent or a local LLM on this PC. Off: nothing is sent anywhere.'),
+                ? tr('Song look-ups, chord checks, tips and the practice coach through an AI agent or a model server (llama.cpp, LM Studio, Ollama). On by itself as soon as one is ready, until you switch it off. Off: nothing is sent anywhere.')
+                : tr('Song look-ups, chord checks, tips and the practice coach through an AI agent or a model server (llama.cpp, LM Studio, Ollama). Off: nothing is sent anywhere.'),
             value: on,
             onChanged: (v) => widget.onSetting('ai_enabled', v),
           ),
         SettingsItem(
           key: const ValueKey('settings-ai-helper'),
           title: tr('AI agent & LLM'),
-          description: tr('Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and practice coaching.'),
+          description: tr('Choose which AI agent or model server Ask AI uses for song lookup, chord checks and practice coaching.'),
           trailing: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 260),
             child: DropdownButtonHideUnderline(
@@ -430,7 +425,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
         SettingsToggle(
           key: const ValueKey('settings-ai-token-hint'),
           title: tr('Token hint'),
-          description: tr('Shows on the Ask AI page what a question costs: an online agent uses its tokens or plan limits, a local LLM runs on this PC for free.'),
+          description: tr('Shows on the Ask AI page what a question costs: an AI agent uses its tokens or plan limits; llama.cpp and LM Studio use no API tokens of an online service. Where a question goes is always shown.'),
           value: widget.settings['ai_token_hint'] != false,
           onChanged: (v) => widget.onSetting('ai_token_hint', v),
         ),

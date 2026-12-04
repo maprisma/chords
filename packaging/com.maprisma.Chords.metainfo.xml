@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.9" date="2026-12-04">
+      <description>
+        <p>Ask AI names where every question goes before you send it (the helper, and a model server with its address) and always shows that the helper may pass the question on to other services, which Chords cannot check. Chords no longer promises that any question stays on this computer; the token hint only states what a question costs.</p>
+      </description>
+    </release>
     <release version="1.7.8" date="2026-12-04">
       <description>
         <p>Ollama no longer counts as local: it can forward a question to a cloud model, so Chords says so instead of promising that the question stays on this PC (only llama.cpp and LM Studio are local). Automatic picks AI agents first, then llama.cpp and LM Studio, Ollama last, the same everywhere; a question to a model server is sent exactly once, and Chords never starts Ollama.</p>

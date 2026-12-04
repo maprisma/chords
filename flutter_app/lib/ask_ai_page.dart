@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_ui/voice.dart';
 
+import 'ai_destination.dart';
 import 'app_look.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
@@ -106,7 +107,7 @@ class _AskAiPageState extends State<AskAiPage> {
     }
     widget.model.addListener(_changed);
     // the helpers again (not under a running question): the page names the helper the next
-    // question really uses, also when an agent signed in or a local LLM started since the last check
+    // question really uses, also when an agent signed in or a model server started since the last check
     if (!widget.model.aiBusy) unawaited(widget.model.refreshAiHelpers());
   }
 
@@ -251,9 +252,15 @@ class _AskAiPageState extends State<AskAiPage> {
             key: const ValueKey('ask-ai-scroll'),
             padding: const EdgeInsets.all(AppSpace.lg),
             children: [
-              // 0. Direct AI Helper / Local LLM selector + what a question costs (or why Ask AI is off)
+              // 0. Direct AI helper selector + what a question costs (or why Ask AI is off)
               _topAiBar(context, m, r),
               const SizedBox(height: AppSpace.sm),
+              // where every question of this page goes, with the forwarding warning: always shown
+              // while a helper is ready (the token hint's switch and ✕ never hide it)
+              if (m.aiPossible && m.aiSendsTo != null) ...[
+                AiDestination(model: m, keyPrefix: 'ask-ai'),
+                const SizedBox(height: AppSpace.sm),
+              ],
               // 1. Category selector (exact Maprisma Ask AI pattern)
               Wrap(
                 key: const ValueKey('ask-categories'),
@@ -499,7 +506,7 @@ class _AskAiPageState extends State<AskAiPage> {
     }
   }
 
-  /// Top row of Ask AI: direct Helper / Local LLM selector beside the token hint (or off notice)
+  /// Top row of Ask AI: direct AI helper selector beside the token hint (or off notice)
   /// on desktop widths, stacking above it on narrow windows so nothing overflows.
   Widget _topAiBar(BuildContext context, ChordsModel m, double r) {
     final selector = _helperSelectorRow(context, m, r);
@@ -529,7 +536,7 @@ class _AskAiPageState extends State<AskAiPage> {
     );
   }
 
-  /// Compact row near the top of Ask AI: direct Helper / Local LLM selector dropdown + Refresh.
+  /// Compact row near the top of Ask AI: direct AI helper selector dropdown + Refresh.
   Widget _helperSelectorRow(BuildContext context, ChordsModel m, double r) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
@@ -549,10 +556,8 @@ class _AskAiPageState extends State<AskAiPage> {
         if (seenIds.add(h['id'] as String)) h,
     ];
 
-    String itemLabel(Map<String, dynamic> h) {
-      final name = ChordsModel.helperName(h);
-      return ChordsModel.helperIsLocal(h) ? trf('{0} (Local)', [name]) : name;
-    }
+    // a model server with its address (where the question goes), never a "local" label
+    String itemLabel(Map<String, dynamic> h) => ChordsModel.helperDestination(h);
 
     final choices = <(String, String)>[
       ('', autoLabel),
@@ -563,7 +568,7 @@ class _AskAiPageState extends State<AskAiPage> {
     }
 
     final active = m.aiHelperInUse;
-    final activeLocal = active != null && ChordsModel.helperIsLocal(active);
+    final activeServer = active != null && active['id'] is String && modelServerAddress(active['id'] as String) != null;
     final disabled = m.aiBusy || m.aiSetting == false;
 
     return Container(
@@ -577,7 +582,7 @@ class _AskAiPageState extends State<AskAiPage> {
       child: Row(
         children: [
           Icon(
-            activeLocal ? Icons.computer_outlined : Icons.smart_toy_outlined,
+            activeServer ? Icons.dns_outlined : Icons.smart_toy_outlined,
             size: 17,
             color: scheme.primary,
           ),
@@ -631,15 +636,15 @@ class _AskAiPageState extends State<AskAiPage> {
     );
   }
 
-  /// What a question costs: an online agent's tokens or plan limits, nothing for a local LLM
-  /// (llama.cpp, LM Studio), and for Ollama that it may forward the question to a cloud model.
-  /// Close hides it for this run; "Don't show again" switches it off (Settings › AI › Token hint).
+  /// What a question costs (only that: where it goes is [AiDestination], always shown): an AI
+  /// agent's tokens or plan limits, or no API tokens of an online service with llama-server / LM
+  /// Studio (Ollama gets no card, see [ChordsModel.showTokenHint]). Close hides it for this run;
+  /// "Don't show again" switches it off (Settings › AI › Token hint).
   Widget _tokenHint(BuildContext context, ChordsModel m, double r) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final helper = m.aiHelperInUse!;
-    final local = ChordsModel.helperIsLocal(helper);
-    final ollama = ChordsModel.helperIsOllama(helper);
+    final server = ChordsModel.helperIsLocal(helper);
     final name = ChordsModel.helperName(helper);
     return Container(
       key: const ValueKey('ask-ai-token-hint'),
@@ -654,7 +659,7 @@ class _AskAiPageState extends State<AskAiPage> {
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Icon(local ? Icons.computer_outlined : Icons.info_outline, size: 18, color: accentText(context)),
+            child: Icon(Icons.info_outline, size: 18, color: accentText(context)),
           ),
           const SizedBox(width: AppSpace.sm),
           Expanded(
@@ -665,9 +670,7 @@ class _AskAiPageState extends State<AskAiPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        local
-                            ? trf('Runs on this PC with {0}', [name])
-                            : (ollama ? trf('Every question goes to {0}', [name]) : trf('Uses the tokens of {0}', [name])),
+                        server ? trf('No API tokens with {0}', [name]) : trf('Uses the tokens of {0}', [name]),
                         key: const ValueKey('ask-ai-token-hint-title'),
                         style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
@@ -695,11 +698,9 @@ class _AskAiPageState extends State<AskAiPage> {
                   ],
                 ),
                 Text(
-                  local
-                      ? tr('No tokens and no costs: the question never leaves this computer.')
-                      : (ollama
-                            ? tr('Ollama can forward a question to a cloud model, so Chords does not promise that it stays on this PC. For questions that never leave this computer, choose llama.cpp or LM Studio in Settings › AI.')
-                            : tr('Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (llama.cpp, LM Studio) answers for free: choose it in Settings › AI.')),
+                  server
+                      ? tr('llama.cpp and LM Studio use no API tokens of an online service.')
+                      : tr('Every question to this agent counts against its plan limits or API tokens. llama.cpp and LM Studio use no API tokens of an online service: choose one in Settings › AI.'),
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ],
@@ -729,7 +730,7 @@ class _AskAiPageState extends State<AskAiPage> {
           Expanded(
             child: Text(
               m.aiAuto
-                  ? tr('No AI agent or local LLM is ready. Sign in to an agent or start a local LLM, then try again.')
+                  ? tr('No AI agent or model server is ready. Sign in to an agent or start a model server, then try again.')
                   : tr('Ask AI is off. Turn it on in Settings › AI.'),
               style: text.bodyMedium,
             ),

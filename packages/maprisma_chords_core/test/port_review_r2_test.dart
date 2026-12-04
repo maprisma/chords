@@ -124,7 +124,7 @@ void main() {
         s.add(utf8.encode('HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"choices": [tr'));
         s.destroy();
       });
-      await expectLater(runner.run('llama:gemma', 'hi'), _askError('invalid JSON reply from local LLM'));
+      await expectLater(runner.run('llama:gemma', 'hi'), _askError('invalid JSON reply from llama-server'));
     });
 
     test('a good reply is still the answer', () async {

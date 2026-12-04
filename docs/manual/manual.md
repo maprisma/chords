@@ -213,19 +213,25 @@ Further down, **AI**:
 
 - **Ask AI** switches song look-ups, chord checks, tips and the practice coach on or off. Until
   you switch it yourself it is automatic: on as soon as an AI agent (Claude Code, Codex, Gemini,
-  pi, …) is signed in or a model server (llama.cpp, LM Studio, Ollama) runs on this PC, off while
+  pi, …) is signed in or a model server (llama.cpp, LM Studio, Ollama) is running, off while
   none is. Off: every Ask AI button is greyed out and nothing is sent anywhere. While the first
-  check after the start runs, the switch shows a spinner and *Checking available agents and local
-  LLMs…* instead (an Ask clicked meanwhile waits for it and can be cancelled).
+  check after the start runs, the switch shows a spinner and *Checking available agents and model
+  servers…* instead (an Ask clicked meanwhile waits for it and can be cancelled).
 - **AI agent & LLM** picks which one answers (or follows Maprisma Settings › AI, shared by every
-  Maprisma app); **Available agents & LLMs** lists what was found, with **Refresh**. Automatic
+  Maprisma app); **Available agents & LLMs** lists what was found, with **Refresh**; a model
+  server is listed with its address, e.g. *llama.cpp · gemma at 127.0.0.1:8080*. Automatic
   takes the first one ready in this order: AI agents, then llama.cpp / LM Studio, Ollama last.
 - **Token hint**: the card at the top of the Ask AI page that says what a question costs. With
-  an online agent: *Uses the tokens of …*, every question counts against its plan limits or API
-  tokens. With llama.cpp or LM Studio: *Runs on this PC with …*, no tokens and no costs. With
-  Ollama: *Every question goes to …*, as Ollama can forward a question to a cloud model, so Chords
-  does not promise that it stays on this PC. Close it with ✕
-  for this run, or press **Don't show again**; this switch brings it back.
+  an AI agent: *Uses the tokens of …*, every question counts against its plan limits or API
+  tokens. With llama.cpp or LM Studio: *No API tokens with …*, as they use no API tokens of an
+  online service. With Ollama there is no card. Close it with ✕ for this run, or press **Don't
+  show again**; this switch brings it back.
+
+Where a question goes is always shown, whatever the token hint says: on the Ask AI page, under
+the Library's Ask AI field and at the top of the sheet's **Ask AI** menu, *Your question goes to
+…* names the helper (a model server with its address), followed by *… may pass your question on
+to other services (for example a cloud model); Maprisma Chords cannot check this.* Chords makes
+no promise that a question stays on this computer, whichever helper answers.
 
 Nothing is ever sent to an AI without your click on **Ask** / **Ask AI** (or Enter in the Ask AI
 page's question field).
@@ -237,11 +243,11 @@ page's question field).
 - settings: `~/.config/maprisma-chords`;
 - exports: `~/Documents/Maprisma Chords`.
 
-What leaves this PC: a YouTube link you paste is fetched from YouTube; when you click **Search
+What Chords sends: a YouTube link you paste is fetched from YouTube; when you click **Search
 YouTube** (or Retry / refresh) on the sheet of a song without audio, its title and artist are
 searched on YouTube (Ask AI never does it by itself); a rhythm-pack link you type into Rhythm › Web Packs & Import is downloaded (HTTPS only,
-public addresses only); with Ask AI on, your request goes to the AI helper you chose, and only
-when you press Ask. Nothing else.
+public addresses only); with Ask AI on, your request goes to the AI helper you chose (named
+with its address and the forwarding warning), and only when you press Ask. Nothing else.
 
 ## When something goes wrong
 
@@ -251,7 +257,7 @@ when you press Ask. Nothing else.
 | YouTube doesn't give out this video's audio | start the video in the browser and use **Listen** |
 | The song is longer than your maximum import length | press **Open Settings** in the message and increase **Maximum import length** (up to 120 minutes) |
 | The audio engine did not answer in time … the song stays in your library | press **Find the chords again** in the message (or in the song's ⋮ menu) |
-| Ask AI is off | turn it on in Settings › AI, or sign in to an AI agent / start a local LLM |
+| Ask AI is off | turn it on in Settings › AI, or sign in to an AI agent / start a model server |
 | No sound device was found | check that PipeWire (with `pipewire-alsa`) is running |
 | Hardly anything was recorded | start the song first, then press Listen, and check the volume |
 | The audio engine is not installed | reinstall Maprisma Chords in Maprisma Settings |

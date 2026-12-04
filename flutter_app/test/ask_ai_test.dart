@@ -78,6 +78,9 @@ void main() {
     // Pressing Ask sends the prompt and displays the answer card with tips
     await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
     await tester.pumpAndSettle();
+    // 1.7.9: the always-shown destination line moves the answer a little further down the list
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('ask-ai-answer')), 200,
+        scrollable: find.descendant(of: find.byKey(const ValueKey('ask-ai-scroll')), matching: find.byType(Scrollable)).first);
     expect(find.byKey(const ValueKey('ask-ai-answer')), findsOneWidget);
     expect(find.textContaining('partial F#m'), findsOneWidget);
     expect(find.textContaining('strings 1 to 3'), findsOneWidget);
