@@ -227,7 +227,8 @@ Further down, **AI**:
   online service. With Ollama there is no card. Close it with ✕ for this run, or press **Don't
   show again**; this switch brings it back.
 
-Where a question goes is always shown, whatever the token hint says: on the Ask AI page, under
+Where a question goes is always shown, whatever the token hint says: pinned at the top of the
+Ask AI page (it does not scroll away), under
 the Library's Ask AI field and at the top of the sheet's **Ask AI** menu, *Your question goes to
 …* names the helper (a model server with its address), followed by *… may pass your question on
 to other services (for example a cloud model); Maprisma Chords cannot check this.* Chords makes

@@ -30,6 +30,12 @@ questions stay local, although a loopback listener can pass a question on):
   request per question; a chosen helper that is not ready is an error, never replaced; no service is
   started.
 - New strings in all 8 languages (the old locality strings removed); README and manual updated.
+- Release review round 1 (agy): Enter in the Library quick-add only searches; its notice no longer has
+  an "Ask AI" action that sent the title without showing where it goes (the button under the field,
+  with the destination and the warning, is the only way to send). The Ask AI page pins the destination
+  and warning above the scrolling page, so they never scroll away from the Ask button; "Automatic (…)",
+  the "AI: …" label next to Ask, Settings › AI's "Ready: …" and "Follow Maprisma Settings (…)" name a
+  model server with its address. The German "lokale LLM" in the Ask label's fallback text is gone.
 
 ## 1.7.8 (2026-12-04)
 

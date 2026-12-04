@@ -7,7 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/home.dart';
 import 'package:maprisma_chords/model.dart';
 
+import 'package:maprisma_core_kit/ai.dart' show sharedAiSettingsFile, writeSharedHelper;
+
 import 'helpers.dart';
+
+void writeShared(ChordsTest w, String id) => writeSharedHelper(sharedAiSettingsFile('${w.dir.path}/.config'), id);
 
 const _agent = {'id': 'claude', 'name': 'Claude Code', 'signed_in': true, 'installed': true};
 const _llama = {'id': 'llama:gemma', 'name': 'llama.cpp · gemma', 'signed_in': true, 'installed': true};
@@ -121,4 +125,53 @@ void main() {
     expect(find.text('Ollama · llama3.2 at 127.0.0.1:11434').last, findsOneWidget);
     _noPromise();
   });
+
+  // agy round 1 (1.7.9)
+  testWidgets('Enter in the Library quick-add never offers a send in its notice', (tester) async {
+    final ai = FakeAnswers(const [], helpers: const [_llama]);
+    await openWindow(tester, ai: ai);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ask-field')), 'Easy Song');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Enter searches your library. To look the song up, press Ask AI.'), findsOneWidget);
+    expect(find.byType(SnackBarAction), findsNothing);
+    expect(ai.prompts, isEmpty);
+    // the only way to send is the button, under which the destination and the warning stand
+    expect(find.textContaining('127.0.0.1:8080'), findsWidgets);
+    expect(find.byKey(const ValueKey('ask-field-warning')), findsOneWidget);
+  });
+
+  testWidgets('Ask AI page: the destination is pinned outside the scrolling page; Automatic and the Ask label name the address', (tester) async {
+    await openWindow(tester, ai: FakeAnswers(const [], helpers: const [_llama, _ollama]));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-askAi')));
+    await tester.pumpAndSettle();
+    final dest = find.byKey(const ValueKey('ask-ai-destination'));
+    expect(dest, findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('ask-ai-scroll')), matching: dest), findsNothing);
+    expect(find.text('Automatic (llama.cpp · gemma at 127.0.0.1:8080)'), findsOneWidget);
+    expect(find.text('AI: llama.cpp · gemma at 127.0.0.1:8080 · Never returns lyrics.'), findsOneWidget);
+    // scrolled to the bottom: still there
+    await tester.drag(find.byKey(const ValueKey('ask-ai-scroll')), const Offset(0, -2000));
+    await tester.pumpAndSettle();
+    expect(dest, findsOneWidget);
+    expect(find.byKey(const ValueKey('ask-ai-warning')), findsOneWidget);
+  });
+
+  testWidgets('Settings › AI: ready list and Maprisma Settings’ choice name the address', (tester) async {
+    final w = await openWindow(tester, ai: FakeAnswers(const [], helpers: const [_agent, _lmstudio]));
+    writeShared(w, 'lmstudio:qwen');
+    await tester.pumpAndSettle();
+    w.state(tester).home.currentState!.open(Section.settings);
+    await tester.pumpAndSettle();
+    final scroll = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('settings-ai-status')), 250, scrollable: scroll);
+    await tester.pumpAndSettle();
+    expect(find.text('Ready: Claude Code, LM Studio · qwen at 127.0.0.1:1234'), findsOneWidget);
+    expect(find.text('Follow Maprisma Settings (LM Studio · qwen at 127.0.0.1:1234)'), findsOneWidget);
+    _noPromise();
+  });
 }
+

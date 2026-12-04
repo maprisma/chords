@@ -337,7 +337,8 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     String? sharedName;
     if (sharedId != null && sharedId.isNotEmpty) {
       final match = list.where((h) => h['id'] == sharedId).firstOrNull;
-      sharedName = (match?['name'] as String?) ?? sharedId;
+      // where it goes: a model server with its address
+      sharedName = match != null ? ChordsModel.helperDestination(match) : sharedId;
     }
     final choices = <(String, String)>[
       (
@@ -354,7 +355,7 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     if (!choices.any((c) => c.$1 == value)) {
       choices.add((value, value));
     }
-    final readyNames = [for (final h in ready) (h['name'] as String? ?? h['id'] as String)];
+    final readyNames = [for (final h in ready) ChordsModel.helperDestination(h)];
     var statusText = loading
         ? tr('Checking available agents and model servers…')
         : (readyNames.isEmpty

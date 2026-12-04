@@ -114,9 +114,9 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     search.text = words;
     model.setQuery(words);
-    if (model.aiPossible) {
-      model.notice(tr('Enter searches your library. To look the song up, press Ask AI.'), action: tr('Ask AI'), onAction: () => unawaited(model.askAiForSong(words)));
-    }
+    // no "Ask AI" action in the notice (1.7.9): a send only from the button, under which the
+    // destination and the forwarding warning are shown
+    if (model.aiPossible) model.notice(tr('Enter searches your library. To look the song up, press Ask AI.'));
   }
 
   /// The button: Import for a link, else Ask AI (an explicit click).

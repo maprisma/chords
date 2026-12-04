@@ -247,6 +247,14 @@ class _AskAiPageState extends State<AskAiPage> {
           onBack: widget.onBack,
         ),
         if (running) const LinearProgressIndicator(key: ValueKey('ask-ai-loading'), minHeight: 3),
+        // where every question of this page goes, with the forwarding warning: pinned above the
+        // scrolling page (it never scrolls away from the Ask button) and always shown while a
+        // helper is ready (the token hint's switch and ✕ never hide it)
+        if (m.aiPossible && m.aiSendsTo != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, 0),
+            child: AiDestination(model: m, keyPrefix: 'ask-ai'),
+          ),
         Expanded(
           child: ListView(
             key: const ValueKey('ask-ai-scroll'),
@@ -255,12 +263,6 @@ class _AskAiPageState extends State<AskAiPage> {
               // 0. Direct AI helper selector + what a question costs (or why Ask AI is off)
               _topAiBar(context, m, r),
               const SizedBox(height: AppSpace.sm),
-              // where every question of this page goes, with the forwarding warning: always shown
-              // while a helper is ready (the token hint's switch and ✕ never hide it)
-              if (m.aiPossible && m.aiSendsTo != null) ...[
-                AiDestination(model: m, keyPrefix: 'ask-ai'),
-                const SizedBox(height: AppSpace.sm),
-              ],
               // 1. Category selector (exact Maprisma Ask AI pattern)
               Wrap(
                 key: const ValueKey('ask-categories'),
@@ -405,7 +407,7 @@ class _AskAiPageState extends State<AskAiPage> {
                               Text(
                                 () {
                                   final use = m.aiHelperInUse;
-                                  if (use != null) return trf('AI: {0} · Never returns lyrics.', [ChordsModel.helperName(use)]);
+                                  if (use != null) return trf('AI: {0} · Never returns lyrics.', [ChordsModel.helperDestination(use)]);
                                   // the chosen helper is down: Ask AI stops, it never asks another one
                                   final missing = m.aiHelperUnavailable;
                                   if (missing != null) {
@@ -546,7 +548,7 @@ class _AskAiPageState extends State<AskAiPage> {
     final selected = (saved.isEmpty || saved == 'shared') ? '' : saved;
 
     final autoLabel = autoHelper != null
-        ? trf('Automatic ({0})', [ChordsModel.helperName(autoHelper)])
+        ? trf('Automatic ({0})', [ChordsModel.helperDestination(autoHelper)])
         : tr('Automatic');
 
     // every ready helper once, in Automatic's order (AI agents, llama.cpp / LM Studio, Ollama last)

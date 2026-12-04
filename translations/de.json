@@ -711,7 +711,7 @@
   "Unmute all": "Alle Kanäle einschalten",
   "Unmute {0}": "{0} wieder einschalten",
   "Untitled": "Ohne Titel",
-  "Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.": "Nutzt den in Einstellungen › KI gewählten Agenten oder das lokale LLM. Gibt niemals Songtexte aus.",
+  "Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics.": "Nutzt den in Einstellungen › KI gewählten KI-Agenten oder das LLM. Gibt niemals Songtexte aus.",
   "Uses the AI helper chosen in Maprisma Settings › AI. Never returns lyrics.": "Nutzt den in Maprisma Settings › AI gewählten KI-Helfer. Liefert nie Liedtexte.",
   "Uses the tokens of {0}": "Verbraucht die Tokens von {0}",
   "Videos & streams to import": "Videos & Streams zum Importieren",
