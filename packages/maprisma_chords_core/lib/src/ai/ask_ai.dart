@@ -989,11 +989,8 @@ final class AskRunner {
     }
     final binary = await findHelperCommand(helper.argv.first, home, environment);
     if (binary == null) throw AskError('not installed');
+    // a catalog helper reads its prompt from stdin only (never argv, which /proc shows to others)
     final catalog = helper.catalog;
-    final promptInArgv = catalog != null && !catalog.stdin;
-    if (promptInArgv && utf8.encode(prompt).length > argvPromptMax) {
-      throw AskError('the question is too long for this helper');
-    }
     final work = Directory.systemTemp.createTempSync('maprisma-chords-ask-').path;
     chmodPath(work, 0x1c0);
     final answerFile = p.join(work, 'answer.txt');
@@ -1001,7 +998,11 @@ final class AskRunner {
     try {
       List<String> argv;
       if (catalog != null) {
-        argv = catalogAskArgv(catalog, binary, prompt);
+        try {
+          argv = catalogAskArgv(catalog, binary);
+        } on ArgumentError {
+          throw AskError('this helper cannot read the question from stdin');
+        }
       } else {
         argv = [
           binary,
@@ -1056,7 +1057,7 @@ final class AskRunner {
           .catchError((_) {});
       proc.stdin.done.ignore();
       try {
-        if (!promptInArgv) proc.stdin.add(utf8.encode(prompt));
+        proc.stdin.add(catalog != null ? catalogAskStdin(prompt, helper: catalog) : utf8.encode(prompt));
       } on Object {
         // exit code reports failure
       }
@@ -1114,6 +1115,16 @@ final class AskRunner {
         if (tail.isEmpty) tail = utf8.decode(out.takeBytes(), allowMalformed: true).trim();
         if (tail.length > 400) tail = tail.substring(tail.length - 400);
         throw AskError(tail.isEmpty ? 'exit $code' : 'exit $code: $tail');
+      }
+      if (catalog != null) {
+        // agy answers in stream-json: only its final result event's response is the answer
+        try {
+          text = catalogAskAnswer(catalog, text);
+        } on StateError catch (e) {
+          throw AskError(e.message);
+        } on FormatException {
+          throw AskError('no answer');
+        }
       }
       return text;
     } on ProcessException catch (e) {

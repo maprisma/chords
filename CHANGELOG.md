@@ -19,6 +19,11 @@ Port of the Chords plugin 1.4.11 (marketplace review #16363, two Mediums at `593
 - Tests: `bound_helper_1710_test` (Ask, Enter, the song's tips on the Ask AI page, the Library's Ask
   AI and the sheet menu's tips send nothing after an unseen helper change, and use the new helper
   once it is shown).
+- **maprisma-kit v0.3.4** (was v0.3.1): every catalog helper gets the question only on stdin, never
+  in its arguments (the `promptInArgv` path is gone); Antigravity CLI (`agy`) gets it as one
+  stream-json message (`catalogAskStdin(…, helper:)`) and its answer is the final `result` event
+  (`catalogAskAnswer`; agy's own error or a missing result is a helper error). Test:
+  `kit_034_stdin_test`.
 
 ## 1.7.9 (2026-12-04)
 
