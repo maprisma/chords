@@ -313,7 +313,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 registered.clear();
             } else if owner != registered
                 && let Ok(proxy) = zbus::Proxy::new(&watcher_connection, owner.as_str(), "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher").await
-                && proxy.call::<_, _, ()>("RegisterStatusNotifierItem", &(watcher_connection.unique_name().unwrap().as_str(),)).await.is_ok()
+                // Register with the well-known name (not unique `:1.x`): Quickshell's
+                // StatusNotifierWatcher matches unregistrations with `startsWith(service)` without
+                // a `/` boundary, so a `:1.29` exit evicts `:1.294` and leaves `:1.29` as a ghost.
+                && proxy.call::<_, _, ()>("RegisterStatusNotifierItem", &(TRAY_NAME,)).await.is_ok()
             {
                 registered = owner;
             }
