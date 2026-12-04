@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.7.7 (2026-12-04)
+
+Port of the Chords plugin 1.4.7 (marketplace review #16363, Medium: Ollama cloud models were shown as
+on-device):
+
+- **An Ollama cloud model is never used and never shown as "on this PC"**
+  (`packages/maprisma_chords_core/lib/src/ai/ask_ai.dart`): Ollama's local daemon can forward a prompt to a
+  cloud model (`gpt-oss:120b-cloud`, `glm-4.6:cloud`, or a model made from one; `remote_model` /
+  `remote_host` in `/api/tags` and `/api/show`).
+  - `helperStates` lists such a model (by its name or the `remote_*` fields in `/api/tags`) with
+    `signed_in: false`, `local: false`, kind `cloud` and `ollamaCloudNote`, so it is never offered, never
+    picked automatically, and a saved choice of it stops with "… is not available".
+  - `AskRunner._runDirectLocalLlm` asks `POST /api/show` for exactly that model right before sending
+    (`ollamaShowIsLocal`): only an answer with `details`, no `remote_*` field and a name without a `cloud`
+    part is sent; anything else (an error, a status ≥ 300, an odd answer) throws `HelperNotLocal` (a
+    `HelperUnavailable`) and `/api/chat` is never requested. There is no confirmation path for cloud models.
+
 ## 1.7.6 (2026-12-04)
 
 Leftover Low findings of the 1.7.5 release review (agy round 2):

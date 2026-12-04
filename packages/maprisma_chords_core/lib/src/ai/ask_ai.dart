@@ -41,6 +41,14 @@ final class HelperUnavailable extends AskError {
   final String helper;
 }
 
+/// An `ollama:<model>` that Ollama does not show to run on this PC (a cloud model the local daemon
+/// forwards online, or an answer that does not say): nothing is sent. Shown like
+/// [HelperUnavailable], and the window checks the helpers again (the model is then listed as not
+/// ready).
+final class HelperNotLocal extends HelperUnavailable {
+  HelperNotLocal(super.helper);
+}
+
 /// The helper Ask AI would use now is not the one the window showed (Automatic, and the helpers
 /// changed since the window last checked, e.g. an agent signed in while a local LLM was shown as
 /// "never leaves this computer"). Nothing is sent: the window checks again, the user asks again.
@@ -276,6 +284,40 @@ final _notChat = RegExp(
 /// only helpers that count as local.
 bool isLocalHelperId(String id) => id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
 
+// --- Ollama cloud models ----------------------------------------------------------------
+// Ollama's daemon on 127.0.0.1:11434 also runs cloud models ("gpt-oss:120b-cloud",
+// "glm-4.6:cloud", or a model made FROM one): the question then leaves this PC through the local
+// daemon. Ollama marks them with remote_model / remote_host in /api/tags and /api/show. Chords
+// only uses an Ollama model that /api/show describes as a model on this PC; everything else is
+// listed as not ready and never sent (there is no confirmation path for cloud models).
+
+const ollamaCloudNote = 'Ollama runs this model in the cloud: Chords does not use it.';
+final _cloudName = RegExp(r'(?:^|[-_.:/@])cloud(?:[-_.:/@]|$)', caseSensitive: false);
+
+/// An Ollama model name that is a cloud one by its name ("…-cloud", ":cloud" …).
+bool ollamaCloudName(String model) => _cloudName.hasMatch(model);
+
+/// An Ollama model entry that names a remote model or host (remote_model, remote_host …).
+bool ollamaRemoteEntry(Object? entry) =>
+    entry is Map &&
+    entry.entries.any(
+      (e) =>
+          '${e.key}'.toLowerCase().startsWith('remote') &&
+          e.value != null &&
+          e.value != '' &&
+          !(e.value is Map && (e.value as Map).isEmpty) &&
+          !(e.value is List && (e.value as List).isEmpty),
+    );
+
+/// True only when [show] (Ollama's decoded `/api/show` answer for exactly [model]; null for an
+/// error or a status >= 300) describes a model on this PC: not a cloud name, its `details`, and no
+/// remote_model / remote_host. Anything else is false (fail closed).
+bool ollamaShowIsLocal(String model, Object? show) {
+  if (model.trim().isEmpty || ollamaCloudName(model)) return false;
+  if (show is! Map || show['details'] is! Map) return false;
+  return !ollamaRemoteEntry(show) && !ollamaRemoteEntry(show['details']);
+}
+
 /// pi's default model (`~/.pi/agent/settings.json`), for its label only.
 String? piDefaultModel(String home) {
   final bytes = readRegularBytes(p.join(home, '.pi/agent/settings.json'), maxBytes: 1024 * 1024, follow: false);
@@ -396,6 +438,21 @@ Future<List<Map<String, dynamic>>> helperStates(
         final id = '${item['name'] ?? item['model'] ?? ''}'.trim();
         if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
         if (!seenLocal.add('11434|$id')) continue;
+        if (ollamaCloudName(id) || ollamaRemoteEntry(item)) {
+          // a cloud model through the local daemon: listed, never ready, never "on this PC"
+          out.add({
+            'id': 'ollama:$id',
+            'name': 'Ollama · $id',
+            'installed': true,
+            'signed_in': false,
+            'local': false,
+            'kind': 'cloud',
+            'login': '',
+            'note': ollamaCloudNote,
+            'verified': true,
+          });
+          continue;
+        }
         out.add({
           'id': 'ollama:$id',
           'name': 'Ollama · $id',
@@ -538,9 +595,10 @@ Future<Object?> localJson(
   int port,
   String path, [
   Object? body,
+  bool? Function(int port)? trusted,
 ]) async {
   if (!localHosts.contains(host) || port <= 0 || port >= 65536) return null;
-  if (portIsTrusted(port) != true) return null;
+  if ((trusted ?? portIsTrusted)(port) != true) return null;
   final data = body == null ? const <int>[] : utf8.encode(jsonEncode(body));
   final head =
       '$method $path HTTP/1.0\r\nHost: $host\r\nAccept: application/json\r\n'
@@ -1076,6 +1134,13 @@ final class AskRunner {
     const host = '127.0.0.1';
     if ((debugPortIsTrusted ?? portIsTrusted)(port) != true) {
       throw AskError('the local LLM server on port $port is not running');
+    }
+    if (isOllama) {
+      // right before sending: Ollama must show exactly this model to run on this PC (a cloud
+      // model through the local daemon, an error or an odd answer: nothing is sent)
+      final show = await localJson('POST', host, port, '/api/show', {'model': model}, debugPortIsTrusted);
+      if (_cancelled) throw AskError('cancelled');
+      if (!ollamaShowIsLocal(model, show)) throw HelperNotLocal('Ollama · $model');
     }
     final path = isOllama ? '/api/chat' : '/v1/chat/completions';
     final payload = isOllama

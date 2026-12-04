@@ -83,7 +83,10 @@ pick another one in Chords' own **Settings › AI** (an AI agent, or a local LLM
 Ollama or LM Studio); the same page switches Ask AI on or off. **Only llama-server, Ollama and
 LM Studio count as local** ("the question never leaves this computer"): Chords talks to them
 itself over loopback HTTP (127.0.0.1 ports 8080, 11434 and 1234, and only when every listener on
-the port belongs to you or a system service). AI agents (Claude Code, Codex, pi, Hermes
+the port belongs to you or a system service). An Ollama **cloud model** (for example
+`gpt-oss:120b-cloud`, which the local Ollama forwards online) is never used: it is listed as not
+ready, and right before every question to an Ollama model Chords checks with Ollama (`/api/show`)
+that this exact model runs on this PC; otherwise nothing is sent. AI agents (Claude Code, Codex, pi, Hermes
 and every other one) are never local, whatever model they are set up with; pi and Hermes show
 their default model in their name only. A chosen helper (in Chords or
 in Maprisma Settings) that is not available is never replaced by another one: Ask AI then says
