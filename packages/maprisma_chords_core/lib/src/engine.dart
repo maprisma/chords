@@ -630,8 +630,9 @@ abstract interface class EngineBackend {
   /// Throws the recording away.
   Future<void> captureCancel();
 
-  /// Starts live microphone pitch detection (PipeWire default mic source) relative to [a4Hz].
-  Future<void> tunerStart({double a4Hz = 440.0});
+  /// Starts live microphone pitch detection (PipeWire default mic source) relative to [a4Hz],
+  /// optionally restricted to `[minHz, maxHz]` (Hz, within `28..1400`).
+  Future<void> tunerStart({double a4Hz = 440.0, double? minHz, double? maxHz});
 
   /// Stops live microphone pitch detection (idempotent).
   Future<void> tunerStop();
@@ -1348,11 +1349,27 @@ final class EngineClient implements EngineBackend {
   }
 
   @override
-  Future<void> tunerStart({double a4Hz = 440.0}) async {
+  Future<void> tunerStart({double a4Hz = 440.0, double? minHz, double? maxHz}) async {
     if (!a4Hz.isFinite || a4Hz < tunerA4Min || a4Hz > tunerA4Max) {
       throw RangeError('a4Hz must be in $tunerA4Min..$tunerA4Max, got $a4Hz');
     }
-    await _request('tuner_start', {'a4_hz': a4Hz});
+    final params = <String, Object?>{'a4_hz': a4Hz};
+    if (minHz != null) {
+      if (!minHz.isFinite || minHz < 28.0 || minHz > 1400.0) {
+        throw RangeError('minHz must be in 28..1400, got $minHz');
+      }
+      params['min_hz'] = minHz;
+    }
+    if (maxHz != null) {
+      if (!maxHz.isFinite || maxHz < 28.0 || maxHz > 1400.0) {
+        throw RangeError('maxHz must be in 28..1400, got $maxHz');
+      }
+      params['max_hz'] = maxHz;
+    }
+    if (minHz != null && maxHz != null && minHz + 1.0 > maxHz) {
+      throw RangeError('minHz ($minHz) must be at least 1 Hz below maxHz ($maxHz)');
+    }
+    await _request('tuner_start', params);
   }
 
   @override
@@ -1901,18 +1918,33 @@ final class FakeEngine implements EngineBackend {
     capturing = false;
   }
 
+  double? tunerMinHz;
+  double? tunerMaxHz;
+
   @override
-  Future<void> tunerStart({double a4Hz = 440.0}) async {
+  Future<void> tunerStart({double a4Hz = 440.0, double? minHz, double? maxHz}) async {
     if (!a4Hz.isFinite || a4Hz < tunerA4Min || a4Hz > tunerA4Max) {
       throw RangeError('a4Hz must be in $tunerA4Min..$tunerA4Max, got $a4Hz');
     }
-    _check('tuner_start', {'a4_hz': a4Hz});
+    if (minHz != null && (!minHz.isFinite || minHz < 28.0 || minHz > 1400.0)) {
+      throw RangeError('minHz must be in 28..1400, got $minHz');
+    }
+    if (maxHz != null && (!maxHz.isFinite || maxHz < 28.0 || maxHz > 1400.0)) {
+      throw RangeError('maxHz must be in 28..1400, got $maxHz');
+    }
+    if (minHz != null && maxHz != null && minHz + 1.0 > maxHz) {
+      throw RangeError('minHz ($minHz) must be at least 1 Hz below maxHz ($maxHz)');
+    }
+    final params = <String, Object?>{'a4_hz': a4Hz, 'min_hz': ?minHz, 'max_hz': ?maxHz};
+    _check('tuner_start', params);
     if (capturing || tuning) {
       throw EngineError('busy', 'Another audio capture or tuner session is active');
     }
     playing = false;
     tuning = true;
     tunerA4Hz = a4Hz;
+    tunerMinHz = minHz;
+    tunerMaxHz = maxHz;
   }
 
   @override

@@ -378,14 +378,19 @@ class TestEngine implements EngineBackend {
     return searchResults.take(limit).toList();
   }
 
+  double? tunerMinHz;
+  double? tunerMaxHz;
+
   @override
-  Future<void> tunerStart({double a4Hz = 440.0}) async {
+  Future<void> tunerStart({double a4Hz = 440.0, double? minHz, double? maxHz}) async {
     calls.add('tuner_start $a4Hz');
     if (rpcDelay > Duration.zero) await Future<void>.delayed(rpcDelay);
     if (failTunerStart != null) throw EngineError(failTunerStart!, 'tuner unavailable');
     playing = false;
     tuning = true;
     tunerA4Hz = a4Hz;
+    tunerMinHz = minHz;
+    tunerMaxHz = maxHz;
     // the engine opened the microphone, but the answer came too late for the app
     if (tunerStartTimesOut) throw EngineError('timeout', 'tuner_start timed out');
   }

@@ -269,6 +269,221 @@ double centsBetween(double hz, double targetHz) {
   return 1200.0 * ((math.log(hz) - math.log(targetHz)) / math.ln2);
 }
 
+/// Lowest and highest frequency (Hz) the Rust pitch detector supports.
+const double engineMinTunerHz = 28.0;
+const double engineMaxTunerHz = 1400.0;
+
+/// Maximum cent distance from the nearest string accepted in Auto preset mode
+/// before treating a pitch as out-of-band noise/harmonics (~5.5 semitones).
+const double autoModeMaxCentsOff = 550.0;
+
+/// Computes the recommended pitch-detection frequency bounds `[minHz, maxHz]`
+/// for the engine given the active [preset], concert pitch [a4Hz], and whether
+/// [chromatic] mode is enabled.
+///
+/// Gives 5 semitones of tuning headroom below the lowest string and above the
+/// highest string in preset mode (blocking 50/60 Hz mains hum and high-order
+/// harmonic octave jumps on Guitar/Violin/Ukulele), and the full engine range
+/// in Chromatic mode.
+({double minHz, double maxHz}) tunerDetectionRange(
+  TuningPreset preset, {
+  double a4Hz = defaultTunerA4Hz,
+  bool chromatic = false,
+}) {
+  if (chromatic || preset.strings.isEmpty || !tunerHzInRange(a4Hz)) {
+    return (minHz: engineMinTunerHz, maxHz: engineMaxTunerHz);
+  }
+  var lowHz = double.infinity;
+  var highHz = 0.0;
+  for (final s in preset.strings) {
+    final hz = s.hz(a4Hz: a4Hz);
+    if (hz < lowHz) lowHz = hz;
+    if (hz > highHz) highHz = hz;
+  }
+  final factor = math.pow(2.0, 5.0 / 12.0).toDouble();
+  final minHz = (lowHz / factor).clamp(engineMinTunerHz, engineMaxTunerHz - 1.0);
+  final maxHz = (highHz * factor).clamp(minHz + 1.0, engineMaxTunerHz);
+  return (minHz: minHz, maxHz: maxHz);
+}
+
+/// Stateful pitch & string stabilizer that turns raw 45 ms engine readings into
+/// a rock-steady [TunerMatch]:
+/// - rejects out-of-band pitches in Auto preset mode (> ±550¢ from every string);
+/// - requires brief confirmation (2 frames, or 3 frames for octave/harmonic jumps
+///   like E2 ↔ E4 without a fresh pluck onset) before switching away from an
+///   already ringing string;
+/// - applies median + adaptive exponential smoothing within the active string
+///   (smooth when fine-tuning, instant when turning the peg fast);
+/// - holds the last valid match across brief unvoiced dropouts (~180 ms) so
+///   fast-decaying strings like high E4 do not flicker out mid-tuning.
+final class TunerStabilizer {
+  TunerStabilizer({this.maxUnvoicedHold = 4});
+
+  /// Consecutive unvoiced frames to bridge before clearing to idle.
+  final int maxUnvoicedHold;
+
+  String? _configKey;
+  int? _activeKey;
+  int? _pendingKey;
+  int _pendingCount = 0;
+  int _unvoicedCount = 0;
+  double? _smoothedHz;
+  double _lastRms = 0.0;
+  TunerMatch? _lastMatch;
+  final List<double> _hzWindow = <double>[];
+
+  /// The current stabilized match, or `null` when idle/silent.
+  TunerMatch? get currentMatch => _lastMatch;
+
+  /// True while bridging a brief unvoiced dropout (1..[maxUnvoicedHold] frames).
+  bool get isHoldingDropout => _lastMatch != null && _unvoicedCount > 0;
+
+  /// Clears all stabilization state (call on stop, mic suppression, or mode change).
+  void reset() {
+    _activeKey = null;
+    _pendingKey = null;
+    _pendingCount = 0;
+    _unvoicedCount = 0;
+    _smoothedHz = null;
+    _lastRms = 0.0;
+    _lastMatch = null;
+    _hzWindow.clear();
+  }
+
+  /// Processes one live reading (or an unvoiced frame when [hz] is `null`).
+  TunerMatch? update({
+    required double? hz,
+    required double rms,
+    required double clarity,
+    required TuningPreset preset,
+    double a4Hz = defaultTunerA4Hz,
+    bool chromatic = false,
+    int? lockedIndex,
+  }) {
+    final cfg = '${preset.id}|$a4Hz|$chromatic|$lockedIndex';
+    if (_configKey != cfg) {
+      _configKey = cfg;
+      reset();
+    }
+
+    if (hz == null || !tunerHzInRange(hz)) {
+      return _handleUnvoiced();
+    }
+
+    final raw = chromatic
+        ? matchChromatic(hz: hz, a4Hz: a4Hz)
+        : matchPresetString(hz: hz, preset: preset, a4Hz: a4Hz, lockedIndex: lockedIndex);
+    if (raw == null) {
+      return _handleUnvoiced();
+    }
+
+    // In Auto preset mode, ignore stray pitches far outside the instrument's strings.
+    if (!chromatic && lockedIndex == null && raw.cents.abs() > autoModeMaxCentsOff) {
+      return _handleUnvoiced();
+    }
+
+    final rawKey = chromatic ? raw.detectedMidi : raw.string.index;
+    final wasHoldingDropout = _unvoicedCount > 0;
+
+    if (_activeKey == null) {
+      _commitSwitch(rawKey, hz);
+    } else if (rawKey == _activeKey) {
+      _pendingKey = null;
+      _pendingCount = 0;
+      _updatePitch(hz);
+    } else {
+      // Candidate switch to a different string/note: apply hysteresis so a single
+      // transient or harmonic glitch never hijacks the guitar string animation.
+      final freshOnset = wasHoldingDropout && _unvoicedCount >= 2 || (rms > _lastRms * 1.6 && rms >= 0.015);
+      final isHarmonicJump = !chromatic && lockedIndex == null && _isHarmonicJump(hz);
+      final needed = (isHarmonicJump && !freshOnset) ? 3 : 2;
+      if (_pendingKey == rawKey) {
+        _pendingCount++;
+      } else {
+        _pendingKey = rawKey;
+        _pendingCount = 1;
+      }
+      if (_pendingCount >= needed) {
+        _commitSwitch(rawKey, hz);
+      } else {
+        // Hold the active string while confirming whether the switch is real.
+        return _lastMatch;
+      }
+    }
+
+    _unvoicedCount = 0;
+    _lastRms = rms;
+    final outHz = _smoothedHz ?? hz;
+    final stabilized = chromatic
+        ? matchChromatic(hz: outHz, a4Hz: a4Hz)
+        : matchPresetString(
+            hz: outHz,
+            preset: preset,
+            a4Hz: a4Hz,
+            lockedIndex: lockedIndex ?? _activeKey,
+          );
+    _lastMatch = stabilized;
+    return stabilized;
+  }
+
+  TunerMatch? _handleUnvoiced() {
+    _pendingKey = null;
+    _pendingCount = 0;
+    if (_lastMatch != null && _unvoicedCount < maxUnvoicedHold) {
+      _unvoicedCount++;
+      return _lastMatch;
+    }
+    reset();
+    return null;
+  }
+
+  void _commitSwitch(int key, double hz) {
+    _activeKey = key;
+    _pendingKey = null;
+    _pendingCount = 0;
+    _hzWindow
+      ..clear()
+      ..add(hz);
+    _smoothedHz = hz;
+  }
+
+  void _updatePitch(double hz) {
+    final prev = _smoothedHz;
+    if (prev == null) {
+      _hzWindow
+        ..clear()
+        ..add(hz);
+      _smoothedHz = hz;
+      return;
+    }
+    final deltaCents = centsBetween(hz, prev).abs();
+    if (deltaCents >= 15.0) {
+      // Fast peg turn or large shift: track immediately without lag.
+      _hzWindow
+        ..clear()
+        ..add(hz);
+      _smoothedHz = hz;
+      return;
+    }
+    _hzWindow.add(hz);
+    if (_hzWindow.length > 5) _hzWindow.removeAt(0);
+    final sorted = List<double>.of(_hzWindow)..sort();
+    final mid = sorted.length ~/ 2;
+    final medianHz = sorted.length.isOdd ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+    _smoothedHz = prev * 0.45 + medianHz * 0.55;
+  }
+
+  bool _isHarmonicJump(double hz) {
+    final prev = _smoothedHz;
+    if (prev == null || prev <= 0) return false;
+    final diff = centsBetween(hz, prev).abs();
+    // Octave (~1200¢), twelfth (~1902¢, e.g. E2↔B3 or A2↔E4), or two octaves (~2400¢, E2↔E4).
+    return (diff >= 1100.0 && diff <= 1300.0) ||
+        (diff >= 1820.0 && diff <= 1980.0) ||
+        (diff >= 2300.0 && diff <= 2500.0);
+  }
+}
+
 /// Lowest and highest frequency (Hz) a tuner reading or concert pitch may have: far outside any
 /// instrument, but an absurd reading (1e308, a denormal) never becomes a MIDI note thousands of
 /// octaves away.

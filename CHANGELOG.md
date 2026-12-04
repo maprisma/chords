@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.11 (2026-12-04)
+
+- **Hybrid YIN + spectral harmonic tuner** (`engine/src/tuner.rs`, `engine/src/engine.rs`): upgraded
+  `PitchDetector` with zero-phase bandpass pre-filtering and Hann-windowed spectral harmonic
+  arbitration over a 4096-sample rolling window, eliminating octave/harmonic confusions (e.g. guitar
+  E2 ↔ E4, G3 ↔ G4) and 50/60 Hz mains hum interference. `tuner_start` now accepts validated
+  `min_hz` and `max_hz` range bounds (`28..1400 Hz`, `run_session_with_range`).
+- **Tuner stabilization & range-bounded detection**
+  (`packages/maprisma_chords_core/lib/src/tuner.dart`, `engine.dart`, `flutter_app/lib/model.dart`,
+  `tuner_page.dart`): added `TunerStabilizer` with string-switch hysteresis, harmonic-jump guard,
+  brief unvoiced dropout hold for decaying high strings, and median/EMA pitch smoothing that tracks
+  fast peg turns immediately; wired active preset/locked-string frequency bounds into live tuning.
+- **Tray SNI registration fix** (`bar/src/tray/main.rs`): register StatusNotifierItem with a
+  well-known D-Bus name to avoid Quickshell's prefix-unregistration bug.
+
 ## 1.7.10 (2026-12-04)
 
 Port of the Chords plugin 1.4.11 (marketplace review #16363, two Mediums at `593f967`):

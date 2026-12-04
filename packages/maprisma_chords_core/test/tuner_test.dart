@@ -139,6 +139,67 @@ void main() {
       expect(matchChromatic(hz: 0), isNull);
       expect(matchChromatic(hz: double.nan), isNull);
     });
+
+    test('tunerDetectionRange computes instrument-appropriate bounds with 5-semitone headroom', () {
+      final guitar = defaultPresetFor(TunerInstrument.guitar);
+      final gRange = tunerDetectionRange(guitar);
+      // E2=82.41 - 5 semitones ≈ 61.74 Hz (above 50 Hz mains hum!), E4=329.63 + 5 semitones ≈ 440 Hz.
+      expect(gRange.minHz, closeTo(61.74, 0.1));
+      expect(gRange.maxHz, closeTo(440.0, 0.1));
+
+      // Re-entrant Ukulele Standard (G4 C4 E4 A4): lowest string is C4 (~261.6 Hz), highest is A4 (440 Hz).
+      final uke = defaultPresetFor(TunerInstrument.ukulele);
+      final uRange = tunerDetectionRange(uke);
+      expect(uRange.minHz, closeTo(196.0, 0.2));
+      expect(uRange.maxHz, closeTo(587.33, 0.2));
+
+      // Chromatic mode uses the full engine range.
+      final cRange = tunerDetectionRange(guitar, chromatic: true);
+      expect(cRange.minHz, engineMinTunerHz);
+      expect(cRange.maxHz, engineMaxTunerHz);
+    });
+
+    test('TunerStabilizer prevents E2/E4 flicker, holds brief dropouts, and tracks peg turns smoothly', () {
+      final guitar = defaultPresetFor(TunerInstrument.guitar);
+      final stab = TunerStabilizer();
+
+      // 1. Out-of-band 50 Hz hum in Auto mode is ignored.
+      expect(stab.update(hz: 50.0, rms: 0.05, clarity: 0.9, preset: guitar), isNull);
+
+      // 2. Pluck high E4 (329.63 Hz) -> immediately animates string 5 (E4).
+      final m1 = stab.update(hz: 329.63, rms: 0.08, clarity: 0.92, preset: guitar)!;
+      expect(m1.string.index, 5);
+      expect(m1.inTune, isTrue);
+
+      // 3. Single or double sympathetic E2 glitch (82.41 Hz, 2400¢ jump without fresh pluck)
+      // must NOT hijack E4!
+      final g1 = stab.update(hz: 82.41, rms: 0.07, clarity: 0.90, preset: guitar)!;
+      expect(g1.string.index, 5);
+      final g2 = stab.update(hz: 82.41, rms: 0.07, clarity: 0.90, preset: guitar)!;
+      expect(g2.string.index, 5);
+
+      // Returning to E4 resets the pending glitch counter.
+      final back = stab.update(hz: 329.50, rms: 0.06, clarity: 0.91, preset: guitar)!;
+      expect(back.string.index, 5);
+
+      // 4. Brief unvoiced dropout (1-2 frames while high E4 decays) holds E4 instead of flickering off.
+      final d1 = stab.update(hz: null, rms: 0.01, clarity: 0.50, preset: guitar)!;
+      expect(d1.string.index, 5);
+      expect(stab.isHoldingDropout, isTrue);
+
+      // 5. Switching intentionally to G3 (196.0 Hz) confirms in 2 frames and animates string 3 (G3).
+      final s1 = stab.update(hz: 196.0, rms: 0.14, clarity: 0.94, preset: guitar)!;
+      expect(s1.string.index, 5); // 1st frame confirms
+      final s2 = stab.update(hz: 196.0, rms: 0.14, clarity: 0.95, preset: guitar)!;
+      expect(s2.string.index, 3); // 2nd frame switches cleanly to G3!
+      expect(stab.isHoldingDropout, isFalse);
+
+      // 6. Extended silence clears the match back to idle.
+      for (var i = 0; i < 4; i++) {
+        expect(stab.update(hz: null, rms: 0.0, clarity: 0.0, preset: guitar), isNotNull);
+      }
+      expect(stab.update(hz: null, rms: 0.0, clarity: 0.0, preset: guitar), isNull);
+    });
   });
 
   group('downbeatPhase', () {

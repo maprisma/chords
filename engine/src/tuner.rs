@@ -1,19 +1,22 @@
 //! Instrument tuner: pitch of the microphone signal, live.
 //!
 //! Split like `capture.rs`, so the logic is testable without PipeWire:
-//! - [`PitchDetector`]: pure YIN pitch detector (de Cheveigné & Kawahara
-//!   2002) over a rolling window (4096 samples at 48 kHz ≈ 85.3 ms) with
-//!   silence and clarity gates and `midi`/`cents` relative to `a4_hz`;
+//! - [`PitchDetector`]: zero-phase bandpass pre-filtering + YIN pitch detector
+//!   (de Cheveigné & Kawahara 2002) with Hann-windowed spectral harmonic
+//!   arbitration over a rolling window (4096 samples at 48 kHz ≈ 85.3 ms),
+//!   eliminating octave/harmonic confusions (e.g. guitar E2 ↔ E4, G3 ↔ G4)
+//!   and 50/60 Hz hum interference;
 //! - [`TunerMeter`]: feeds the detector with interleaved blocks and yields a
 //!   [`Reading`] every ~45 ms of audio;
-//! - [`run_session`]: the session thread loop between a
-//!   [`capture::Backend`](crate::capture::Backend) (the PipeWire microphone
-//!   for real, a synthetic one in tests) and a [`TunerSink`].
+//! - [`run_session`] / [`run_session_with_range`]: the session thread loop
+//!   between a [`capture::Backend`](crate::capture::Backend) (the PipeWire
+//!   microphone for real, a synthetic one in tests) and a [`TunerSink`].
 
 use crate::capture::{Backend, Format};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use serde_json::{Value, json};
+use std::f64::consts::{PI, SQRT_2};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
@@ -28,13 +31,99 @@ pub const MAX_HZ: f64 = 1400.0;
 pub const SILENCE_RMS: f64 = 0.002;
 /// Readings with a lower clarity (1 − CMND minimum) report no pitch.
 pub const MIN_CLARITY: f64 = 0.72;
-/// YIN absolute threshold: the first CMND dip below it is the period.
-const YIN_THRESHOLD: f64 = 0.15;
+/// Maximum CMND allowed for a candidate valley to participate in spectral arbitration.
+const MAX_CANDIDATE_CMND: f64 = 0.42;
 /// Reading interval (~22 readings per second).
 pub const READING_SECONDS: f64 = 0.045;
 pub const DEFAULT_A4_HZ: f64 = 440.0;
 pub const MIN_A4_HZ: f64 = 415.0;
 pub const MAX_A4_HZ: f64 = 466.0;
+
+#[derive(Clone, Copy, Debug)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+impl Biquad {
+    fn lowpass(fc: f64, rate: f64) -> Self {
+        let w0 = 2.0 * PI * (fc / rate).clamp(1e-4, 0.48);
+        let (sin_w, cos_w) = w0.sin_cos();
+        let alpha = sin_w / SQRT_2;
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 - cos_w) * 0.5) / a0,
+            b1: (1.0 - cos_w) / a0,
+            b2: ((1.0 - cos_w) * 0.5) / a0,
+            a1: (-2.0 * cos_w) / a0,
+            a2: (1.0 - alpha) / a0,
+        }
+    }
+
+    fn highpass(fc: f64, rate: f64) -> Self {
+        let w0 = 2.0 * PI * (fc / rate).clamp(1e-4, 0.48);
+        let (sin_w, cos_w) = w0.sin_cos();
+        let alpha = sin_w / SQRT_2;
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 + cos_w) * 0.5) / a0,
+            b1: -(1.0 + cos_w) / a0,
+            b2: ((1.0 + cos_w) * 0.5) / a0,
+            a1: (-2.0 * cos_w) / a0,
+            a2: (1.0 - alpha) / a0,
+        }
+    }
+
+    /// Steady-state transposed Direct Form II states for a constant input `x0`.
+    #[inline]
+    fn steady_state(&self, x0: f64) -> (f64, f64) {
+        let den = 1.0 + self.a1 + self.a2;
+        let y_ss = if den.abs() > 1e-12 { x0 * (self.b0 + self.b1 + self.b2) / den } else { 0.0 };
+        let z2 = self.b2 * x0 - self.a2 * y_ss;
+        let z1 = (self.b1 + self.b2) * x0 - (self.a1 + self.a2) * y_ss;
+        (z1, z2)
+    }
+
+    /// Zero-phase forward-backward filter on `data[..n]` using `work` as scratch.
+    fn filtfilt(&self, data: &mut [f64], work: &mut [f64]) {
+        let n = data.len();
+        if n < 4 {
+            return;
+        }
+        let pad = (work.len().saturating_sub(n) / 2).min(n - 1);
+        let total = n + 2 * pad;
+        let buf = &mut work[..total];
+        for k in 0..pad {
+            buf[pad - 1 - k] = 2.0 * data[0] - data[k + 1];
+        }
+        buf[pad..pad + n].copy_from_slice(data);
+        for k in 0..pad {
+            buf[pad + n + k] = 2.0 * data[n - 1] - data[n - 2 - k];
+        }
+        // Forward pass.
+        let (mut z1, mut z2) = self.steady_state(buf[0]);
+        for s in buf.iter_mut() {
+            let x = *s;
+            let y = self.b0 * x + z1;
+            z1 = self.b1 * x - self.a1 * y + z2;
+            z2 = self.b2 * x - self.a2 * y;
+            *s = y;
+        }
+        // Backward pass.
+        let (mut z1, mut z2) = self.steady_state(buf[total - 1]);
+        for s in buf.iter_mut().rev() {
+            let x = *s;
+            let y = self.b0 * x + z1;
+            z1 = self.b1 * x - self.a1 * y + z2;
+            z2 = self.b2 * x - self.a2 * y;
+            *s = y;
+        }
+        data.copy_from_slice(&buf[pad..pad + n]);
+    }
+}
 
 fn round_to(x: f64, decimals: i32) -> f64 {
     let f = 10f64.powi(decimals);
@@ -73,10 +162,12 @@ pub fn midi_and_cents(hz: f64, a4_hz: f64) -> (i32, f64) {
     (midi, cents)
 }
 
-/// YIN pitch detector over a rolling mono window.
+/// Hybrid YIN + spectral harmonic pitch detector over a rolling mono window.
 pub struct PitchDetector {
     rate: u32,
     a4_hz: f64,
+    min_hz: f64,
+    max_hz: f64,
     ring: Vec<f32>,
     /// Next write index in `ring`.
     head: usize,
@@ -86,32 +177,67 @@ pub struct PitchDetector {
     fft_len: usize,
     fft: Arc<dyn Fft<f64>>,
     ifft: Arc<dyn Fft<f64>>,
+    hp: Option<Biquad>,
+    lp: Option<Biquad>,
+    hann: Vec<f64>,
     // Scratch buffers (no allocation per reading).
     frame: Vec<f64>,
+    filter_work: Vec<f64>,
     spec_a: Vec<Complex<f64>>,
     spec_b: Vec<Complex<f64>>,
     fft_scratch: Vec<Complex<f64>>,
+    spec_pow: Vec<f64>,
     prefix: Vec<f64>,
     diff: Vec<f64>,
     cmnd: Vec<f64>,
+    valleys: Vec<usize>,
 }
 
 impl PitchDetector {
     /// A detector for `rate` (the window is [`WINDOW_SECONDS`] long:
-    /// 4096 samples at 48 kHz). `a4_hz` is clamped to 415…466.
+    /// 4096 samples at 48 kHz) over the full `[MIN_HZ..MAX_HZ]` range.
+    /// `a4_hz` is clamped to 415…466.
+    #[cfg(test)]
     pub fn new(rate: u32, a4_hz: f64) -> Self {
+        Self::with_range(rate, a4_hz, MIN_HZ, MAX_HZ)
+    }
+
+    /// A detector restricted to `[min_hz..max_hz]` (clamped to `[MIN_HZ..MAX_HZ]`).
+    /// Restricting to the active instrument's tuning range improves immunity to
+    /// 50/60 Hz mains hum and out-of-band overtones.
+    pub fn with_range(rate: u32, a4_hz: f64, min_hz: f64, max_hz: f64) -> Self {
         let rate = rate.max(4000);
-        let window = ((rate as f64 * WINDOW_SECONDS).round() as usize).max(64);
-        let tau_max = ((rate as f64 / MIN_HZ).ceil() as usize).min(window / 2);
-        let tau_min = ((rate as f64 / MAX_HZ).floor() as usize).max(2);
+        let rate_f = rate as f64;
+        let min_hz = min_hz.clamp(MIN_HZ, MAX_HZ - 1.0);
+        let max_hz = max_hz.clamp((min_hz + 1.0).min(MAX_HZ), MAX_HZ);
+        let window = ((rate_f * WINDOW_SECONDS).round() as usize).max(64);
+        let tau_max = ((rate_f / min_hz).ceil() as usize).min(window / 2);
+        let tau_min = ((rate_f / max_hz).floor() as usize).max(2);
         let fft_len = (2 * window).next_power_of_two();
         let mut planner = FftPlanner::new();
         let fft = planner.plan_fft_forward(fft_len);
         let ifft = planner.plan_fft_inverse(fft_len);
         let scratch_len = fft.get_inplace_scratch_len().max(ifft.get_inplace_scratch_len());
+        // High-pass only when `min_hz` is well above sub-bass (e.g. guitar/violin/ukulele),
+        // keeping bass B0/E1 and low-rate signals completely free of low-cut edge distortion.
+        let hp = if min_hz >= 45.0 {
+            let fc_hp = (min_hz * 0.78).clamp(32.0, 0.25 * rate_f);
+            Some(Biquad::highpass(fc_hp, rate_f))
+        } else {
+            None
+        };
+        // Low-pass cuts fret buzz, pick clicks and inharmonic upper partials (> 2.2–3.4 kHz).
+        let fc_lp = (max_hz * 3.5).clamp(2200.0, 3400.0);
+        let lp = if fc_lp < 0.38 * rate_f { Some(Biquad::lowpass(fc_lp, rate_f)) } else { None };
+        let hann = (0..window)
+            .map(|i| 0.5 - 0.5 * (2.0 * PI * i as f64 / (window - 1) as f64).cos())
+            .collect();
+        let pad = 512usize.min(window / 2);
         PitchDetector {
             rate,
             a4_hz: a4_hz.clamp(MIN_A4_HZ, MAX_A4_HZ),
+            min_hz,
+            max_hz,
             ring: vec![0.0; window],
             head: 0,
             filled: 0,
@@ -120,13 +246,19 @@ impl PitchDetector {
             fft_len,
             fft,
             ifft,
+            hp,
+            lp,
+            hann,
             frame: vec![0.0; window],
+            filter_work: vec![0.0; window + 2 * pad],
             spec_a: vec![Complex::default(); fft_len],
             spec_b: vec![Complex::default(); fft_len],
             fft_scratch: vec![Complex::default(); scratch_len],
+            spec_pow: vec![0.0; fft_len / 2 + 1],
             prefix: vec![0.0; window + 1],
             diff: vec![0.0; tau_max + 2],
             cmnd: vec![0.0; tau_max + 2],
+            valleys: Vec::with_capacity(64),
         }
     }
 
@@ -170,11 +302,33 @@ impl PitchDetector {
         for x in &mut self.frame[..n] {
             *x -= mean;
         }
-        match self.yin() {
-            Some((tau, cmnd_min)) => {
-                let clarity = (1.0 - cmnd_min).clamp(0.0, 1.0);
+        // Zero-phase bandpass removes DC drift, sub-rumble / mains hum below the instrument
+        // range, and high-frequency pick attack / fret buzz / inharmonic upper partials.
+        if let Some(hp) = self.hp {
+            hp.filtfilt(&mut self.frame[..n], &mut self.filter_work);
+        }
+        if let Some(lp) = self.lp {
+            lp.filtfilt(&mut self.frame[..n], &mut self.filter_work);
+        }
+        let filt_mean = self.frame[..n].iter().sum::<f64>() / n as f64;
+        for x in &mut self.frame[..n] {
+            *x -= filt_mean;
+        }
+        let filt_rms = (self.frame[..n].iter().map(|x| x * x).sum::<f64>() / n as f64).sqrt();
+        if filt_rms < SILENCE_RMS * 0.75 {
+            return Reading::unpitched(0.0, rms);
+        }
+        // Skip half-filled pluck attack transients (silence in first half, sudden loud pluck in second).
+        let half = n / 2;
+        let e_first: f64 = self.frame[..half].iter().map(|x| x * x).sum();
+        let e_second: f64 = self.frame[half..n].iter().map(|x| x * x).sum();
+        if e_second > 12.0 * e_first.max(1e-12) {
+            return Reading::unpitched(0.0, rms);
+        }
+        match self.yin_hybrid() {
+            Some((tau, clarity)) => {
                 let hz = self.rate as f64 / tau;
-                if clarity < MIN_CLARITY || !(MIN_HZ * 0.97..=MAX_HZ * 1.03).contains(&hz) {
+                if clarity < MIN_CLARITY || !(self.min_hz * 0.97..=self.max_hz * 1.03).contains(&hz) {
                     return Reading::unpitched(clarity, rms);
                 }
                 let (midi, cents) = midi_and_cents(hz, self.a4_hz);
@@ -190,12 +344,116 @@ impl PitchDetector {
         }
     }
 
-    /// YIN on `frame`: the period in samples (sub-sample) and its CMND value.
-    fn yin(&mut self) -> Option<(f64, f64)> {
+    /// Refine an integer YIN lag `tau` to sub-sample precision using the raw difference function.
+    /// Steps by at most ±1 sample first if CMND's monotonic normalization shifted the integer
+    /// minimum by one bin relative to `diff`.
+    fn refine_tau(&self, tau: usize) -> f64 {
+        let mut t = tau.clamp(self.tau_min, self.tau_max.saturating_sub(1));
+        if t > self.tau_min && self.diff[t - 1] < self.diff[t] && self.diff[t - 1] <= self.diff[t + 1] {
+            t -= 1;
+        } else if t + 1 < self.tau_max && self.diff[t + 1] < self.diff[t] && self.diff[t + 1] < self.diff[t - 1] {
+            t += 1;
+        }
+        if t > 1 && t < self.tau_max {
+            let (a, b, c) = (self.diff[t - 1], self.diff[t], self.diff[t + 1]);
+            t as f64 + parabolic_offset(a, b, c)
+        } else {
+            t as f64
+        }
+    }
+
+    /// 5-bin peak power around a genuine local spectral peak near `fk` Hz in `self.spec_pow`.
+    /// Requiring a true local peak (`spec_pow[b]` >= both neighbours) prevents monotonic skirts
+    /// of another harmonic from being double-counted at empty harmonic slots.
+    fn harmonic_power(&self, f0: f64, k: usize, nyquist_cap: f64) -> f64 {
+        let fk = f0 * k as f64;
+        if fk <= 0.0 || fk >= nyquist_cap {
+            return 0.0;
+        }
+        let bin_hz = self.rate as f64 / self.fft_len as f64;
+        let max_bin = self.spec_pow.len() - 1;
+        let hw = (0.032 * fk).max(1.5 * bin_hz).min(0.38 * f0);
+        let lo = ((fk - hw) / bin_hz).floor().max(1.0) as usize;
+        let hi = (((fk + hw) / bin_hz).ceil() as usize).min(max_bin.saturating_sub(1));
+        if lo > hi {
+            return 0.0;
+        }
+        let mut best_b: Option<usize> = None;
+        let mut best_v = 0.0;
+        for b in lo..=hi {
+            let v = self.spec_pow[b];
+            if v > best_v && v >= self.spec_pow[b - 1] && v >= self.spec_pow[b + 1] {
+                best_v = v;
+                best_b = Some(b);
+            }
+        }
+        let Some(b) = best_b else { return 0.0 };
+        let b_lo = b.saturating_sub(2);
+        let b_hi = (b + 2).min(max_bin);
+        self.spec_pow[b_lo..=b_hi].iter().sum()
+    }
+
+    /// Spectral log-magnitude parabolic frequency refinement around `approx_hz`.
+    /// Used when low-frequency interference (sympathetic lower string or 50/60 Hz hum)
+    /// biases the time-domain YIN difference minimum at short lags (e.g. guitar high E4).
+    fn refine_hz_spectral(&self, approx_hz: f64) -> Option<f64> {
+        let bin_hz = self.rate as f64 / self.fft_len as f64;
+        let max_bin = self.spec_pow.len() - 1;
+        let hw = (0.035 * approx_hz).max(2.0 * bin_hz);
+        let lo = ((approx_hz - hw) / bin_hz).floor().max(2.0) as usize;
+        let hi = (((approx_hz + hw) / bin_hz).ceil() as usize).min(max_bin.saturating_sub(2));
+        if lo > hi {
+            return None;
+        }
+        let mut best_b = lo;
+        let mut best_v = 0.0;
+        for b in lo..=hi {
+            let v = self.spec_pow[b];
+            if v > best_v && v >= self.spec_pow[b - 1] && v >= self.spec_pow[b + 1] {
+                best_v = v;
+                best_b = b;
+            }
+        }
+        if best_v <= 1e-18 {
+            return None;
+        }
+        let l = self.spec_pow[best_b - 1].max(1e-30).ln();
+        let c = self.spec_pow[best_b].max(1e-30).ln();
+        let r = self.spec_pow[best_b + 1].max(1e-30).ln();
+        let den = l - 2.0 * c + r;
+        let delta = if den < -1e-12 { (0.5 * (l - r) / den).clamp(-0.5, 0.5) } else { 0.0 };
+        Some((best_b as f64 + delta) * bin_hz)
+    }
+
+    /// Nearest CMND minimum within ±6% of `center_tau`.
+    fn local_min_near(&self, center_tau: f64) -> Option<usize> {
+        let lo = ((center_tau * 0.94).floor() as usize).max(self.tau_min);
+        let hi = ((center_tau * 1.06).ceil() as usize).min(self.tau_max.saturating_sub(1));
+        if lo > hi {
+            return None;
+        }
+        let mut best = lo;
+        for t in (lo + 1)..=hi {
+            if self.cmnd[t] < self.cmnd[best] {
+                best = t;
+            }
+        }
+        // Walk down if the edge is still descending slightly outside the window.
+        while best > self.tau_min && self.cmnd[best - 1] < self.cmnd[best] {
+            best -= 1;
+        }
+        while best + 1 < self.tau_max && self.cmnd[best + 1] < self.cmnd[best] {
+            best += 1;
+        }
+        Some(best)
+    }
+
+    /// Hybrid YIN + spectral harmonic arbitration: returns `(sub_sample_tau, clarity)`.
+    fn yin_hybrid(&mut self) -> Option<(f64, f64)> {
         let n = self.ring.len();
         let w = n - self.tau_max; // integration window
         let x = &self.frame[..n];
-        // r(τ) = Σ_{j<w} x_j · x_{j+τ} by FFT cross-correlation (no wrap: j+τ < n ≤ fft_len/2).
+        // 1. r(τ) = Σ_{j<w} x_j · x_{j+τ} by FFT cross-correlation (no wrap: j+τ < n ≤ fft_len/2).
         for (i, c) in self.spec_a.iter_mut().enumerate() {
             *c = Complex::new(if i < w { x[i] } else { 0.0 }, 0.0);
         }
@@ -228,33 +486,238 @@ impl PitchDetector {
             running += self.diff[tau];
             self.cmnd[tau] = if running > 0.0 { self.diff[tau] * tau as f64 / running } else { 1.0 };
         }
-        // Absolute threshold: first dip below it, then walk down to its minimum.
-        let mut best: Option<usize> = None;
-        let mut tau = self.tau_min;
-        while tau < tau_max {
-            if self.cmnd[tau] < YIN_THRESHOLD {
-                while tau + 1 < tau_max && self.cmnd[tau + 1] < self.cmnd[tau] {
-                    tau += 1;
+
+        // Global minimum check (fast-reject noise/unpitched signals).
+        let tau_global = (self.tau_min..tau_max).min_by(|a, b| self.cmnd[*a].total_cmp(&self.cmnd[*b]))?;
+        let cmnd_global = self.cmnd[tau_global];
+        if cmnd_global > MAX_CANDIDATE_CMND {
+            return Some((self.refine_tau(tau_global), (1.0 - cmnd_global).clamp(0.0, 1.0)));
+        }
+
+        // 2. Hann-windowed power spectrum for harmonic structure verification.
+        for i in 0..n {
+            self.spec_a[i] = Complex::new(self.frame[i] * self.hann[i], 0.0);
+        }
+        for c in &mut self.spec_a[n..self.fft_len] {
+            *c = Complex::default();
+        }
+        self.fft.process_with_scratch(&mut self.spec_a, &mut self.fft_scratch);
+        let bin_hz = self.rate as f64 / self.fft_len as f64;
+        let nyquist_cap = (0.45 * self.rate as f64).min(3500.0);
+        let lo_bin = ((self.min_hz * 0.75) / bin_hz).floor().max(1.0) as usize;
+        let hi_bin = ((nyquist_cap / bin_hz).ceil() as usize).min(self.spec_pow.len() - 1);
+        let mut total_spec_pow = 0.0;
+        let mut dom_bin = lo_bin;
+        let mut dom_pow = 0.0;
+        let max_dom_bin = ((self.max_hz * 1.03) / bin_hz).ceil().min(hi_bin as f64) as usize;
+        for b in 0..self.spec_pow.len() {
+            let p = self.spec_a[b].norm_sqr();
+            self.spec_pow[b] = p;
+            if b >= lo_bin && b <= hi_bin {
+                total_spec_pow += p;
+                if b <= max_dom_bin && p > dom_pow {
+                    dom_pow = p;
+                    dom_bin = b;
                 }
-                best = Some(tau);
+            }
+        }
+        if total_spec_pow <= 1e-18 {
+            return Some((self.refine_tau(tau_global), (1.0 - cmnd_global).clamp(0.0, 1.0)));
+        }
+
+        // 3. Collect true interior CMND valleys below MAX_CANDIDATE_CMND (never a descending boundary edge).
+        self.valleys.clear();
+        let mut t = self.tau_min + 1;
+        while t + 1 < tau_max {
+            let v = self.cmnd[t];
+            if v <= MAX_CANDIDATE_CMND && v <= self.cmnd[t - 1] && v < self.cmnd[t + 1] {
+                self.valleys.push(t);
+            }
+            t += 1;
+        }
+        if self.valleys.is_empty() || (tau_global > self.tau_min && tau_global + 1 < tau_max && !self.valleys.contains(&tau_global)) {
+            self.valleys.push(tau_global);
+        }
+        // Also seed from the dominant spectral peak and its sub-multiples (helps weak-f1 E2 & noisy E4).
+        let dom_hz = dom_bin as f64 * bin_hz;
+        if dom_hz >= self.min_hz * 0.95 {
+            for mult in 1..=4 {
+                let target_tau = self.rate as f64 * mult as f64 / dom_hz;
+                if target_tau >= self.tau_min as f64 && target_tau <= tau_max as f64 {
+                    if let Some(cand) = self.local_min_near(target_tau) {
+                        if self.cmnd[cand] <= MAX_CANDIDATE_CMND && !self.valleys.contains(&cand) {
+                            self.valleys.push(cand);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Score candidates by combining YIN periodicity, spectral harmonic coverage,
+        // and low-harmonic concentration (k=1..=3). Real musical fundamentals always put
+        // substantial energy into their lowest 3 harmonics, whereas subharmonics (e.g. 2T, 4T, 7T)
+        // leave k=1..=3 sparse or empty.
+        let mut best_tau = tau_global;
+        let mut best_score = f64::NEG_INFINITY;
+        for &cand in &self.valleys {
+            let f0 = self.rate as f64 / self.refine_tau(cand);
+            let max_h = ((nyquist_cap / f0).floor() as usize).clamp(1, 8);
+            let mut harm_e = 0.0;
+            let mut low3_e = 0.0;
+            for k in 1..=max_h {
+                let p = self.harmonic_power(f0, k, nyquist_cap);
+                harm_e += p;
+                if k <= 3 {
+                    low3_e += p;
+                }
+            }
+            let harm_ratio = (harm_e / total_spec_pow).clamp(0.0, 1.0);
+            let low3_ratio = (low3_e / total_spec_pow).clamp(0.0, 1.0);
+            let periodicity = (1.0 - self.cmnd[cand]).clamp(0.0, 1.0);
+            let score = 0.48 * periodicity + 0.27 * harm_ratio + 0.25 * low3_ratio;
+            if score > best_score + 1e-4 || ((score - best_score).abs() <= 1e-4 && cand < best_tau) {
+                best_score = score;
+                best_tau = cand;
+            }
+        }
+
+        // 5. Demote harmonic-UP errors (e.g. detecting E3/E4 when E2 was played with weak f1):
+        // check if d * best_tau (d = 4, 3, 2) has a deep CMND valley AND genuine non-multiple harmonics.
+        for d in [4usize, 3, 2] {
+            let target = best_tau as f64 * d as f64;
+            if target > tau_max as f64 {
+                continue;
+            }
+            let Some(tau_down) = self.local_min_near(target) else { continue };
+            if self.cmnd[tau_down] > 0.25 || self.cmnd[tau_down] > self.cmnd[best_tau] + 0.06 {
+                continue;
+            }
+            let f_down = self.rate as f64 / self.refine_tau(tau_down);
+            let max_h = ((nyquist_cap / f_down).floor() as usize).clamp(d, 12);
+            let mut e_mult = 0.0;
+            let mut e_non_mult = 0.0;
+            let mut max_mult = 0.0f64;
+            let mut max_non_mult = 0.0f64;
+            for k in 1..=max_h {
+                let p = self.harmonic_power(f_down, k, nyquist_cap);
+                if k % d == 0 {
+                    e_mult += p;
+                    max_mult = max_mult.max(p);
+                } else {
+                    e_non_mult += p;
+                    max_non_mult = max_non_mult.max(p);
+                }
+            }
+            let sum = e_mult + e_non_mult;
+            if sum > 0.0 && e_non_mult / sum >= 0.22 && max_non_mult >= 0.08 * max_mult {
+                best_tau = tau_down;
                 break;
             }
-            tau += 1;
         }
-        // Otherwise the global minimum (the clarity gate decides).
-        let tau = match best {
-            Some(t) => t,
-            None => (self.tau_min..tau_max).min_by(|a, b| self.cmnd[*a].total_cmp(&self.cmnd[*b]))?,
-        };
-        let cmnd_min = self.cmnd[tau];
-        // Parabolic interpolation on the raw difference function.
-        let refined = if tau > 1 && tau < tau_max {
-            let (a, b, c) = (self.diff[tau - 1], self.diff[tau], self.diff[tau + 1]);
-            tau as f64 + parabolic_offset(a, b, c)
-        } else {
-            tau as f64
-        };
-        Some((refined, cmnd_min))
+
+        // 6. Promote subharmonic-DOWN errors (e.g. detecting E2/E3 when E4 was played with
+        // sympathetic E2 resonance or 50 Hz hum, or pure tones landing on 2T/3T/4T).
+        let mut promoted_from_deep = false;
+        for _ in 0..4 {
+            let f_curr = self.rate as f64 / self.refine_tau(best_tau);
+            let mut promoted = false;
+            for m in [4usize, 3, 2, 5, 6, 7, 8] {
+                let target = best_tau as f64 / m as f64;
+                if target < self.tau_min as f64 {
+                    continue;
+                }
+                let Some(tau_up) = self.local_min_near(target) else { continue };
+                let cmnd_up = self.cmnd[tau_up];
+                if cmnd_up > MAX_CANDIDATE_CMND {
+                    continue;
+                }
+                let max_h = ((nyquist_cap / f_curr).floor() as usize).clamp(m, 16);
+                let mut e_up = 0.0;
+                let mut e_non_up = 0.0;
+                let mut h_m = 0.0;
+                let mut max_mid = 0.0f64;
+                for k in 1..=max_h {
+                    let p = self.harmonic_power(f_curr, k, nyquist_cap);
+                    if k % m == 0 {
+                        e_up += p;
+                        if k == m {
+                            h_m = p;
+                        }
+                    } else {
+                        e_non_up += p;
+                        // Intermediate harmonics (e.g., 2*E2=E3 and 3*E2=B3 when testing E2 -> E4).
+                        if k > 1 && k < m {
+                            max_mid = max_mid.max(p);
+                        }
+                    }
+                }
+                let sum = e_up + e_non_up;
+                if sum <= 0.0 || e_up <= 0.0 || h_m <= 0.0 {
+                    continue;
+                }
+                let non_up_ratio = e_non_up / sum;
+                let should_promote = if m == 2 {
+                    // Strict for 1-octave promotion: only when odd harmonics are truly absent
+                    // (or tiny and CMND at 2f is essentially as good as at f).
+                    (non_up_ratio < 0.08 && cmnd_up < 0.36)
+                        || (non_up_ratio < 0.12 && cmnd_up <= self.cmnd[best_tau] + 0.03)
+                } else {
+                    // Multi-harmonic promotion (e.g. E2 -> E4 with sympathetic E2, or E4 + 50 Hz
+                    // hum landing on a coincidence subharmonic like 329.6 / 7 ≈ 47.1 Hz):
+                    // either non-multiples are small overall, OR every intermediate harmonic
+                    // (2f..(m-1)f) is virtually absent while the upper fundamental `h_m` dominates.
+                    (non_up_ratio < 0.20 && max_mid < 0.25 * h_m && cmnd_up < 0.38)
+                        || (non_up_ratio < 0.35 && max_mid < 0.10 * h_m && e_up > 1.8 * e_non_up && cmnd_up < 0.38)
+                        || (m >= 4 && max_mid < 0.05 * h_m && e_up > 1.15 * e_non_up && cmnd_up < 0.38)
+                };
+                if should_promote {
+                    if self.cmnd[best_tau] < 0.18 && e_up / total_spec_pow > 0.50 {
+                        promoted_from_deep = true;
+                    }
+                    best_tau = tau_up;
+                    promoted = true;
+                    break;
+                }
+            }
+            if !promoted {
+                break;
+            }
+        }
+
+        let mut refined = self.refine_tau(best_tau);
+        let cmnd_best = self.cmnd[best_tau];
+        let mut clarity = (1.0 - cmnd_best).clamp(0.0, 1.0);
+        // When low-frequency interference (sympathetic lower string or 50/60 Hz hum) raises
+        // CMND at a higher fundamental (e.g. high E4), its time-domain slope can bias `diff`
+        // by a fraction of a sample; refine via the Hann-windowed spectral peak (immune to
+        // distant low frequencies) whenever the fundamental peak is strong and well-resolved.
+        let approx_hz = self.rate as f64 / refined;
+        if (promoted_from_deep || cmnd_best > 0.08) && approx_hz >= 120.0 {
+            let f1_pow = self.harmonic_power(approx_hz, 1, nyquist_cap);
+            if f1_pow >= 0.25 * total_spec_pow {
+                if let Some(spec_hz) = self.refine_hz_spectral(approx_hz) {
+                    if (spec_hz / approx_hz - 1.0).abs() <= 0.03 {
+                        refined = self.rate as f64 / spec_hz;
+                    }
+                }
+            }
+        }
+        // When a clearly periodic signal was promoted past low-frequency sympathetic resonance
+        // or mains hum, reflect its strong harmonic coherence in clarity so high E4 doesn't drop out.
+        if promoted_from_deep && cmnd_best < 0.38 {
+            clarity = clarity.max((0.88 * (1.0 - cmnd_global)).clamp(0.0, 1.0));
+        } else if clarity < MIN_CLARITY && cmnd_best < 0.36 {
+            // Also check if a pure-harmonic note (like quiet E4 + 50 Hz hum) has overwhelming
+            // harmonic concentration in the spectrum despite incommensurate low-freq hum.
+            let f0 = self.rate as f64 / refined;
+            let max_h = ((nyquist_cap / f0).floor() as usize).clamp(1, 6);
+            let harm_e: f64 = (1..=max_h).map(|k| self.harmonic_power(f0, k, nyquist_cap)).sum();
+            let harm_ratio = (harm_e / total_spec_pow).clamp(0.0, 1.0);
+            if harm_ratio >= 0.55 && cmnd_best <= 0.32 {
+                clarity = clarity.max(MIN_CLARITY + 0.04);
+            }
+        }
+        Some((refined, clarity))
     }
 }
 
@@ -276,9 +739,14 @@ pub struct TunerMeter {
 }
 
 impl TunerMeter {
+    #[cfg(test)]
     pub fn new(format: Format, a4_hz: f64) -> Self {
+        Self::with_range(format, a4_hz, MIN_HZ, MAX_HZ)
+    }
+
+    pub fn with_range(format: Format, a4_hz: f64, min_hz: f64, max_hz: f64) -> Self {
         TunerMeter {
-            detector: PitchDetector::new(format.rate, a4_hz),
+            detector: PitchDetector::with_range(format.rate, a4_hz, min_hz, max_hz),
             channels: format.channels.max(1),
             hop: ((format.rate as f64 * READING_SECONDS).round() as usize).max(1),
             since: 0,
@@ -330,18 +798,33 @@ pub trait TunerSink: Send {
     fn stopped(&self, reason: TunerStop);
 }
 
-/// Run one tuner session until a stop message (or the sender is dropped),
-/// or until the source ends (blocking; call on its own thread). `blocks` is
-/// the receiving end the already started `backend` writes to.
+/// Run one tuner session over the full `[MIN_HZ..MAX_HZ]` range.
+#[cfg(test)]
 pub fn run_session(
-    mut backend: Box<dyn Backend>,
+    backend: Box<dyn Backend>,
     blocks: Receiver<Vec<f32>>,
     format: Format,
     a4_hz: f64,
     ctl: &Receiver<()>,
     sink: &dyn TunerSink,
 ) {
-    let mut meter = TunerMeter::new(format, a4_hz);
+    run_session_with_range(backend, blocks, format, a4_hz, MIN_HZ, MAX_HZ, ctl, sink);
+}
+
+/// Run one tuner session until a stop message (or the sender is dropped),
+/// or until the source ends (blocking; call on its own thread). `blocks` is
+/// the receiving end the already started `backend` writes to.
+pub fn run_session_with_range(
+    mut backend: Box<dyn Backend>,
+    blocks: Receiver<Vec<f32>>,
+    format: Format,
+    a4_hz: f64,
+    min_hz: f64,
+    max_hz: f64,
+    ctl: &Receiver<()>,
+    sink: &dyn TunerSink,
+) {
+    let mut meter = TunerMeter::with_range(format, a4_hz, min_hz, max_hz);
     loop {
         match ctl.try_recv() {
             Ok(()) | Err(TryRecvError::Disconnected) => {
@@ -682,5 +1165,116 @@ pub mod tests {
         th.join().unwrap();
         assert!(log.1.lock().unwrap().is_empty());
         assert!(log.0.lock().unwrap().iter().all(|r| r.hz.is_none()));
+    }
+
+    /// Synthesize a realistic guitar note with configurable harmonic amplitudes,
+    /// string stiffness inharmonicity `b` (`f_k = k * f0 * sqrt(1 + b * k^2)`),
+    /// exponential decay, and optional additive interference.
+    fn guitar_harmonics(
+        f0: f64,
+        harmonics: &[f64],
+        inharmonicity_b: f64,
+        decay_rate: f64,
+        secs: f64,
+        rate: u32,
+    ) -> Vec<f32> {
+        let len = (secs * rate as f64) as usize;
+        (0..len)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                let mut v = 0.0;
+                for (idx, &amp) in harmonics.iter().enumerate() {
+                    let k = (idx + 1) as f64;
+                    let fk = k * f0 * (1.0 + inharmonicity_b * k * k).sqrt();
+                    let env = (-decay_rate * (1.0 + 0.12 * idx as f64) * t).exp();
+                    // Slight fixed phase spread per harmonic (as on a real plucked string).
+                    let phase = 0.37 * k;
+                    v += amp * env * (2.0 * PI * fk * t + phase).sin();
+                }
+                v as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn realistic_guitar_e2_e4_g3_disambiguation() {
+        // 1. Acoustic/laptop-mic E2 (82.41 Hz): bass rolloff attenuates f1 relative to f2/f3/f4.
+        let e2_weak_f1 = guitar_harmonics(82.41, &[0.16, 1.0, 0.75, 0.65, 0.35, 0.20], 0.00008, 0.5, 1.0, RATE);
+        let r = detect_at(&e2_weak_f1, RATE, 0.4, 440.0);
+        let hz = r.hz.unwrap_or_else(|| panic!("E2 weak f1: no pitch {r:?}"));
+        assert!(cents_off(hz, 82.41).abs() <= 3.0, "E2 weak f1 detected as {hz} Hz ({r:?})");
+
+        // 2. E2 (82.41 Hz) with strong even harmonics (2f, 4f) + weak f1 (prone to E3/E4 confusion).
+        let e2_even = guitar_harmonics(82.41, &[0.18, 0.90, 0.40, 0.85, 0.25, 0.20], 0.00008, 0.5, 1.0, RATE);
+        let r = detect_at(&e2_even, RATE, 0.4, 440.0);
+        let hz = r.hz.unwrap_or_else(|| panic!("E2 even-heavy: no pitch {r:?}"));
+        assert!(cents_off(hz, 82.41).abs() <= 3.0, "E2 even-heavy detected as {hz} Hz ({r:?})");
+
+        // 3. High E4 (329.63 Hz) with sympathetic open low-E2 (82.41 Hz) resonance.
+        let mut e4_symp = guitar_harmonics(329.63, &[0.45, 0.22, 0.12, 0.06], 0.00025, 1.6, 1.0, RATE);
+        let symp_e2 = guitar_harmonics(82.41, &[0.18, 0.04], 0.00008, 0.4, 1.0, RATE);
+        for (a, b) in e4_symp.iter_mut().zip(&symp_e2) {
+            *a += *b;
+        }
+        let r = detect_at(&e4_symp, RATE, 0.4, 440.0);
+        let hz = r.hz.unwrap_or_else(|| panic!("E4 + symp E2: no pitch {r:?}"));
+        assert!(cents_off(hz, 329.63).abs() <= 3.0, "E4 + symp E2 detected as {hz} Hz ({r:?})");
+
+        // 4. High E4 (329.63 Hz) with 50 Hz mains hum (common in EU rooms on quiet high E).
+        let mut e4_hum = guitar_harmonics(329.63, &[0.20, 0.10, 0.06], 0.00025, 1.4, 1.0, RATE);
+        let hum50 = sine(50.0, 1.0, RATE, 0.10);
+        for (a, b) in e4_hum.iter_mut().zip(&hum50) {
+            *a += *b;
+        }
+        let r = detect_at(&e4_hum, RATE, 0.4, 440.0);
+        let hz = r.hz.unwrap_or_else(|| panic!("E4 + 50Hz hum: no pitch {r:?}"));
+        assert!(cents_off(hz, 329.63).abs() <= 3.0, "E4 + 50Hz hum detected as {hz} Hz ({r:?})");
+
+        // 5. Guitar G3 (196.0 Hz) with strong 2nd harmonic (392 Hz), stiffness inharmonicity, and 50 Hz hum.
+        let mut g3 = guitar_harmonics(196.0, &[0.32, 0.65, 0.30, 0.18, 0.10], 0.00035, 1.0, 1.0, RATE);
+        let hum = sine(50.0, 1.0, RATE, 0.08);
+        for (a, b) in g3.iter_mut().zip(&hum) {
+            *a += *b;
+        }
+        let r = detect_at(&g3, RATE, 0.4, 440.0);
+        let hz = r.hz.unwrap_or_else(|| panic!("G3 realistic: no pitch {r:?}"));
+        assert_eq!(r.midi, Some(55), "G3 realistic wrong MIDI: {r:?}");
+        assert!(cents_off(hz, 196.0).abs() <= 4.0, "G3 realistic detected as {hz} Hz ({r:?})");
+
+        // 6. Missing-fundamental E2 (82.41 Hz): 0% f1, harmonics 2..6 only (extreme laptop mic).
+        let e2_missing_f1 = guitar_harmonics(82.41, &[0.0, 1.0, 0.70, 0.50, 0.30, 0.15], 0.00005, 0.5, 1.0, RATE);
+        let r = detect_at(&e2_missing_f1, RATE, 0.4, 440.0);
+        let hz = r.hz.unwrap_or_else(|| panic!("E2 missing f1: no pitch {r:?}"));
+        assert_eq!(r.midi, Some(40), "E2 missing f1 wrong MIDI: {r:?}");
+        assert!(cents_off(hz, 82.41).abs() <= 3.0, "E2 missing f1 detected as {hz} Hz ({r:?})");
+
+        // 7. Guitar range mode (61.7..440 Hz): all 6 open strings with 50 Hz mains hum and realistic harmonics.
+        let guitar_strings: [(&str, f64, i32, &[f64]); 6] = [
+            ("E2", 82.41, 40, &[0.20, 1.0, 0.75, 0.55, 0.30]),
+            ("A2", 110.00, 45, &[0.35, 0.95, 0.65, 0.40, 0.25]),
+            ("D3", 146.83, 50, &[0.55, 0.85, 0.50, 0.30, 0.15]),
+            ("G3", 196.00, 55, &[0.45, 0.80, 0.35, 0.20, 0.10]),
+            ("B3", 246.94, 59, &[0.75, 0.45, 0.25, 0.12, 0.06]),
+            ("E4", 329.63, 64, &[0.80, 0.35, 0.18, 0.08, 0.04]),
+        ];
+        let hum_room = sine(50.0, 1.0, RATE, 0.08);
+        for (name, target_hz, want_midi, harms) in guitar_strings {
+            let mut sig = guitar_harmonics(target_hz, harms, 0.00012, 0.9, 1.0, RATE);
+            for (a, b) in sig.iter_mut().zip(&hum_room) {
+                *a += *b;
+            }
+            let mut d = PitchDetector::with_range(RATE, 440.0, 61.7, 440.0);
+            let end = (0.4 * RATE as f64) as usize;
+            d.push(&sig[end - d.window()..end]);
+            let r = d.analyze();
+            let hz = r.hz.unwrap_or_else(|| panic!("guitar range {name}: no pitch {r:?}"));
+            assert_eq!(r.midi, Some(want_midi), "guitar range {name} wrong MIDI: {r:?}");
+            assert!(cents_off(hz, target_hz).abs() <= 3.0, "guitar range {name}: {hz} Hz vs {target_hz} ({r:?})");
+        }
+
+        // 8. Pure 50 Hz mains hum in guitar range (61.7..440 Hz) is rejected as unpitched.
+        let mut d = PitchDetector::with_range(RATE, 440.0, 61.7, 440.0);
+        d.push(&hum_room[..d.window()]);
+        assert_eq!(d.analyze().hz, None, "50 Hz hum must be rejected in guitar mode");
     }
 }

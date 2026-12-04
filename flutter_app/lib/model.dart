@@ -607,6 +607,19 @@ class ChordsModel extends ChangeNotifier {
       case TunerEvent():
         if (tunerListening) {
           tunerEvent = e;
+          if (tunerSuppressMic) {
+            _tunerStabilizer.reset();
+          } else {
+            _tunerStabilizer.update(
+              hz: e.voiced ? e.hz : null,
+              rms: e.rms,
+              clarity: e.clarity,
+              preset: tunerPreset,
+              a4Hz: tunerA4Hz.toDouble(),
+              chromatic: tunerChromatic,
+              lockedIndex: tunerLockedString,
+            );
+          }
           notifyListeners();
         }
       case TunerStoppedEvent():
@@ -615,6 +628,7 @@ class ChordsModel extends ChangeNotifier {
         if (tunerListening) {
           tunerListening = false;
           tunerEvent = null;
+          _tunerStabilizer.reset();
           tunerError = tr('Microphone stopped responding.');
           notifyListeners();
         }
@@ -633,6 +647,7 @@ class ChordsModel extends ChangeNotifier {
           tunerListening = false;
           tunerBusy = false;
           tunerEvent = null;
+          _tunerStabilizer.reset();
           tunerPlayingString = null;
           _tunerToneTimer?.cancel();
           _tunerToneTimer = null;
@@ -2672,6 +2687,7 @@ class ChordsModel extends ChangeNotifier {
   bool tunerListening = false;
   bool tunerBusy = false;
   TunerEvent? tunerEvent;
+  final TunerStabilizer _tunerStabilizer = TunerStabilizer();
   String? tunerError;
   int? tunerLockedString;
   bool tunerChromatic = false;
@@ -2688,9 +2704,16 @@ class ChordsModel extends ChangeNotifier {
   /// preventing speaker feedback from falsely marking a string as tuned via the microphone.
   bool get tunerSuppressMic => tunerPlayingString != null || _tunerMicTail;
 
+  /// Current stabilized pitch match from the live microphone, or `null` when idle/suppressed.
+  TunerMatch? get tunerMatch => (tunerListening && !tunerSuppressMic) ? _tunerStabilizer.currentMatch : null;
+
+  /// True when bridging a brief unvoiced frame dropout on a decaying string (e.g. high E4).
+  bool get tunerHoldingDropout => tunerListening && !tunerSuppressMic && _tunerStabilizer.isHoldingDropout;
+
   void _startTunerMicTail() {
     _tunerTailTimer?.cancel();
     _tunerMicTail = true;
+    _tunerStabilizer.reset();
     _tunerTailTimer = Timer(const Duration(milliseconds: 350), () {
       _tunerMicTail = false;
       _tunerTailTimer = null;
@@ -2704,10 +2727,14 @@ class ChordsModel extends ChangeNotifier {
     tunerPreset = defaultPresetFor(inst);
     tunerLockedString = null;
     tunerTunedStrings.clear();
+    _tunerStabilizer.reset();
     unawaited(stopTunerTone());
     _save('tuner_instrument', inst.id);
     _save('tuner_preset', tunerPreset.id);
     notifyListeners();
+    if (tunerListening) {
+      unawaited(_restartTuner());
+    }
   }
 
   void setTunerPreset(TuningPreset preset) {
@@ -2718,25 +2745,30 @@ class ChordsModel extends ChangeNotifier {
       tunerLockedString = null;
     }
     tunerTunedStrings.clear();
+    _tunerStabilizer.reset();
     unawaited(stopTunerTone());
     _save('tuner_instrument', preset.instrument.id);
     _save('tuner_preset', preset.id);
     notifyListeners();
+    if (tunerListening) {
+      unawaited(_restartTuner());
+    }
   }
 
   void setTunerA4Hz(int hz) {
     final clamped = hz.clamp(430, 450);
     if (tunerA4Hz == clamped) return;
     tunerA4Hz = clamped;
+    _tunerStabilizer.reset();
     _save('tuner_a4_hz', clamped);
     notifyListeners();
     if (tunerListening) {
       // restart live tuner with the new concert pitch
-      unawaited(_restartTunerA4());
+      unawaited(_restartTuner());
     }
   }
 
-  Future<void> _restartTunerA4() async {
+  Future<void> _restartTuner() async {
     // stopTuner() moves the session on by one: any other stop (Stop listening, leaving the
     // page, hiding the window) moves it further, and then the microphone stays closed
     final expected = _tunerSessionSeq + 1;
@@ -2747,18 +2779,27 @@ class ChordsModel extends ChangeNotifier {
 
   void setTunerLockedString(int? index) {
     final next = (index != null && index >= 0 && index < tunerPreset.strings.length) ? index : null;
+    final wasChromatic = tunerChromatic;
     final changed = tunerLockedString != next || (tunerChromatic && (next != null || index == null));
     if (!changed) return;
     tunerLockedString = next;
     tunerChromatic = false;
+    _tunerStabilizer.reset();
     notifyListeners();
+    if (wasChromatic && tunerListening) {
+      unawaited(_restartTuner());
+    }
   }
 
   void setTunerChromatic(bool enabled) {
     if (tunerChromatic == enabled) return;
     tunerChromatic = enabled;
     if (enabled) tunerLockedString = null;
+    _tunerStabilizer.reset();
     notifyListeners();
+    if (tunerListening) {
+      unawaited(_restartTuner());
+    }
   }
 
   void setTunerRepeatTone(bool repeat) {
@@ -2792,7 +2833,16 @@ class ChordsModel extends ChangeNotifier {
       // From here the engine may open the microphone, even when this request fails or times
       // out on our side: stopTuner() then still sends tuner_stop.
       _tunerMayRun = true;
-      await engine.tunerStart(a4Hz: tunerA4Hz.toDouble());
+      final range = tunerDetectionRange(
+        tunerPreset,
+        a4Hz: tunerA4Hz.toDouble(),
+        chromatic: tunerChromatic,
+      );
+      await engine.tunerStart(
+        a4Hz: tunerA4Hz.toDouble(),
+        minHz: range.minHz,
+        maxHz: range.maxHz,
+      );
       if (_disposed || seq != _tunerSessionSeq) {
         // Only send a fallback stop if no newer tuner session is active/starting; otherwise
         // stopTuner() already ordered its stop before the newer start in the engine's FIFO queue.
@@ -2803,6 +2853,7 @@ class ChordsModel extends ChangeNotifier {
       }
       tunerListening = true;
       tunerEvent = null;
+      _tunerStabilizer.reset();
     } on EngineError catch (e) {
       if (_disposed || seq != _tunerSessionSeq) return;
       tunerListening = false;
@@ -2842,6 +2893,7 @@ class ChordsModel extends ChangeNotifier {
     tunerListening = false;
     tunerBusy = false;
     tunerEvent = null;
+    _tunerStabilizer.reset();
     _tunerMayRun = false;
     if (wasActive && !_disposed) notifyListeners();
     try {
@@ -2861,6 +2913,7 @@ class ChordsModel extends ChangeNotifier {
     _tunerToneTimer?.cancel();
     _tunerToneTimer = null;
     tunerPlayingString = index;
+    _tunerStabilizer.reset();
     tunerError = null;
     notifyListeners();
     try {

@@ -460,6 +460,14 @@ impl Engine {
         if !(tuner::MIN_A4_HZ..=tuner::MAX_A4_HZ).contains(&a4_hz) {
             return err(ErrorCode::BadRequest, "`a4_hz` must be in 415..466");
         }
+        let min_hz = req.f64_param("min_hz")?.unwrap_or(tuner::MIN_HZ);
+        let max_hz = req.f64_param("max_hz")?.unwrap_or(tuner::MAX_HZ);
+        if !(tuner::MIN_HZ..=tuner::MAX_HZ).contains(&min_hz)
+            || !(tuner::MIN_HZ..=tuner::MAX_HZ).contains(&max_hz)
+            || min_hz + 1.0 > max_hz
+        {
+            return err(ErrorCode::BadRequest, "`min_hz` and `max_hz` must be in 28..1400 with min_hz < max_hz");
+        }
         if self.capturing() {
             return err(ErrorCode::Busy, "a capture is running; stop it before tuning");
         }
@@ -494,7 +502,7 @@ impl Engine {
                     Ok(f) => {
                         replied.store(true, Ordering::SeqCst);
                         sink.out.reply(&id, Ok(json!({"rate": f.rate, "a4_hz": a4_hz})));
-                        tuner::run_session(backend, rx, f, a4_hz, &ctl_rx, &sink);
+                        tuner::run_session_with_range(backend, rx, f, a4_hz, min_hz, max_hz, &ctl_rx, &sink);
                     }
                     Err(e) => {
                         sink.clear();
@@ -1845,6 +1853,9 @@ mod tests {
             r#"{"id":10,"cmd":"play_tone","hz":440,"duration":0.1}"#,
             r#"{"id":11,"cmd":"play_tone","hz":440,"duration":5.5}"#,
             r#"{"id":12,"cmd":"play_tone","hz":440,"duration":"long"}"#,
+            r#"{"id":13,"cmd":"tuner_start","min_hz":20.0}"#,
+            r#"{"id":14,"cmd":"tuner_start","max_hz":1500.0}"#,
+            r#"{"id":15,"cmd":"tuner_start","min_hz":300.0,"max_hz":200.0}"#,
         ];
         for (i, line) in bad.iter().enumerate() {
             h.send(line);

@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.11" date="2026-12-04">
+      <description>
+        <p>Improved live instrument tuner accuracy and stability: hybrid YIN + spectral harmonic arbitration eliminates octave/harmonic jumps and 50/60 Hz hum, instrument/string frequency bounds narrow detection to the active tuning range, and TunerStabilizer adds hysteresis, dropout hold, and smooth pitch tracking. Also fixes system tray SNI registration with a well-known bus name to avoid Quickshell prefix unregistration.</p>
+      </description>
+    </release>
     <release version="1.7.10" date="2026-12-04">
       <description>
         <p>Every Ask AI button and Enter sends only to the helper named on screen when you click: if the helper check finds another helper just before, nothing is sent and Chords asks you to ask again.</p>

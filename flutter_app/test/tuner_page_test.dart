@@ -338,4 +338,52 @@ void main() {
       }
     }
   });
+
+  testWidgets('Guitar tuner passes instrument bounds, stabilizes high E4 against E2 glitches, and animates G3 and E2 accurately', (tester) async {
+    final engine = TestEngine();
+    final w = await openWindow(tester, engine: engine);
+    w.state(tester).home.currentState!.open(Section.tuner);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('tuner-listen-btn')));
+    await tester.pumpAndSettle();
+    expect(engine.tuning, isTrue);
+    expect(engine.tunerMinHz, closeTo(61.74, 0.2));
+    expect(engine.tunerMaxHz, closeTo(440.0, 0.2));
+
+    // Pluck High E4 (329.63 Hz) -> selects E4 (index 5).
+    engine.emitTuner(hz: 329.63, midi: 64, cents: 0.0, clarity: 0.92, rms: 0.09);
+    await tester.pump();
+    await tester.pump();
+    expect(w.state(tester).model.tunerMatch?.string.index, 5);
+    expect(find.byKey(const ValueKey('tuner-note-readout')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('tuner-note-readout'))).data, 'E4');
+
+    // A momentary sympathetic E2 glitch (82.41 Hz) must not hijack E4.
+    engine.emitTuner(hz: 82.41, midi: 40, cents: 0.0, clarity: 0.90, rms: 0.08);
+    await tester.pump();
+    expect(w.state(tester).model.tunerMatch?.string.index, 5);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('tuner-note-readout'))).data, 'E4');
+
+    // A brief unvoiced dropout frame holds E4 in tune so it still marks tuned after 350 ms.
+    engine.emitTuner(hz: null, midi: null, cents: null, clarity: 0.30, rms: 0.01);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('1/6 tuned'), findsOneWidget);
+
+    // Playing G3 (196.0 Hz) confirms cleanly onto string 3 (G3).
+    engine.emitTuner(hz: 196.0, midi: 55, cents: 0.0, clarity: 0.94, rms: 0.14);
+    await tester.pump();
+    engine.emitTuner(hz: 196.0, midi: 55, cents: 0.0, clarity: 0.95, rms: 0.14);
+    await tester.pump();
+    expect(w.state(tester).model.tunerMatch?.string.index, 3);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('tuner-note-readout'))).data, 'G3');
+
+    // Playing Low E2 (82.41 Hz) confirms cleanly onto string 0 (E2), distinct from E4.
+    engine.emitTuner(hz: 82.41, midi: 40, cents: 0.0, clarity: 0.95, rms: 0.25);
+    await tester.pump();
+    engine.emitTuner(hz: 82.41, midi: 40, cents: 0.0, clarity: 0.95, rms: 0.25);
+    await tester.pump();
+    expect(w.state(tester).model.tunerMatch?.string.index, 0);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('tuner-note-readout'))).data, 'E2');
+  });
 }

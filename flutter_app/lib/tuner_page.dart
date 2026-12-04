@@ -35,6 +35,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
   Duration _lastTick = Duration.zero;
   double _targetCents = 0.0;
   double _inTuneHoldSec = 0.0;
+  int? _inTuneStringIdx;
   int? _lastLockedTunedIdx;
   bool _reducedMotion = false;
   static final bool _isTest = Platform.environment['FLUTTER_TEST'] == 'true';
@@ -73,24 +74,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     super.dispose();
   }
 
-  TunerMatch? _currentMatch() {
-    final ev = m.tunerEvent;
-    if (!m.tunerListening || m.tunerSuppressMic || ev == null || !ev.voiced || ev.hz == null) {
-      return null;
-    }
-    if (m.tunerChromatic) {
-      return matchChromatic(
-        hz: ev.hz!,
-        a4Hz: m.tunerA4Hz.toDouble(),
-      );
-    }
-    return matchPresetString(
-      hz: ev.hz!,
-      preset: m.tunerPreset,
-      a4Hz: m.tunerA4Hz.toDouble(),
-      lockedIndex: m.tunerLockedString,
-    );
-  }
+  TunerMatch? _currentMatch() => m.tunerMatch;
 
   void _cancelReducedHold() {
     _reducedHoldTimer?.cancel();
@@ -103,8 +87,14 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     final playing = m.tunerPlayingString;
 
     if (match != null) {
+      final nextIdx = match.isChromatic ? null : match.string.index;
+      if (_inTuneStringIdx != nextIdx) {
+        _inTuneStringIdx = nextIdx;
+        _inTuneHoldSec = 0.0;
+        _lastLockedTunedIdx = null;
+      }
       _anim.voiced = true;
-      _anim.activeString = match.isChromatic ? null : match.string.index;
+      _anim.activeString = nextIdx;
       _anim.direction = match.direction;
       _targetCents = match.gaugeCents;
       if (_reducedMotion || _isTest) {
@@ -129,8 +119,10 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
         }
       } else {
         _cancelReducedHold();
-        final rmsBoost = ((m.tunerEvent?.rms ?? 0.1) * 5.0).clamp(0.35, 1.0);
-        if (_anim.amplitude < rmsBoost) _anim.amplitude = rmsBoost;
+        if (!m.tunerHoldingDropout) {
+          final rmsBoost = ((m.tunerEvent?.rms ?? 0.1) * 5.0).clamp(0.35, 1.0);
+          if (_anim.amplitude < rmsBoost) _anim.amplitude = rmsBoost;
+        }
       }
     } else if (playing != null) {
       _cancelReducedHold();
@@ -139,6 +131,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
       _anim.direction = null;
       _targetCents = 0.0;
       _inTuneHoldSec = 0.0;
+      _inTuneStringIdx = null;
       _anim.amplitude = math.max(_anim.amplitude, 0.92);
       if (_reducedMotion || _isTest) {
         _anim.needleCents = 0.0;
@@ -151,6 +144,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
       _anim.activeString = m.tunerLockedString;
       _targetCents = 0.0;
       _inTuneHoldSec = 0.0;
+      _inTuneStringIdx = null;
       if (_reducedMotion || _isTest) {
         _anim.needleCents = 0.0;
         _anim.amplitude = 0.0;
@@ -214,9 +208,12 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     if (m.tunerPlayingString != null) {
       final floor = m.tunerInstrument == TunerInstrument.violin ? 0.78 : 0.35;
       _anim.amplitude = math.max(floor, _anim.amplitude * math.exp(-dt * 0.7));
-    } else if (_anim.voiced) {
+    } else if (_anim.voiced && !m.tunerHoldingDropout) {
       final rmsLevel = ((m.tunerEvent?.rms ?? 0.08) * 5.0).clamp(0.30, 1.0);
       _anim.amplitude += (rmsLevel - _anim.amplitude) * (1.0 - math.exp(-dt * 8.0));
+    } else if (_anim.voiced && m.tunerHoldingDropout) {
+      // Gently decay amplitude while bridging a brief dropout on a fading string (e.g. high E4).
+      _anim.amplitude = math.max(0.22, _anim.amplitude * math.exp(-dt * 1.8));
     } else {
       _anim.amplitude *= math.exp(-dt * 3.8);
       if (_anim.amplitude < 0.01) _anim.amplitude = 0.0;
@@ -226,7 +223,11 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
     final inTuneNow = _anim.voiced && _anim.direction == TunerDirection.inTune;
     if (inTuneNow) {
       _anim.lockGlow = (_anim.lockGlow + dt * 4.5).clamp(0.0, 1.0);
-      _inTuneHoldSec += dt;
+      // Pause (rather than reset) the hold accumulator during a brief dropout frame so a
+      // fast-decaying high E4 string can still lock cleanly.
+      if (!m.tunerHoldingDropout) {
+        _inTuneHoldSec += dt;
+      }
       final idx = _anim.activeString;
       if (_inTuneHoldSec >= 0.35 && idx != null && _lastLockedTunedIdx != idx) {
         _lastLockedTunedIdx = idx;
@@ -235,7 +236,7 @@ class _TunerPageState extends State<TunerPage> with SingleTickerProviderStateMix
       }
     } else {
       _inTuneHoldSec = 0.0;
-      if (!inTuneNow) _lastLockedTunedIdx = null;
+      _lastLockedTunedIdx = null;
       _anim.lockGlow = (_anim.lockGlow - dt * 3.0).clamp(0.0, 1.0);
     }
 
@@ -1115,6 +1116,9 @@ class _StringButton extends StatelessWidget {
                 ] else if (playing) ...[
                   const SizedBox(width: 3),
                   Icon(Icons.volume_up_rounded, size: 14, color: scheme.primary),
+                ] else if (selected) ...[
+                  const SizedBox(width: 3),
+                  Icon(Icons.lock_rounded, size: 12, color: scheme.onPrimaryContainer),
                 ],
               ],
             ),
