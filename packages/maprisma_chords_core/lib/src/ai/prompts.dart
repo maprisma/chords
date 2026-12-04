@@ -580,6 +580,18 @@ final class GuitarCoachResult {
   };
 }
 
+/// At most 8 detected instrument names, each one line of at most 32 characters, empties dropped
+/// (the coach prompt's "Song instruments" and the send notice's `instruments` field use this).
+List<String> cleanInstruments(Iterable<String> names) {
+  final out = <String>[];
+  for (final n in names.take(64)) {
+    final c = clipLine(n, 32);
+    if (c.isNotEmpty) out.add(c);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 /// Builds a safe, multi-instrument coaching prompt. Untrusted [question], [songTitle],
 /// and [artist] are sanitized and fenced inside a random tag; lyrics are strictly forbidden.
 String buildGuitarCoachPrompt({
@@ -613,7 +625,7 @@ String buildGuitarCoachPrompt({
   final contextLines = <String>[
     'Topic: ${cleanCat.isEmpty ? 'music' : cleanCat}',
     if (cleanInst.isNotEmpty && cleanInst != 'all') 'Instrument: $cleanInst',
-    if (detectedInstruments.isNotEmpty) 'Song instruments: ${detectedInstruments.take(8).join(', ')}',
+    if (cleanInstruments(detectedInstruments).isNotEmpty) 'Song instruments: ${cleanInstruments(detectedInstruments).join(', ')}',
     if (songTitle != null && clipLine(songTitle, 120).isNotEmpty)
       'Song: ${clipLine(songTitle, 120)}',
     if (artist != null && clipLine(artist, 120).isNotEmpty)

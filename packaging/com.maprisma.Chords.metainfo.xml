@@ -13,7 +13,7 @@
     practise along with synced multi-instrument timelines, adaptive clef notation, slow-down and an
     A–B loop.</p>
     <p>Chord and melody detection, decoding and playback are its own code: no external programs.
-    Songs stay in a private library on this computer; sheets export as PDF and ChordPro.</p>
+    Songs are kept in a private library in your home folder; sheets export as PDF and ChordPro.</p>
   </description>
   <launchable type="desktop-id">com.maprisma.Chords.desktop</launchable>
   <url type="homepage">https://github.com/maprisma/chords</url>

@@ -11,6 +11,11 @@ attached the open song's title, artist and musical details without saying so):
   song: …" with exactly the fields the prompt will carry (same tests as `buildGuitarCoachPrompt`).
   The send takes the song's details at the click and carries only the fields the notice listed in
   that frame; a notice drawn before a song was open sends nothing from it.
+- The send is also bound to the song the notice was drawn for (`shownSongId`): when an import or
+  another window opened a different song between the frame and the click, nothing from either song
+  goes along; a caller that passes no list sends nothing from the song. Detected instrument names are
+  cleaned like every other song text (`cleanInstruments`: one line, 32 characters, 8 at most), in the
+  prompt and the notice alike. The store description no longer says songs "stay on this computer".
 - **Tips and the chord check say what they send** (`sheet_page.dart`, the Ask AI page's song card):
   the song's chords, key and tempo (tips also the capo, the check also when each chord is played),
   never its title or artist.

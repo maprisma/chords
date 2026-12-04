@@ -205,8 +205,8 @@ class _AskAiPageState extends State<AskAiPage> {
 
   /// Ask or Enter: [shown] is the helper the pinned destination notice named in the frame the
   /// click landed on (taken in [build]), never one found after it; [songFields] the song details
-  /// that notice listed (a coach question sends no other).
-  Future<void> _send(ShownHelper shown, List<String> songFields) async {
+  /// that notice listed for the song [songId] (a coach question sends no other).
+  Future<void> _send(ShownHelper shown, List<String> songFields, String? songId) async {
     final text = _prompt.text.trim();
     if (text.isEmpty) return;
     final m = widget.model;
@@ -219,7 +219,7 @@ class _AskAiPageState extends State<AskAiPage> {
       return;
     }
     final lang = widget.settings['language'] as String?;
-    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang, shown: shown, shownContext: songFields);
+    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang, shown: shown, shownContext: songFields, shownSongId: songId);
   }
 
   @override
@@ -246,6 +246,7 @@ class _AskAiPageState extends State<AskAiPage> {
     // the song details a coach question of this frame carries, listed in the pinned notice; the
     // send carries only these (1.7.12)
     final songFields = destination && _category != 'songs' ? m.coachContextFields() : const <String>[];
+    final songId = songFields.isEmpty ? null : m.currentId;
 
     return Column(
       key: const ValueKey('ask-ai-page'),
@@ -394,7 +395,7 @@ class _AskAiPageState extends State<AskAiPage> {
                       minLines: 1,
                       maxLines: 3,
                       textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => unawaited(_send(shown, songFields)),
+                      onSubmitted: (_) => unawaited(_send(shown, songFields, songId)),
                       decoration: InputDecoration(
                         hintText: _hint(_category),
                         prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
@@ -460,7 +461,7 @@ class _AskAiPageState extends State<AskAiPage> {
                         const SizedBox(width: AppSpace.xs),
                         FilledButton.icon(
                           key: const ValueKey('ask-ai-send'),
-                          onPressed: resting ? null : () => unawaited(_send(shown, songFields)),
+                          onPressed: resting ? null : () => unawaited(_send(shown, songFields, songId)),
                           icon: running
                               ? SizedBox.square(
                                   dimension: 16,

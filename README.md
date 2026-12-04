@@ -94,7 +94,8 @@ Maprisma Chords cannot check this." The token hint only states what a question c
 uses its tokens or plan limits; llama.cpp and LM Studio use no API tokens of an online service.
 What goes along from the open song is named as well (since 1.7.12): a coach question on the Ask
 AI page lists the song details it carries ("Sent along from the open song: title, artist, key,
-tempo, chords."), and only the listed fields are sent; Beginner tips and the chord check say that
+tempo, chords."), and only the listed fields of the song it was drawn for are sent (another song
+opened meanwhile: nothing from either); Beginner tips and the chord check say that
 they send the song's chords, key and tempo, never its title or artist.
 On top of that, best effort and no promise, an Ollama **cloud model** (for example
 `gpt-oss:120b-cloud`) is not used: it is listed as not ready, and right before every question to

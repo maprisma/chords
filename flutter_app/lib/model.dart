@@ -2389,17 +2389,23 @@ class ChordsModel extends ChangeNotifier {
   List<String> coachContextFields() => _coachContext().fields;
 
   /// [shown]: as in [askAiForSong]. [shownContext]: the song fields the page's notice listed in the
-  /// frame of the click ([coachContextFields]); the song's details are taken now, at the click, and
-  /// only those fields are sent (null: the fields of this moment, for callers without a notice).
+  /// frame of the click ([coachContextFields]); [shownSongId]: the song that notice was drawn for.
+  /// The song's details are taken now, at the click, and only those fields are sent; none when
+  /// another song is open by now, and none unless a caller passes what its notice showed.
   Future<void> askGuitarCoach(String question,
-      {String category = 'chords', String? instrument, String? language, ShownHelper? shown, List<String>? shownContext}) async {
+      {String category = 'chords',
+      String? instrument,
+      String? language,
+      ShownHelper? shown,
+      List<String> shownContext = const [],
+      String? shownSongId}) async {
     final q = question.trim();
     if (q.isEmpty || _aiTaken()) return;
     // the helper the window showed at the click, bound before the first await ([askAiForSong])
     final bound = shown ?? aiHelperShown;
-    // the song's details at the click, cut to the fields the notice listed
-    final whole = _coachContext();
-    final ctx = whole.limitedTo(shownContext ?? whole.fields);
+    // the song's details at the click, cut to the fields the notice listed for this very song
+    final sameSong = shownSongId != null && shownSongId == currentId;
+    final ctx = _coachContext().limitedTo(sameSong ? shownContext : const <String>[]);
     // the song and the question are taken at the click, before the helper check: a Cancel, a
     // song opened or the window closed meanwhile and nothing is asked
     askingCoach = true;
@@ -4611,7 +4617,7 @@ class CoachContext {
     final present = <String, bool>{
       'title': songTitle != null && clipLine(songTitle!, 120).isNotEmpty,
       'artist': artist != null && clipLine(artist!, 120).isNotEmpty,
-      'instruments': detectedInstruments.isNotEmpty,
+      'instruments': cleanInstruments(detectedInstruments).isNotEmpty,
       'key': key != null,
       'capo': capo > 0,
       'tempo': t != null && t.isFinite && t > 0,
