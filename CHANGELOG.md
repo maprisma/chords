@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.12 (2026-12-05)
+
+Port of the Chords plugin 1.4.14 (marketplace review #16363, Medium at `0de85ff`: a coach question
+attached the open song's title, artist and musical details without saying so):
+
+- **The coach's notice lists the song details that go along** (`flutter_app/lib/model.dart`
+  `CoachContext`, `coachContextFields`, `askGuitarCoach(shownContext:)`; `ask_ai_page.dart`;
+  `ai_destination.dart` `payload`): the pinned destination notice adds "Sent along from the open
+  song: …" with exactly the fields the prompt will carry (same tests as `buildGuitarCoachPrompt`).
+  The send takes the song's details at the click and carries only the fields the notice listed in
+  that frame; a notice drawn before a song was open sends nothing from it.
+- **Tips and the chord check say what they send** (`sheet_page.dart`, the Ask AI page's song card):
+  the song's chords, key and tempo (tips also the capo, the check also when each chord is played),
+  never its title or artist.
+- 9 new texts in 8 languages; `test/song_context_1712_test.dart`.
+
 ## 1.7.11 (2026-12-04)
 
 - **Hybrid YIN + spectral harmonic tuner** (`engine/src/tuner.rs`, `engine/src/engine.rs`): upgraded

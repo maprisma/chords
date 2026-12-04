@@ -277,7 +277,7 @@ class _SheetPageState extends State<SheetPage> with SingleTickerProviderStateMix
           Padding(
             key: const ValueKey('sheet-ai-destination-box'),
             padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.md, AppSpace.xs),
-            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360), child: AiDestination(model: model, keyPrefix: 'sheet-ai', icon: false)),
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360), child: AiDestination(model: model, keyPrefix: 'sheet-ai', icon: false, payload: songSendsText())),
           ),
         // tips and the chord check rest while any Ask AI request runs (a song look-up or a coach
         // question too): the helper answers one request at a time

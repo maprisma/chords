@@ -204,8 +204,9 @@ class _AskAiPageState extends State<AskAiPage> {
   }
 
   /// Ask or Enter: [shown] is the helper the pinned destination notice named in the frame the
-  /// click landed on (taken in [build]), never one found after it.
-  Future<void> _send(ShownHelper shown) async {
+  /// click landed on (taken in [build]), never one found after it; [songFields] the song details
+  /// that notice listed (a coach question sends no other).
+  Future<void> _send(ShownHelper shown, List<String> songFields) async {
     final text = _prompt.text.trim();
     if (text.isEmpty) return;
     final m = widget.model;
@@ -218,7 +219,7 @@ class _AskAiPageState extends State<AskAiPage> {
       return;
     }
     final lang = widget.settings['language'] as String?;
-    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang, shown: shown);
+    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang, shown: shown, shownContext: songFields);
   }
 
   @override
@@ -242,6 +243,9 @@ class _AskAiPageState extends State<AskAiPage> {
     // instead of asking a helper the page never named (1.7.10)
     final destination = m.aiPossible && m.aiSendsTo != null;
     final shown = destination ? m.aiHelperShown : ChordsModel.noHelperShown;
+    // the song details a coach question of this frame carries, listed in the pinned notice; the
+    // send carries only these (1.7.12)
+    final songFields = destination && _category != 'songs' ? m.coachContextFields() : const <String>[];
 
     return Column(
       key: const ValueKey('ask-ai-page'),
@@ -261,7 +265,7 @@ class _AskAiPageState extends State<AskAiPage> {
         if (destination)
           Padding(
             padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, 0),
-            child: AiDestination(model: m, keyPrefix: 'ask-ai'),
+            child: AiDestination(model: m, keyPrefix: 'ask-ai', payload: songContextNotice(songFields)),
           ),
         Expanded(
           child: ListView(
@@ -390,7 +394,7 @@ class _AskAiPageState extends State<AskAiPage> {
                       minLines: 1,
                       maxLines: 3,
                       textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => unawaited(_send(shown)),
+                      onSubmitted: (_) => unawaited(_send(shown, songFields)),
                       decoration: InputDecoration(
                         hintText: _hint(_category),
                         prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
@@ -456,7 +460,7 @@ class _AskAiPageState extends State<AskAiPage> {
                         const SizedBox(width: AppSpace.xs),
                         FilledButton.icon(
                           key: const ValueKey('ask-ai-send'),
-                          onPressed: resting ? null : () => unawaited(_send(shown)),
+                          onPressed: resting ? null : () => unawaited(_send(shown, songFields)),
                           icon: running
                               ? SizedBox.square(
                                   dimension: 16,
@@ -808,6 +812,8 @@ class _AskAiPageState extends State<AskAiPage> {
               icon: const Icon(Icons.fact_check_outlined, size: 15),
               label: Text(tr('Check the detected chords')),
             ),
+          // what these two sends carry from the song (the pinned notice says where they go)
+          Text(songSendsText(), key: const ValueKey('ask-song-sends'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
         ],
       ),
     );

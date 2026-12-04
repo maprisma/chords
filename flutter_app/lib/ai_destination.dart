@@ -9,7 +9,7 @@ import 'model.dart';
 /// The destination line and the forwarding warning for [model]'s helper in use; nothing while
 /// none is ready (the entry point then says why it cannot send).
 class AiDestination extends StatelessWidget {
-  const AiDestination({super.key, required this.model, required this.keyPrefix, this.icon = true});
+  const AiDestination({super.key, required this.model, required this.keyPrefix, this.icon = true, this.payload = ''});
 
   final ChordsModel model;
 
@@ -18,6 +18,9 @@ class AiDestination extends StatelessWidget {
 
   /// A leading icon (off in tight places such as a menu).
   final bool icon;
+
+  /// What goes along from the open song (`<keyPrefix>-payload`, 1.7.12); nothing when empty.
+  final String payload;
 
   @override
   Widget build(BuildContext context) {
@@ -32,6 +35,8 @@ class AiDestination extends StatelessWidget {
       children: [
         Text(sendsTo, key: ValueKey('$keyPrefix-destination'), style: text.bodySmall?.copyWith(color: scheme.onSurface, fontWeight: FontWeight.w600)),
         Text(warning, key: ValueKey('$keyPrefix-warning'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+        if (payload.isNotEmpty)
+          Text(payload, key: ValueKey('$keyPrefix-payload'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
       ],
     );
     if (!icon) return lines;

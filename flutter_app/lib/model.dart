@@ -2369,12 +2369,37 @@ class ChordsModel extends ChangeNotifier {
     coachError = null;
   }
 
-  /// [shown]: as in [askAiForSong].
-  Future<void> askGuitarCoach(String question, {String category = 'chords', String? instrument, String? language, ShownHelper? shown}) async {
+  /// The open song's details for a coach question (the `guitarCoach` arguments), as they are now.
+  CoachContext _coachContext() {
+    final s = sheet;
+    final b = base;
+    return CoachContext(
+      detectedInstruments: List.of(practice?.soloInstruments ?? const <String>[]),
+      songTitle: b?.title,
+      artist: b?.artist,
+      chords: List.of(s?.played.distinctChords ?? const <Chord>[]),
+      key: s?.soundingKey,
+      capo: s?.capo ?? 0,
+      tempoBpm: shownTempo,
+    );
+  }
+
+  /// The song details the next coach question would carry (1.7.12, #16363 review): the Ask AI page
+  /// lists them in its pinned notice, and [askGuitarCoach] sends only the fields that notice listed.
+  List<String> coachContextFields() => _coachContext().fields;
+
+  /// [shown]: as in [askAiForSong]. [shownContext]: the song fields the page's notice listed in the
+  /// frame of the click ([coachContextFields]); the song's details are taken now, at the click, and
+  /// only those fields are sent (null: the fields of this moment, for callers without a notice).
+  Future<void> askGuitarCoach(String question,
+      {String category = 'chords', String? instrument, String? language, ShownHelper? shown, List<String>? shownContext}) async {
     final q = question.trim();
     if (q.isEmpty || _aiTaken()) return;
     // the helper the window showed at the click, bound before the first await ([askAiForSong])
     final bound = shown ?? aiHelperShown;
+    // the song's details at the click, cut to the fields the notice listed
+    final whole = _coachContext();
+    final ctx = whole.limitedTo(shownContext ?? whole.fields);
     // the song and the question are taken at the click, before the helper check: a Cancel, a
     // song opened or the window closed meanwhile and nothing is asked
     askingCoach = true;
@@ -2398,19 +2423,17 @@ class ChordsModel extends ChangeNotifier {
     coachError = null;
     notifyListeners();
     try {
-      final s = sheet;
-      final b = base;
       final res = await services.ai.guitarCoach(
         question: q,
         category: category,
         instrument: instrument,
-        detectedInstruments: practice?.soloInstruments ?? const [],
-        songTitle: b?.title,
-        artist: b?.artist,
-        chords: s?.played.distinctChords ?? const [],
-        key: s?.soundingKey,
-        capo: s?.capo ?? 0,
-        tempoBpm: shownTempo,
+        detectedInstruments: ctx.detectedInstruments,
+        songTitle: ctx.songTitle,
+        artist: ctx.artist,
+        chords: ctx.chords,
+        key: ctx.key,
+        capo: ctx.capo,
+        tempoBpm: ctx.tempoBpm,
         language: language,
         shown: bound,
       );
@@ -4556,3 +4579,58 @@ String? exportFolderProblem(Object e, String folder) {
 /// [s] as one POSIX shell word: single-quoted, a `'` inside written as `'\''`, so nothing in
 /// it (`~`, `$`, backticks, spaces) is expanded by sh, bash, zsh or dash.
 String shellQuote(String s) => "'${s.replaceAll("'", r"'\''")}'";
+
+
+/// What a coach question carries from the open song (1.7.12, #16363 review). [fields] uses the same
+/// tests as `buildGuitarCoachPrompt`, so the Ask AI page's notice lists exactly what the prompt gets.
+@immutable
+class CoachContext {
+  const CoachContext({
+    this.detectedInstruments = const [],
+    this.songTitle,
+    this.artist,
+    this.chords = const [],
+    this.key,
+    this.capo = 0,
+    this.tempoBpm,
+  });
+
+  /// In the order the notice lists them.
+  static const fieldNames = ['title', 'artist', 'instruments', 'key', 'capo', 'tempo', 'chords'];
+
+  final List<String> detectedInstruments;
+  final String? songTitle;
+  final String? artist;
+  final List<Chord> chords;
+  final MusicalKey? key;
+  final int capo;
+  final double? tempoBpm;
+
+  List<String> get fields {
+    final t = tempoBpm;
+    final present = <String, bool>{
+      'title': songTitle != null && clipLine(songTitle!, 120).isNotEmpty,
+      'artist': artist != null && clipLine(artist!, 120).isNotEmpty,
+      'instruments': detectedInstruments.isNotEmpty,
+      'key': key != null,
+      'capo': capo > 0,
+      'tempo': t != null && t.isFinite && t > 0,
+      'chords': chords.isNotEmpty,
+    };
+    return [for (final f in fieldNames) if (present[f]!) f];
+  }
+
+  /// Without every field not in [allowed] (the fields the notice showed).
+  CoachContext limitedTo(Iterable<String> allowed) {
+    final a = allowed.toSet();
+    return CoachContext(
+      detectedInstruments: a.contains('instruments') ? detectedInstruments : const [],
+      songTitle: a.contains('title') ? songTitle : null,
+      artist: a.contains('artist') ? artist : null,
+      chords: a.contains('chords') ? chords : const [],
+      key: a.contains('key') ? key : null,
+      capo: a.contains('capo') ? capo : 0,
+      tempoBpm: a.contains('tempo') ? tempoBpm : null,
+    );
+  }
+}

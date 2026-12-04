@@ -108,3 +108,26 @@ String errorText(Object e) => switch (e) {
 /// The shared mic button's own texts (maprisma_ui MicButton asks tr() for them): listed here so
 /// tools/i18n-keys and the translations test see them.
 List<String> micButtonTexts() => [tr('Dictate'), tr('Stop and insert'), tr('Listening…'), trf('Dictation is not available: {0}', [''])];
+
+/// A coach question's notice addition: which details of the open song go along with it ('' when
+/// none do). [fields] are `CoachContext.fieldNames`; unknown names are skipped (1.7.12).
+String songContextNotice(List<String> fields) {
+  final names = [
+    for (final f in fields)
+      switch (f) {
+        'title' => tr('title'),
+        'artist' => tr('artist'),
+        'instruments' => tr('instruments'),
+        'key' => tr('key'),
+        'capo' => tr('capo'),
+        'tempo' => tr('tempo'),
+        'chords' => tr('chords'),
+        _ => '',
+      },
+  ].where((n) => n.isNotEmpty).toList();
+  return names.isEmpty ? '' : trf('Sent along from the open song: {0}.', [names.join(', ')]);
+}
+
+/// What the two direct sends (Beginner tips, Check the detected chords) carry from the song (1.7.12).
+String songSendsText() =>
+    tr("These buttons send the song's chords, key and tempo (tips also the capo; the check also when each chord is played), but not its title or artist.");

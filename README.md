@@ -92,6 +92,10 @@ names where it goes before you send it, e.g. "Your question goes to llama.cpp ·
 does not hide it): "… may pass your question on to other services (for example a cloud model);
 Maprisma Chords cannot check this." The token hint only states what a question costs: an agent
 uses its tokens or plan limits; llama.cpp and LM Studio use no API tokens of an online service.
+What goes along from the open song is named as well (since 1.7.12): a coach question on the Ask
+AI page lists the song details it carries ("Sent along from the open song: title, artist, key,
+tempo, chords."), and only the listed fields are sent; Beginner tips and the chord check say that
+they send the song's chords, key and tempo, never its title or artist.
 On top of that, best effort and no promise, an Ollama **cloud model** (for example
 `gpt-oss:120b-cloud`) is not used: it is listed as not ready, and right before every question to
 an Ollama model Chords checks with Ollama (`/api/show`) that it describes a model of its own;
@@ -136,7 +140,8 @@ searched on YouTube (never by themselves: neither Ask AI nor opening a saved son
 YouTube); a rhythm-pack link you
 type into Rhythm › Web Packs & Import is downloaded (HTTPS only, public addresses only, 15 s and
 512 KiB at most; the four starter packs are built in); and with Ask AI your request (title and
-artist, or the detected chords) goes to the AI helper you chose, shown with its address and the
+artist, the detected chords, or with a coach question the song details its notice lists) goes to
+the AI helper you chose, shown with its address and the
 forwarding warning before you send. Nothing else; no telemetry.
 
 The Tuner uses the microphone only after you press **Listen (Mic)** (or Space) on the Tuner page,

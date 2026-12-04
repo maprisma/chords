@@ -1,0 +1,105 @@
+// 1.7.12 (Chords #16363 review): a coach question names the open song's details that go along, and
+// the send carries only the fields that notice listed; the two direct sends say what they carry.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_chords/labels.dart';
+import 'package:maprisma_chords/model.dart';
+
+import 'helpers.dart';
+
+const _coachAnswer = '{"answer":"Use a capo.","tips":[]}';
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
+  }
+}
+
+void main() {
+  group('coach song context', () {
+    test('the listed fields are exactly what the prompt carries', () async {
+      final w = testServices(ai: FakeAnswers(const [_coachAnswer]));
+      final m = ChordsModel(w.services);
+      addTearDown(m.dispose);
+      final id = addAudioSong(w, title: 'Audio Song');
+      await m.refreshAiHelpers();
+      await m.open(id);
+      final fields = m.coachContextFields();
+      expect(fields, containsAll(['title', 'chords']));
+      await m.askGuitarCoach('Which capo?', shownContext: fields);
+      expect(w.ai.prompts, hasLength(1));
+      final p = w.ai.prompts.single;
+      expect(p, contains('Song: Audio Song'));
+      expect(p, contains('Chords: '));
+    });
+
+    test('a field the notice did not list is not sent', () async {
+      final w = testServices(ai: FakeAnswers(const [_coachAnswer, _coachAnswer]));
+      final m = ChordsModel(w.services);
+      addTearDown(m.dispose);
+      final id = addAudioSong(w, title: 'Audio Song');
+      await m.refreshAiHelpers();
+      await m.open(id);
+      expect(m.coachContextFields(), isNotEmpty);
+      // rendered before the song was open: nothing listed, nothing from the song goes along
+      await m.askGuitarCoach('Which capo?', shownContext: const []);
+      final p = w.ai.prompts.single;
+      for (final line in ['Song:', 'Artist:', 'Key:', 'Capo:', 'Tempo:', 'Chords:', 'Song instruments:']) {
+        expect(p, isNot(contains(line)), reason: line);
+      }
+      // a partial list limits the send to it
+      await m.askGuitarCoach('Which capo?', shownContext: const ['chords']);
+      expect(w.ai.prompts, hasLength(2));
+      expect(w.ai.prompts.last, contains('Chords: '));
+      expect(w.ai.prompts.last, isNot(contains('Song: ')));
+    });
+
+    test('CoachContext.limitedTo drops every field not allowed', () {
+      const c = CoachContext(songTitle: 'T', artist: 'A', capo: 2, tempoBpm: 90, detectedInstruments: ['bass']);
+      expect(c.fields, ['title', 'artist', 'instruments', 'capo', 'tempo']);
+      expect(c.limitedTo(const ['capo']).fields, ['capo']);
+      expect(c.limitedTo(const []).fields, isEmpty);
+      expect(c.limitedTo(const ['nope']).fields, isEmpty);
+      expect(const CoachContext(songTitle: '  ', tempoBpm: double.nan).fields, isEmpty);
+    });
+
+    test('notice texts', () {
+      expect(songContextNotice(const ['title', 'key', 'chords']), 'Sent along from the open song: title, key, chords.');
+      expect(songContextNotice(const []), '');
+      expect(songContextNotice(const ['nope']), '');
+      expect(songSendsText(), contains('but not its title or artist'));
+    });
+  });
+
+  testWidgets('the Ask AI page lists the song details in its pinned notice and sends only those', (tester) async {
+    late String id;
+    final ai = FakeAnswers(const [_coachAnswer]);
+    final w = await openWindow(tester, ai: ai, before: (w) => id = addAudioSong(w, title: 'Audio Song'));
+    final m = w.state(tester).model;
+    await tester.runAsync(() async {
+      await m.refreshAiHelpers();
+      await m.open(id);
+    });
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-askAi')));
+    await _settle(tester);
+    final payload = find.byKey(const ValueKey('ask-ai-payload'));
+    expect(payload, findsOneWidget);
+    final shownText = tester.widget<Text>(payload).data!;
+    expect(shownText, startsWith('Sent along from the open song: '));
+    expect(shownText, contains('title'));
+    expect(find.byKey(const ValueKey('ask-song-sends')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('ask-ai-field')), 'Which capo?');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ask-ai-send')));
+    await tester.pumpAndSettle();
+    await _settle(tester);
+    expect(ai.prompts, hasLength(1));
+    expect(ai.prompts.single, contains('Song: Audio Song'));
+  });
+}

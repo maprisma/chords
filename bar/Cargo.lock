@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-chords-bar"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "libc",
  "libcosmic",
