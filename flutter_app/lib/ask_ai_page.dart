@@ -203,7 +203,9 @@ class _AskAiPageState extends State<AskAiPage> {
     _focus.requestFocus();
   }
 
-  Future<void> _send() async {
+  /// Ask or Enter: [shown] is the helper the pinned destination notice named in the frame the
+  /// click landed on (taken in [build]), never one found after it.
+  Future<void> _send(ShownHelper shown) async {
     final text = _prompt.text.trim();
     if (text.isEmpty) return;
     final m = widget.model;
@@ -212,11 +214,11 @@ class _AskAiPageState extends State<AskAiPage> {
     if (!m.aiPossible || m.aiBusy) return;
     if (_category == 'songs') {
       if (m.busy) return;
-      await m.askAiForSong(text);
+      await m.askAiForSong(text, shown: shown);
       return;
     }
     final lang = widget.settings['language'] as String?;
-    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang);
+    await m.askGuitarCoach(text, category: _category, instrument: _instrument, language: lang, shown: shown);
   }
 
   @override
@@ -234,6 +236,12 @@ class _AskAiPageState extends State<AskAiPage> {
     final noteNames = namingOf(widget.settings['note_names'] as String?);
     final catEntry = askAiCategories.firstWhere((e) => e.$1 == _category, orElse: () => askAiCategories.first);
     final examples = _examples(_category);
+    // the helper the pinned destination notice below names in this frame (none while it is not
+    // shown): every send of this page (Ask, Enter, tips, the chord check) is bound to it at the
+    // click, so a helper check finishing between this frame, the click and the Ask sends nothing
+    // instead of asking a helper the page never named (1.7.10)
+    final destination = m.aiPossible && m.aiSendsTo != null;
+    final shown = destination ? m.aiHelperShown : ChordsModel.noHelperShown;
 
     return Column(
       key: const ValueKey('ask-ai-page'),
@@ -250,7 +258,7 @@ class _AskAiPageState extends State<AskAiPage> {
         // where every question of this page goes, with the forwarding warning: pinned above the
         // scrolling page (it never scrolls away from the Ask button) and always shown while a
         // helper is ready (the token hint's switch and ✕ never hide it)
-        if (m.aiPossible && m.aiSendsTo != null)
+        if (destination)
           Padding(
             padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, 0),
             child: AiDestination(model: m, keyPrefix: 'ask-ai'),
@@ -359,7 +367,7 @@ class _AskAiPageState extends State<AskAiPage> {
 
               // 3. Open song context card (when a song is loaded)
               if (m.hasSong && m.sheet != null) ...[
-                _songContextCard(context, m, noteNames, r),
+                _songContextCard(context, m, noteNames, r, shown),
                 const SizedBox(height: AppSpace.md),
               ],
 
@@ -382,7 +390,7 @@ class _AskAiPageState extends State<AskAiPage> {
                       minLines: 1,
                       maxLines: 3,
                       textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => unawaited(_send()),
+                      onSubmitted: (_) => unawaited(_send(shown)),
                       decoration: InputDecoration(
                         hintText: _hint(_category),
                         prefixIcon: const Icon(Icons.auto_awesome_outlined, size: 18),
@@ -448,7 +456,7 @@ class _AskAiPageState extends State<AskAiPage> {
                         const SizedBox(width: AppSpace.xs),
                         FilledButton.icon(
                           key: const ValueKey('ask-ai-send'),
-                          onPressed: resting ? null : () => unawaited(_send()),
+                          onPressed: resting ? null : () => unawaited(_send(shown)),
                           icon: running
                               ? SizedBox.square(
                                   dimension: 16,
@@ -744,7 +752,7 @@ class _AskAiPageState extends State<AskAiPage> {
     );
   }
 
-  Widget _songContextCard(BuildContext context, ChordsModel m, NoteNaming noteNames, double r) {
+  Widget _songContextCard(BuildContext context, ChordsModel m, NoteNaming noteNames, double r, ShownHelper shown) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final b = m.base!;
@@ -782,7 +790,7 @@ class _AskAiPageState extends State<AskAiPage> {
                 ? null
                 : () {
                     widget.onOpenSheet();
-                    unawaited(m.askTips());
+                    unawaited(m.askTips(shown: shown));
                   },
             icon: const Icon(Icons.tips_and_updates_outlined, size: 15),
             label: Text(tr('Beginner tips and strumming')),
@@ -795,7 +803,7 @@ class _AskAiPageState extends State<AskAiPage> {
                   ? null
                   : () {
                       widget.onOpenSheet();
-                      unawaited(m.askCheck());
+                      unawaited(m.askCheck(shown: shown));
                     },
               icon: const Icon(Icons.fact_check_outlined, size: 15),
               label: Text(tr('Check the detected chords')),

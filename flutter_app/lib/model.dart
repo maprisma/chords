@@ -1125,16 +1125,19 @@ class ChordsModel extends ChangeNotifier {
 
   /// Ask AI for a song: chords and structure only (no lyrics), as a library entry. YouTube is
   /// not searched here (only on the sheet card's "Search YouTube" click).
-  Future<void> askAiForSong(String request) async {
+  /// [shown]: the helper the clicked page's destination notice rendered ([aiHelperShown] taken
+  /// in that page's build); without it, the model's current one.
+  Future<void> askAiForSong(String request, {ShownHelper? shown}) async {
     final words = request.trim();
     if (words.isEmpty || busy) {
       if (busy) notice(tr('An import is running; wait for it or cancel it.'));
       return;
     }
     if (_aiTaken()) return;
-    // the helper the window shows at the click: a question goes only to it (also when the
-    // first helper check is still running: then nothing is sent and the window names the helper)
-    final shown = aiHelperShown;
+    // the helper the window showed at the click, bound before the first await: a question goes
+    // only to it (a helper check finishing between the page's last frame, the click and the
+    // Ask sends nothing: [HelperChanged]; also while the first check is still running)
+    final bound = shown ?? aiHelperShown;
     // the job runs from the click on: Cancel reaches the helper check too, a second click waits
     final j = ImportJob(words, stage: 'ai');
     if (!_startJob(j)) return;
@@ -1149,7 +1152,7 @@ class ChordsModel extends ChangeNotifier {
     // YouTube is searched only on a click on "Search YouTube" (the sheet's card), never
     // by itself: the request goes to the helper the user chose, not to YouTube too.
     try {
-      final result = await services.ai.lookupSong(title: title, artist: artist, shown: shown);
+      final result = await services.ai.lookupSong(title: title, artist: artist, shown: bound);
       if (_disposed || j.cancelled || !identical(job, j)) return;
       final song = result.toSong(title: title, artist: artist);
       final entry = library.add(
@@ -2159,6 +2162,9 @@ class ChordsModel extends ChangeNotifier {
     return ShownHelper(h?['id'] as String?, local: h != null && helperIsLocal(h));
   }
 
+  /// No destination notice rendered: an Ask bound to it sends nothing ([HelperChanged]).
+  static const noHelperShown = ShownHelper(null, local: false);
+
   /// [errorText] for an Ask AI error; when nothing was sent because the helpers changed since the
   /// window's last check ([HelperChanged], [HelperUnavailable]), the window checks again so its
   /// banner names the helper the next question uses.
@@ -2348,12 +2354,12 @@ class ChordsModel extends ChangeNotifier {
     coachError = null;
   }
 
-  Future<void> askGuitarCoach(String question, {String category = 'chords', String? instrument, String? language}) async {
+  /// [shown]: as in [askAiForSong].
+  Future<void> askGuitarCoach(String question, {String category = 'chords', String? instrument, String? language, ShownHelper? shown}) async {
     final q = question.trim();
     if (q.isEmpty || _aiTaken()) return;
-    // the helper the window shows at the click: a question goes only to it (also when the
-    // first helper check is still running: then nothing is sent and the window names the helper)
-    final shown = aiHelperShown;
+    // the helper the window showed at the click, bound before the first await ([askAiForSong])
+    final bound = shown ?? aiHelperShown;
     // the song and the question are taken at the click, before the helper check: a Cancel, a
     // song opened or the window closed meanwhile and nothing is asked
     askingCoach = true;
@@ -2391,7 +2397,7 @@ class ChordsModel extends ChangeNotifier {
         capo: s?.capo ?? 0,
         tempoBpm: shownTempo,
         language: language,
-        shown: shown,
+        shown: bound,
       );
       if (!current()) return;
       coachAnswer = res;
@@ -2424,11 +2430,11 @@ class ChordsModel extends ChangeNotifier {
   String get strum => practiceState.strum ?? tips?.strumming ?? defaultStrum;
   static const defaultStrum = 'D DU UDU';
 
-  Future<void> askTips() async {
+  /// [shown]: as in [askAiForSong].
+  Future<void> askTips({ShownHelper? shown}) async {
     if (sheet == null || _aiTaken()) return;
-    // the helper the window shows at the click: a question goes only to it (also when the
-    // first helper check is still running: then nothing is sent and the window names the helper)
-    final shown = aiHelperShown;
+    // the helper the window showed at the click, bound before the first await ([askAiForSong])
+    final bound = shown ?? aiHelperShown;
     askingAi = true;
     final seq = ++_aiSeq, id = currentId;
     bool current() => !_disposed && seq == _aiSeq && currentId == id;
@@ -2444,7 +2450,7 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     try {
-      final t = await services.ai.beginnerTips(chords: s.played.distinctChords, key: s.soundingKey, tempoBpm: base?.tempo, capo: s.capo, shown: shown);
+      final t = await services.ai.beginnerTips(chords: s.played.distinctChords, key: s.soundingKey, tempoBpm: base?.tempo, capo: s.capo, shown: bound);
       if (!current()) return;
       tips = t;
       _savePractice(practiceState.copyWith(strum: t.strumming));
@@ -2458,12 +2464,12 @@ class ChordsModel extends ChangeNotifier {
     }
   }
 
-  Future<void> askCheck() async {
+  /// [shown]: as in [askAiForSong].
+  Future<void> askCheck({ShownHelper? shown}) async {
     final a = analysis;
     if (a == null || a.chords.isEmpty || _aiTaken()) return;
-    // the helper the window shows at the click: a question goes only to it (also when the
-    // first helper check is still running: then nothing is sent and the window names the helper)
-    final shown = aiHelperShown;
+    // the helper the window showed at the click, bound before the first await ([askAiForSong])
+    final bound = shown ?? aiHelperShown;
     askingAi = true;
     final seq = ++_aiSeq, id = currentId;
     bool current() => !_disposed && seq == _aiSeq && currentId == id && identical(analysis, a);
@@ -2484,7 +2490,7 @@ class ChordsModel extends ChangeNotifier {
       return;
     }
     try {
-      final r = await services.ai.checkDetection(timeline: a.chords, key: a.key?.key, tempoBpm: a.tempoBpm > 0 ? a.tempoBpm : null, shown: shown);
+      final r = await services.ai.checkDetection(timeline: a.chords, key: a.key?.key, tempoBpm: a.tempoBpm > 0 ? a.tempoBpm : null, shown: bound);
       if (!current()) return;
       corrections = r;
       if (r.corrections.isEmpty) notice(tr('The AI found nothing to correct.'));

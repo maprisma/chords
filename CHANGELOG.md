@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.7.10 (2026-12-04)
+
+Port of the Chords plugin 1.4.11 (marketplace review #16363, two Mediums at `593f967`):
+
+- **Every send is bound at the click to the helper its notice named on screen**
+  (`ask_ai_page.dart`, `library_page.dart`, `sheet_page.dart`, `model.dart`): each page takes the
+  helper its destination notice shows in the frame it builds (`ChordsModel.aiHelperShown`, or
+  `ChordsModel.noHelperShown` while no notice is shown) and hands exactly that to the send it
+  binds: Ask and Enter on the Ask AI page, its song tips / chord-check buttons, the Library's Ask AI
+  button and the sheet's Ask AI menu (tips, chord check). `askAiForSong`, `askGuitarCoach`,
+  `askTips` and `askCheck` take it as `shown:` and bind it before their first `await`. A helper
+  check that finishes between the last frame, the click and the Ask (the window not redrawn yet) no
+  longer moves the question to the newly found helper: the core sends nothing (`HelperChanged`,
+  "The AI helper changed to … Ask again to use it.") and the window names the new helper.
+- **Pinned destination on the Ask AI page: already in 1.7.9** (the notice and the warning sit above
+  the scrolling page, outside `ask-ai-scroll`); nothing to port.
+- Tests: `bound_helper_1710_test` (Ask, Enter, the song's tips on the Ask AI page, the Library's Ask
+  AI and the sheet menu's tips send nothing after an unseen helper change, and use the new helper
+  once it is shown).
+
 ## 1.7.9 (2026-12-04)
 
 Port of the Chords plugin 1.4.10 (marketplace review #16363, new Mediums: an entry point could send

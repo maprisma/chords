@@ -122,6 +122,8 @@ void main() {
     final ai = FakeAnswers(['```json\n{"key":"F#m","capo":2,"tempo":87,"sections":[{"name":"Verse","bars":["Em7","G","Dsus4","A7sus4"]}]}\n```']);
     final w = await openWindow(tester, ai: ai);
     await tester.enterText(find.byKey(const ValueKey('ask-field')), 'Wonderwall – Oasis');
+    // a frame names the destination under the field first: Ask AI is bound to it (1.7.10)
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('ask-go')));
     await pumpUntil(tester, find.byKey(const ValueKey('sheet-page')));
     expect(ai.prompts.single, contains('untrusted'));

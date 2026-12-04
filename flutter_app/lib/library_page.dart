@@ -119,8 +119,9 @@ class _LibraryPageState extends State<LibraryPage> {
     if (model.aiPossible) model.notice(tr('Enter searches your library. To look the song up, press Ask AI.'));
   }
 
-  /// The button: Import for a link, else Ask AI (an explicit click).
-  void _go() {
+  /// The button: Import for a link, else Ask AI (an explicit click), bound to the helper the
+  /// hint under the field named in the frame the click landed on ([shown], taken in [_quickAddCard]).
+  void _go(ShownHelper shown) {
     final words = widget.askField.text.trim();
     if (words.isEmpty || model.busy) return;
     if (_isLink(words)) {
@@ -131,7 +132,7 @@ class _LibraryPageState extends State<LibraryPage> {
       model.notice(tr('Ask AI is off. Turn it on in Settings › AI.'));
       return;
     }
-    unawaited(model.askAiForSong(words));
+    unawaited(model.askAiForSong(words, shown: shown));
   }
 
   Future<void> _showPasteMenu(BuildContext context, Offset globalPosition) async {
@@ -256,6 +257,9 @@ class _LibraryPageState extends State<LibraryPage> {
 
   /// Unified, calm Quick-Add surface (also acts as the drop zone and live import/Listen panel).
   Widget _quickAddCard(BuildContext context) {
+    // the helper the hint under the quick-add field names in this frame (none while it names
+    // none): Ask AI is bound to it at the click (1.7.10)
+    final shown = _aiShown();
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final job = model.job;
@@ -322,7 +326,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       );
                       final go = FilledButton.icon(
                         key: const ValueKey('ask-go'),
-                        onPressed: model.busy ? null : _go,
+                        onPressed: model.busy ? null : () => _go(shown),
                         icon: Icon(link ? Icons.download : Icons.auto_awesome_outlined, size: 18),
                         label: Text(link ? tr('Import') : tr('Ask AI')),
                       );
@@ -421,6 +425,13 @@ class _LibraryPageState extends State<LibraryPage> {
       return trf('Ask AI sends the title to {0}. Enter only searches your library.', [to]);
     }
     return trf('Ask AI sends the title to {0} and uses its tokens. Enter only searches your library.', [to]);
+  }
+
+  /// The helper [_aiHint] and [_aiWarning] name (none while they name none or the button imports).
+  ShownHelper _aiShown() {
+    final words = widget.askField.text.trim();
+    if (words.isEmpty || !model.aiEnabled || _isLink(words) || model.aiHelperUnavailable != null) return ChordsModel.noHelperShown;
+    return model.aiHelperShown;
   }
 
   /// The forwarding warning under [_aiHint], whenever the button sends the title to a helper.

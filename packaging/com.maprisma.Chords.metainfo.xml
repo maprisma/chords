@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.10" date="2026-12-04">
+      <description>
+        <p>Every Ask AI button and Enter sends only to the helper named on screen when you click: if the helper check finds another helper just before, nothing is sent and Chords asks you to ask again.</p>
+      </description>
+    </release>
     <release version="1.7.9" date="2026-12-04">
       <description>
         <p>Ask AI names where every question goes before you send it (the helper, and a model server with its address) and always shows that the helper may pass the question on to other services, which Chords cannot check. Chords no longer promises that any question stays on this computer; the token hint only states what a question costs.</p>

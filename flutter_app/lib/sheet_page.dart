@@ -254,34 +254,40 @@ class _SheetPageState extends State<SheetPage> with SingleTickerProviderStateMix
     );
   }
 
-  Widget _aiMenu(BuildContext context, Song b) => MenuAnchor(
-    controller: aiMenu,
-    builder: (context, controller, _) => Tooltip(
-      // Ask AI off: nothing can be sent; the tooltip says where to turn it on
-      message: model.aiPossible ? '' : tr('Ask AI is off. Turn it on in Settings › AI.'),
-      child: OutlinedButton.icon(
-        key: const ValueKey('sheet-ai'),
-        onPressed: model.askingAi || !model.aiPossible ? null : () => controller.isOpen ? controller.close() : controller.open(),
-        icon: model.askingAi ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.auto_awesome_outlined),
-        label: Text(tr('Ask AI')),
-      ),
-    ),
-    menuChildren: [
-      // where tips and the chord check go, with the forwarding warning, before either is clicked
-      if (model.aiSendsTo != null)
-        Padding(
-          key: const ValueKey('sheet-ai-destination-box'),
-          padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.md, AppSpace.xs),
-          child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360), child: AiDestination(model: model, keyPrefix: 'sheet-ai', icon: false)),
+  Widget _aiMenu(BuildContext context, Song b) {
+    // the helper the menu's destination box names in this frame (none while it shows none): tips
+    // and the chord check are bound to it at the click, so a helper check finishing meanwhile
+    // sends nothing instead of asking a helper the menu never named (1.7.10)
+    final shown = model.aiSendsTo != null ? model.aiHelperShown : ChordsModel.noHelperShown;
+    return MenuAnchor(
+      controller: aiMenu,
+      builder: (context, controller, _) => Tooltip(
+        // Ask AI off: nothing can be sent; the tooltip says where to turn it on
+        message: model.aiPossible ? '' : tr('Ask AI is off. Turn it on in Settings › AI.'),
+        child: OutlinedButton.icon(
+          key: const ValueKey('sheet-ai'),
+          onPressed: model.askingAi || !model.aiPossible ? null : () => controller.isOpen ? controller.close() : controller.open(),
+          icon: model.askingAi ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.auto_awesome_outlined),
+          label: Text(tr('Ask AI')),
         ),
-      // tips and the chord check rest while any Ask AI request runs (a song look-up or a coach
-      // question too): the helper answers one request at a time
-      MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.aiBusy ? null : model.askTips, child: Text(tr('Beginner tips and strumming'))),
-      MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: model.aiBusy || (b.timeline ?? const []).isEmpty ? null : model.askCheck, child: Text(tr('Check the detected chords'))),
-      if (widget.onAskAi != null)
-        MenuItemButton(key: const ValueKey('ai-coach'), leadingIcon: const Icon(Icons.auto_awesome), onPressed: () => widget.onAskAi!(category: 'chords'), child: Text(tr('Open Ask AI…'))),
-    ],
-  );
+      ),
+      menuChildren: [
+        // where tips and the chord check go, with the forwarding warning, before either is clicked
+        if (shown.id != null)
+          Padding(
+            key: const ValueKey('sheet-ai-destination-box'),
+            padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.md, AppSpace.xs),
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360), child: AiDestination(model: model, keyPrefix: 'sheet-ai', icon: false)),
+          ),
+        // tips and the chord check rest while any Ask AI request runs (a song look-up or a coach
+        // question too): the helper answers one request at a time
+        MenuItemButton(key: const ValueKey('ai-tips'), leadingIcon: const Icon(Icons.tips_and_updates_outlined), onPressed: model.aiBusy ? null : () => unawaited(model.askTips(shown: shown)), child: Text(tr('Beginner tips and strumming'))),
+        MenuItemButton(key: const ValueKey('ai-check'), leadingIcon: const Icon(Icons.fact_check_outlined), onPressed: model.aiBusy || (b.timeline ?? const []).isEmpty ? null : () => unawaited(model.askCheck(shown: shown)), child: Text(tr('Check the detected chords'))),
+        if (widget.onAskAi != null)
+          MenuItemButton(key: const ValueKey('ai-coach'), leadingIcon: const Icon(Icons.auto_awesome), onPressed: () => widget.onAskAi!(category: 'chords'), child: Text(tr('Open Ask AI…'))),
+      ],
+    );
+  }
 
   Widget _toolbar(BuildContext context, SheetResult sheet, SheetOptions o) {
     final text = Theme.of(context).textTheme;
