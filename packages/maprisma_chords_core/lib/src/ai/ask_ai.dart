@@ -438,7 +438,7 @@ Future<List<Map<String, dynamic>>> helperStates(
         final id = '${item['name'] ?? item['model'] ?? ''}'.trim();
         if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
         if (!seenLocal.add('11434|$id')) continue;
-        if (ollamaCloudName(id) || ollamaRemoteEntry(item)) {
+        if (ollamaCloudName(id) || ollamaRemoteEntry(item) || ollamaRemoteEntry(item['details'])) {
           // a cloud model through the local daemon: listed, never ready, never "on this PC"
           out.add({
             'id': 'ollama:$id',

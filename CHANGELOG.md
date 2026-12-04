@@ -9,7 +9,8 @@ on-device):
   (`packages/maprisma_chords_core/lib/src/ai/ask_ai.dart`): Ollama's local daemon can forward a prompt to a
   cloud model (`gpt-oss:120b-cloud`, `glm-4.6:cloud`, or a model made from one; `remote_model` /
   `remote_host` in `/api/tags` and `/api/show`).
-  - `helperStates` lists such a model (by its name or the `remote_*` fields in `/api/tags`) with
+  - `helperStates` lists such a model (by its name or `remote_*` fields in its `/api/tags` entry or that
+    entry's `details`) with
     `signed_in: false`, `local: false`, kind `cloud` and `ollamaCloudNote`, so it is never offered, never
     picked automatically, and a saved choice of it stops with "… is not available".
   - `AskRunner._runDirectLocalLlm` asks `POST /api/show` for exactly that model right before sending

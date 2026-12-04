@@ -79,6 +79,7 @@ void main() {
       expect(ollamaShowIsLocal('', _localShow), isFalse);
       expect(ollamaRemoteEntry({'name': 'mybig', 'remote_host': 'https://ollama.com:443'}), isTrue);
       expect(ollamaRemoteEntry({'name': 'qwen3'}), isFalse);
+      expect(ollamaRemoteEntry(null), isFalse);
     });
   });
 
