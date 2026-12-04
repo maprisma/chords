@@ -838,7 +838,7 @@ GuitarCoachResult parseGuitarCoachAnswer(String raw) {
 // ---------------------------------------------------------------------------
 
 /// The helper the window showed for an Ask (its banner and hints; [id] null: none) and whether it
-/// was shown as local ("never leaves this computer"). An Ask that carries it sends nothing when
+/// was shown as local ("never leaves this computer": llama-server / LM Studio only, never Ollama). An Ask that carries it sends nothing when
 /// the helper found at the Ask is another one or not as local ([HelperChanged]).
 final class ShownHelper {
   const ShownHelper(this.id, {required this.local});

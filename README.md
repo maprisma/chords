@@ -79,16 +79,23 @@ the song is over.
 ## Ask AI
 
 Ask AI follows the AI helper chosen for all Maprisma apps in Maprisma Settings › AI until you
-pick another one in Chords' own **Settings › AI** (an AI agent, or a local LLM through llama.cpp,
-Ollama or LM Studio); the same page switches Ask AI on or off. **Only llama-server, Ollama and
-LM Studio count as local** ("the question never leaves this computer"): Chords talks to them
-itself over loopback HTTP (127.0.0.1 ports 8080, 11434 and 1234, and only when every listener on
-the port belongs to you or a system service). An Ollama **cloud model** (for example
-`gpt-oss:120b-cloud`, which the local Ollama forwards online) is never used: it is listed as not
-ready, and right before every question to an Ollama model Chords checks with Ollama (`/api/show`)
-that this exact model runs on this PC; otherwise nothing is sent. AI agents (Claude Code, Codex, pi, Hermes
-and every other one) are never local, whatever model they are set up with; pi and Hermes show
-their default model in their name only. A chosen helper (in Chords or
+pick another one in Chords' own **Settings › AI** (an AI agent, or a model server: llama.cpp,
+LM Studio or Ollama); the same page switches Ask AI on or off. Chords talks to the model servers
+itself over loopback HTTP (127.0.0.1 ports 8080, 1234 and 11434, and only when every listener on
+the port belongs to you or a system service), with exactly one request per question: an error
+(also "503, still loading") ends the question, it is never sent again. **Only llama-server and LM
+Studio count as local** ("the question never leaves this computer"). **Ollama does not:** its
+daemon can forward a question to a cloud model, and its chat request names the model only, so
+Chords lists Ollama models without "local" and says so on the Ask AI page and in the Library ("Ollama can
+forward a question to a cloud model, so Chords does not promise that it stays on this PC"). On
+top of that, best effort and no promise, an Ollama **cloud model** (for example
+`gpt-oss:120b-cloud`) is never used: it is listed as not ready, and right before every question
+to an Ollama model Chords checks with Ollama (`/api/show`) that this exact model runs on this PC;
+otherwise nothing is sent. AI agents (Claude Code, Codex, pi, Hermes and every other one) are
+never local, whatever model they are set up with; pi and Hermes show their default model in their
+name only. **Automatic** (and the order of every helper list) is the same everywhere: AI agents
+first, then llama.cpp / LM Studio, Ollama last, so the helper the window shows is the one a
+question goes to. A chosen helper (in Chords or
 in Maprisma Settings) that is not available is never replaced by another one: Ask AI then says
 "… is not available. Start it or choose another helper in Settings › AI." and sends nothing; only
 automatic picks a helper by itself. A question goes only to the helper the window shows: when the
@@ -103,8 +110,9 @@ What Ask AI runs, only when you press Ask: the chosen agent's own command-line p
 its own process group, so Cancel stops all of it, and a cap on the files it writes) in a fresh
 private folder, with a minimal environment that holds only its own API key, no tools, and the
 answer size and time bounded. Codex runs inside `bwrap` (bubblewrap), read-only, without shell or
-web. A local model server is asked directly over HTTP; Chords never starts or stops a server or a
-service: one that is not running is "not available". Looking for helpers reads
+web. A model server is asked directly over HTTP; Chords never starts or stops a server or a
+service (also not `ollama.service`): one that is not running is "not available", or "Ollama is not
+running". Looking for helpers reads
 `PATH`, the agents' sign-in files and the loopback ports' owners (`sock_diag`), nothing else.
 
 ## Privacy and data
@@ -122,7 +130,7 @@ Everything stays on this computer, private to your user (folders 0700, files 060
 What leaves the computer: a YouTube link you paste is fetched from YouTube; when you click **Search
 YouTube** (or Retry / refresh) on the sheet of a song without audio, its title and artist are
 searched on YouTube (never by themselves: neither Ask AI nor opening a saved song searches YouTube,
-so a question to a local LLM stays on this computer); a rhythm-pack link you
+so a question to llama.cpp or LM Studio stays on this computer); a rhythm-pack link you
 type into Rhythm › Web Packs & Import is downloaded (HTTPS only, public addresses only, 15 s and
 512 KiB at most; the four starter packs are built in); and with Ask AI your request (title and
 artist, or the detected chords) goes to the AI helper you chose. Nothing else; no telemetry.

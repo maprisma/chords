@@ -16,6 +16,10 @@ import 'package:maprisma_core_kit/files.dart'
 import 'package:maprisma_core_kit/process.dart';
 import 'package:path/path.dart' as p;
 
+import 'ai_settings.dart' show automaticOrder, isLocalHelperId, isOllamaHelperId;
+
+export 'ai_settings.dart' show isLocalHelperId, isOllamaHelperId;
+
 const askTimeout = Duration(seconds: 240);
 const maxAnswerBytes = 256 * 1024;
 const agentFileMax = 256 * 1024 * 1024;
@@ -44,7 +48,7 @@ final class HelperUnavailable extends AskError {
 /// An `ollama:<model>` that Ollama does not show to run on this PC (a cloud model the local daemon
 /// forwards online, or an answer that does not say): nothing is sent. Shown like
 /// [HelperUnavailable], and the window checks the helpers again (the model is then listed as not
-/// ready).
+/// ready). A best-effort filter only: Ollama models are never shown as local ([ollamaNote]).
 final class HelperNotLocal extends HelperUnavailable {
   HelperNotLocal(super.helper);
 }
@@ -268,10 +272,11 @@ Helper? helperFor(String id) {
 
 // --- local models ---------------------------------------------------------------------
 //
-// "Local" is decided by the helper id alone: only llama-server, Ollama and LM Studio, which
-// Chords itself talks to over loopback HTTP (`llama:` / `ollama:` / `lmstudio:` ids). AI agents
-// (Claude Code, Codex, pi, Hermes and every other CLI) are never local, whatever model they are
-// set up with; pi and Hermes show their default model in their label only.
+// Chords talks to three model servers itself over loopback HTTP (`llama:` / `ollama:` /
+// `lmstudio:` ids), but "local" is only llama-server and LM Studio ([isLocalHelperId]): Ollama can
+// forward a question to a cloud model, so it is listed with [ollamaNote] and never shown as local.
+// AI agents (Claude Code, Codex, pi, Hermes and every other CLI) are never local, whatever model
+// they are set up with; pi and Hermes show their default model in their label only.
 
 const localHosts = {'127.0.0.1', 'localhost', '::1'};
 final _name = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$');
@@ -280,18 +285,18 @@ final _notChat = RegExp(
   caseSensitive: false,
 );
 
-/// A helper id Chords answers itself over loopback HTTP (llama-server, Ollama, LM Studio): the
-/// only helpers that count as local.
-bool isLocalHelperId(String id) => id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
-
 // --- Ollama cloud models ----------------------------------------------------------------
 // Ollama's daemon on 127.0.0.1:11434 also runs cloud models ("gpt-oss:120b-cloud",
 // "glm-4.6:cloud", or a model made FROM one): the question then leaves this PC through the local
-// daemon. Ollama marks them with remote_model / remote_host in /api/tags and /api/show. Chords
-// only uses an Ollama model that /api/show describes as a model on this PC; everything else is
-// listed as not ready and never sent (there is no confirmation path for cloud models).
+// daemon. Ollama marks them with remote_model / remote_host in /api/tags and /api/show. Because a
+// model can change between such a check and the chat request (which only names the model), no
+// Ollama model is shown as local ([ollamaNote]). Best effort on top: Chords does not ask a model
+// that /api/show does not describe as one on this PC (listed as not ready, never sent).
 
 const ollamaCloudNote = 'Ollama runs this model in the cloud: Chords does not use it.';
+
+/// The note of every usable Ollama model (never "direct local", never "nothing leaves this PC").
+const ollamaNote = 'Ollama can forward a question to a cloud model: Chords does not count it as local.';
 final _cloudName = RegExp(r'(?:^|[-_.:/@])cloud(?:[-_.:/@]|$)', caseSensitive: false);
 
 /// An Ollama model name that is a cloud one by its name ("…-cloud", ":cloud" …).
@@ -358,6 +363,25 @@ String? hermesDefaultModel(String home) {
   return null;
 }
 
+/// The helper state of the Ollama model [id] from its `/api/tags` entry [item]: never local
+/// (`local` false, kind "ollama", [ollamaNote]); a cloud model (by its name or a remote_* field)
+/// is kind "cloud", never ready, with [ollamaCloudNote].
+Map<String, dynamic> ollamaHelperState(String id, Map item) {
+  // a cloud model through the local daemon: listed, never ready, never "on this PC"
+  final cloud = ollamaCloudName(id) || ollamaRemoteEntry(item) || ollamaRemoteEntry(item['details']);
+  return {
+    'id': 'ollama:$id',
+    'name': 'Ollama · $id',
+    'installed': true,
+    'signed_in': !cloud,
+    'local': false,
+    'kind': cloud ? 'cloud' : 'ollama',
+    'login': '',
+    'note': cloud ? ollamaCloudNote : ollamaNote,
+    'verified': true,
+  };
+}
+
 Future<List<Map<String, dynamic>>> helperStates(
   String home,
   Map<String, String> environment,
@@ -408,7 +432,8 @@ Future<List<Map<String, dynamic>>> helperStates(
   }
   final seenLocal = <String>{};
 
-  // Direct local LLM servers (llama-server on :8080, Ollama on :11434, LM Studio on :1234) when trusted & running.
+  // Direct model servers (llama-server on :8080, Ollama on :11434, LM Studio on :1234) when trusted
+  // & running; listed in Automatic's order at the end ([automaticOrder]: Ollama after LM Studio).
   if (portIsTrusted(8080) == true) {
     final res = await localJson('GET', '127.0.0.1', 8080, '/v1/models');
     final data = res is Map ? res['data'] : null;
@@ -438,31 +463,7 @@ Future<List<Map<String, dynamic>>> helperStates(
         final id = '${item['name'] ?? item['model'] ?? ''}'.trim();
         if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
         if (!seenLocal.add('11434|$id')) continue;
-        if (ollamaCloudName(id) || ollamaRemoteEntry(item) || ollamaRemoteEntry(item['details'])) {
-          // a cloud model through the local daemon: listed, never ready, never "on this PC"
-          out.add({
-            'id': 'ollama:$id',
-            'name': 'Ollama · $id',
-            'installed': true,
-            'signed_in': false,
-            'local': false,
-            'kind': 'cloud',
-            'login': '',
-            'note': ollamaCloudNote,
-            'verified': true,
-          });
-          continue;
-        }
-        out.add({
-          'id': 'ollama:$id',
-          'name': 'Ollama · $id',
-          'installed': true,
-          'signed_in': true,
-          'local': true,
-          'login': '',
-          'note': 'Direct local Ollama model (127.0.0.1:11434).',
-          'verified': true,
-        });
+        out.add(ollamaHelperState(id, item));
       }
     }
   }
@@ -488,7 +489,7 @@ Future<List<Map<String, dynamic>>> helperStates(
     }
   }
 
-  return out;
+  return automaticOrder(out);
 }
 
 // --- netlink sock_diag ------------------------------------------------------------------
@@ -907,8 +908,8 @@ final class AskRunner {
   final String home;
   final Map<String, String> environment;
 
-  /// Tests only: the loopback port a direct local LLM Ask (`llama:` / `ollama:`) connects to
-  /// instead of 8080 / 11434, and the check that the port's listener is trusted
+  /// Tests only: the loopback port a direct model-server Ask (`llama:` / `ollama:` / `lmstudio:`)
+  /// connects to instead of 8080 / 11434 / 1234, and the check that the port's listener is trusted
   /// ([portIsTrusted] when null).
   final int? debugLocalLlmPort;
   final bool? Function(int port)? debugPortIsTrusted;
@@ -960,12 +961,14 @@ final class AskRunner {
     if (!identical(current, _session)) throw AskError('another Ask is running');
     try {
       if (current.cancelled) throw AskError('cancelled');
-      if (isLocalHelperId(helperId)) {
+      // the model servers Chords asks itself: llama-server, LM Studio (local) and Ollama (not local)
+      if (isLocalHelperId(helperId) || isOllamaHelperId(helperId)) {
         return await _runDirectLocalLlm(helperId, prompt, timeout);
       }
       final helper = helperFor(helperId);
       if (helper == null) throw AskError('unknown helper');
       // an agent runs as it is set up (its own model and provider); Chords starts no service
+      // (no model server either: Ollama, llama-server or LM Studio that is down is an error)
       return await _runHelper(helper, const [], prompt, timeout, web: web && helper.web != null);
     } finally {
       if (own) end(current);
@@ -1123,21 +1126,26 @@ final class AskRunner {
     }
   }
 
-  /// Sends a single chat-completion request directly to a trusted local llama-server (:8080),
-  /// Ollama (:11434) or LM Studio (:1234) instance over loopback HTTP.
+  /// Sends a single chat-completion request directly to a trusted llama-server (:8080), Ollama
+  /// (:11434) or LM Studio (:1234) instance over loopback HTTP. Exactly one request per question:
+  /// any failure (also a 503 "still loading") is an [AskError], never a second or weaker send.
+  /// A server that is down is an error too; Chords never starts one (e.g. ollama.service).
   Future<String> _runDirectLocalLlm(String helperId, String prompt, Duration timeout) async {
-    final isOllama = helperId.startsWith('ollama:');
+    final isOllama = isOllamaHelperId(helperId);
     final isLmStudio = helperId.startsWith('lmstudio:');
     final model = helperId.substring(isOllama ? 7 : (isLmStudio ? 9 : 6));
     if (!_name.hasMatch(model)) throw AskError('unknown local model');
     final port = debugLocalLlmPort ?? (isOllama ? 11434 : (isLmStudio ? 1234 : 8080));
     const host = '127.0.0.1';
-    if ((debugPortIsTrusted ?? portIsTrusted)(port) != true) {
-      throw AskError('the local LLM server on port $port is not running');
+    final trusted = (debugPortIsTrusted ?? portIsTrusted)(port);
+    if (trusted == false) throw AskError('port $port is not your model server');
+    if (trusted != true) {
+      throw AskError('${isOllama ? 'Ollama' : (isLmStudio ? 'LM Studio' : 'llama-server')} is not running');
     }
     if (isOllama) {
-      // right before sending: Ollama must show exactly this model to run on this PC (a cloud
-      // model through the local daemon, an error or an odd answer: nothing is sent)
+      // right before sending, best effort: Ollama must show exactly this model to run on this PC
+      // (a cloud model through the local daemon, an error or an odd answer: nothing is sent). Not
+      // a "stays local" promise: Ollama is never shown as local ([ollamaNote]).
       final show = await localJson('POST', host, port, '/api/show', {'model': model}, debugPortIsTrusted);
       if (_cancelled) throw AskError('cancelled');
       if (!ollamaShowIsLocal(model, show)) throw HelperNotLocal('Ollama · $model');

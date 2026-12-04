@@ -2077,10 +2077,11 @@ class ChordsModel extends ChangeNotifier {
   /// The token-use card on the Ask AI page was closed for this run.
   bool tokenHintClosed = false;
 
-  /// The helpers that can answer now (signed in, or a local LLM that runs).
+  /// The helpers that can answer now (signed in, or a model server that runs), in Automatic's
+  /// order ([automaticOrder]: AI agents, then llama-server / LM Studio, Ollama last).
   List<Map<String, dynamic>> get aiReadyHelpers => [
-    for (final h in aiHelpers ?? const <Map<String, dynamic>>[])
-      if (h['signed_in'] == true && h['id'] is String) h,
+    for (final h in automaticOrder(aiHelpers ?? const <Map<String, dynamic>>[]))
+      if (h['signed_in'] == true) h,
   ];
 
   /// Settings › AI › Ask AI: null = automatic (the default, until the user switches it).
@@ -2124,7 +2125,8 @@ class ChordsModel extends ChangeNotifier {
   ({String? use, String? missing}) _askHelper({bool automatic = false}) => chooseAskHelper(
     appChoice: automatic ? null : _appChoiceShown,
     sharedChoice: _sharedChoiceShown,
-    ready: [for (final h in aiReadyHelpers) h['id'] as String],
+    // the same ids, in the same order, as ChordsAi's choice at the Ask ([readyHelperIds])
+    ready: readyHelperIds(aiHelpers ?? const []),
   );
 
   Map<String, dynamic>? _readyHelper(String? id) => id == null ? null : aiReadyHelpers.where((h) => h['id'] == id).firstOrNull;
@@ -2165,10 +2167,13 @@ class ChordsModel extends ChangeNotifier {
     return errorText(e);
   }
 
-  /// [h] runs on this PC: only llama-server, Ollama and LM Studio, which Chords talks to itself
-  /// over loopback (`llama:` / `ollama:` / `lmstudio:`). An AI agent (pi, Hermes, …) is never
-  /// local, whatever model it is set up with.
+  /// [h] runs on this PC: only llama-server and LM Studio, which Chords talks to itself over
+  /// loopback (`llama:` / `lmstudio:`). Ollama is not ([helperIsOllama]: it can forward a question
+  /// to a cloud model), and an AI agent (pi, Hermes, …) never is, whatever model it is set up with.
   static bool helperIsLocal(Map<String, dynamic> h) => h['id'] is String && isLocalHelperId(h['id'] as String);
+
+  /// [h] is an Ollama model: never "runs on this PC", worded as possibly forwarded to the cloud.
+  static bool helperIsOllama(Map<String, dynamic> h) => h['id'] is String && isOllamaHelperId(h['id'] as String);
 
   static String helperName(Map<String, dynamic> h) {
     final raw = (h['name'] as String?)?.trim();

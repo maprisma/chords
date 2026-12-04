@@ -213,15 +213,18 @@ Further down, **AI**:
 
 - **Ask AI** switches song look-ups, chord checks, tips and the practice coach on or off. Until
   you switch it yourself it is automatic: on as soon as an AI agent (Claude Code, Codex, Gemini,
-  pi, …) is signed in or a local LLM (llama.cpp, Ollama, LM Studio) runs on this PC, off while
+  pi, …) is signed in or a model server (llama.cpp, LM Studio, Ollama) runs on this PC, off while
   none is. Off: every Ask AI button is greyed out and nothing is sent anywhere. While the first
   check after the start runs, the switch shows a spinner and *Checking available agents and local
   LLMs…* instead (an Ask clicked meanwhile waits for it and can be cancelled).
 - **AI agent & LLM** picks which one answers (or follows Maprisma Settings › AI, shared by every
-  Maprisma app); **Available agents & LLMs** lists what was found, with **Refresh**.
+  Maprisma app); **Available agents & LLMs** lists what was found, with **Refresh**. Automatic
+  takes the first one ready in this order: AI agents, then llama.cpp / LM Studio, Ollama last.
 - **Token hint**: the card at the top of the Ask AI page that says what a question costs. With
   an online agent: *Uses the tokens of …*, every question counts against its plan limits or API
-  tokens. With a local LLM: *Runs on this PC with …*, no tokens and no costs. Close it with ✕
+  tokens. With llama.cpp or LM Studio: *Runs on this PC with …*, no tokens and no costs. With
+  Ollama: *Every question goes to …*, as Ollama can forward a question to a cloud model, so Chords
+  does not promise that it stays on this PC. Close it with ✕
   for this run, or press **Don't show again**; this switch brings it back.
 
 Nothing is ever sent to an AI without your click on **Ask** / **Ask AI** (or Enter in the Ask AI

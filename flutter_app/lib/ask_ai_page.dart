@@ -542,18 +542,12 @@ class _AskAiPageState extends State<AskAiPage> {
         ? trf('Automatic ({0})', [ChordsModel.helperName(autoHelper)])
         : tr('Automatic');
 
-    final cliAgents = <Map<String, dynamic>>[];
-    final localLlms = <Map<String, dynamic>>[];
+    // every ready helper once, in Automatic's order (AI agents, llama.cpp / LM Studio, Ollama last)
     final seenIds = <String>{''};
-    for (final h in ready) {
-      final id = h['id'] as String;
-      if (!seenIds.add(id)) continue;
-      if (ChordsModel.helperIsLocal(h)) {
-        localLlms.add(h);
-      } else {
-        cliAgents.add(h);
-      }
-    }
+    final listed = [
+      for (final h in ready)
+        if (seenIds.add(h['id'] as String)) h,
+    ];
 
     String itemLabel(Map<String, dynamic> h) {
       final name = ChordsModel.helperName(h);
@@ -562,8 +556,7 @@ class _AskAiPageState extends State<AskAiPage> {
 
     final choices = <(String, String)>[
       ('', autoLabel),
-      for (final h in cliAgents) (h['id'] as String, itemLabel(h)),
-      for (final h in localLlms) (h['id'] as String, itemLabel(h)),
+      for (final h in listed) (h['id'] as String, itemLabel(h)),
     ];
     if (selected.isNotEmpty && !choices.any((c) => c.$1 == selected)) {
       choices.add((selected, selected));
@@ -638,13 +631,15 @@ class _AskAiPageState extends State<AskAiPage> {
     );
   }
 
-  /// What a question costs: an online agent's tokens or plan limits, or nothing for a local LLM.
+  /// What a question costs: an online agent's tokens or plan limits, nothing for a local LLM
+  /// (llama.cpp, LM Studio), and for Ollama that it may forward the question to a cloud model.
   /// Close hides it for this run; "Don't show again" switches it off (Settings › AI › Token hint).
   Widget _tokenHint(BuildContext context, ChordsModel m, double r) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final helper = m.aiHelperInUse!;
     final local = ChordsModel.helperIsLocal(helper);
+    final ollama = ChordsModel.helperIsOllama(helper);
     final name = ChordsModel.helperName(helper);
     return Container(
       key: const ValueKey('ask-ai-token-hint'),
@@ -670,7 +665,9 @@ class _AskAiPageState extends State<AskAiPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        local ? trf('Runs on this PC with {0}', [name]) : trf('Uses the tokens of {0}', [name]),
+                        local
+                            ? trf('Runs on this PC with {0}', [name])
+                            : (ollama ? trf('Every question goes to {0}', [name]) : trf('Uses the tokens of {0}', [name])),
                         key: const ValueKey('ask-ai-token-hint-title'),
                         style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
@@ -700,7 +697,9 @@ class _AskAiPageState extends State<AskAiPage> {
                 Text(
                   local
                       ? tr('No tokens and no costs: the question never leaves this computer.')
-                      : tr('Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (Ollama, llama.cpp, LM Studio) answers for free: choose it in Settings › AI.'),
+                      : (ollama
+                            ? tr('Ollama can forward a question to a cloud model, so Chords does not promise that it stays on this PC. For questions that never leave this computer, choose llama.cpp or LM Studio in Settings › AI.')
+                            : tr('Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (llama.cpp, LM Studio) answers for free: choose it in Settings › AI.')),
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ],

@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.7.8 (2026-12-04)
+
+Port of the Chords plugin 1.4.8 (marketplace review #16363, Medium: the window promised that a question
+to Ollama stays local, but Ollama's chat request names the model only, so a change after the `/api/show`
+check could still send it through cloud forwarding):
+
+- **Ollama is never "local" any more** (`packages/maprisma_chords_core/lib/src/ai/ai_settings.dart` →
+  `isLocalHelperId`: `llama:` / `lmstudio:` only; new `isOllamaHelperId`). `helperStates` lists every
+  usable Ollama model with `local: false`, kind `ollama` and `ollamaNote` (`ollamaHelperState`), so the
+  window never shows it as "Runs on this PC" / "never leaves this computer": the Ask AI token hint says
+  "Every question goes to …" with "Ollama can forward a question to a cloud model, so Chords does not
+  promise that it stays on this PC…", the Library hint says the title "may be forwarded to a cloud
+  model", and the drop-down has no "(Local)" for it. An Ask bound to a helper shown as local that is
+  Ollama now stops with `HelperChanged`. The 1.7.7 cloud-model filter (`/api/tags`, `/api/show` right
+  before the send) stays as a best-effort extra, not a promise.
+- **One order for every pick** (`automaticOrder`, `helperTier`, `readyHelperIds`, `chooseAskHelper`):
+  AI agents, then llama-server / LM Studio, Ollama last. `helperStates` lists in it, Automatic picks the
+  first ready one in it whatever order the helpers came in, and the window (`ChordsModel.aiReadyHelpers`,
+  `_askHelper`, the Ask AI drop-down, Settings › AI) uses the same functions as `ChordsAi._resolveHelper`,
+  so the helper shown is the helper asked (tested for every combination and order). Before, LM Studio came
+  after Ollama.
+- **One request per question:** `AskRunner._runDirectLocalLlm` sends once; any failure (also 503 "still
+  loading") is an `AskError`, never a resend or a weaker request. A model server that is down is an error
+  ("Ollama is not running", "LM Studio is not running", "llama-server is not running"; a port held by
+  another user: "port … is not your model server"); Chords starts no service (`ollama.service` neither).
+- New and changed strings in all 8 languages; README and manual updated.
+
 ## 1.7.7 (2026-12-04)
 
 Port of the Chords plugin 1.4.7 (marketplace review #16363, Medium: Ollama cloud models were shown as

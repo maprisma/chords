@@ -411,9 +411,12 @@ class _LibraryPageState extends State<LibraryPage> {
     final helper = model.aiHelperInUse;
     if (helper == null) return null;
     final name = ChordsModel.helperName(helper);
-    return ChordsModel.helperIsLocal(helper)
-        ? trf('Ask AI runs on this PC with {0}.', [name])
-        : trf('Ask AI sends the title to {0} and uses its tokens. Enter only searches your library.', [name]);
+    if (ChordsModel.helperIsLocal(helper)) return trf('Ask AI runs on this PC with {0}.', [name]);
+    // Ollama may forward the title to a cloud model: never "runs on this PC"
+    if (ChordsModel.helperIsOllama(helper)) {
+      return trf('Ask AI sends the title to {0}, which may forward it to a cloud model. Enter only searches your library.', [name]);
+    }
+    return trf('Ask AI sends the title to {0} and uses its tokens. Enter only searches your library.', [name]);
   }
 
   /// Listen: a live level meter, the time, Stop and Cancel.

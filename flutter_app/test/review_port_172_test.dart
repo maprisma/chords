@@ -42,7 +42,7 @@ void main() {
       delay: const Duration(milliseconds: 400),
       helpers: const [
         {'id': 'claude', 'name': 'Claude Code', 'signed_in': true, 'installed': true, 'local': false},
-        {'id': 'ollama:llama3.2', 'name': 'Ollama · llama3.2', 'signed_in': true, 'installed': true, 'local': true},
+        {'id': 'ollama:llama3.2', 'name': 'Ollama · llama3.2', 'signed_in': true, 'installed': true, 'local': false},
       ],
     );
     final w = await openWindow(tester, ai: ai);

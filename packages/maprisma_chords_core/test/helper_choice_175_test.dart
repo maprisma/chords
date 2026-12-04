@@ -113,11 +113,11 @@ void main() {
     setUp(() => home = Directory.systemTemp.createTempSync('chords-175-home-'));
     tearDown(() => home.deleteSync(recursive: true));
 
-    test('only llama: / ollama: / lmstudio: ids are local', () {
-      for (final id in ['llama:gemma', 'ollama:llama3.2', 'lmstudio:qwen']) {
+    test('only llama: / lmstudio: ids are local (1.7.8: Ollama is not)', () {
+      for (final id in ['llama:gemma', 'lmstudio:qwen']) {
         expect(isLocalHelperId(id), isTrue, reason: id);
       }
-      for (final id in ['pi', 'hermes', 'claude', 'codex', 'pi:local/mistral', 'gemini']) {
+      for (final id in ['ollama:llama3.2', 'pi', 'hermes', 'claude', 'codex', 'pi:local/mistral', 'gemini']) {
         expect(isLocalHelperId(id), isFalse, reason: id);
       }
     });

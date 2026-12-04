@@ -316,7 +316,8 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     final loading = _loading || _wasLoading;
     final saved = (widget.settings['ai_helper'] as String?)?.trim();
     final value = (saved == null || saved.isEmpty) ? 'shared' : saved;
-    final list = _helpers ?? const <Map<String, dynamic>>[];
+    // in Automatic's order (AI agents, llama.cpp / LM Studio, Ollama last), as Ask AI picks
+    final list = automaticOrder(_helpers ?? const <Map<String, dynamic>>[]);
     // one entry per id (a drop-down item must be unique; 'shared' is the first choice already)
     final seenIds = <String>{'shared'};
     final ready = [

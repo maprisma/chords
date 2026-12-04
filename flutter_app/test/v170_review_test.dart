@@ -375,7 +375,7 @@ void main() {
         helpers: const [
           {'id': 'claude', 'name': 'Claude Code', 'signed_in': true, 'installed': true, 'local': false},
           {'id': 'codex', 'name': 'Codex', 'signed_in': true, 'installed': true, 'local': false},
-          {'id': 'ollama:llama3.2', 'name': 'Ollama · llama3.2', 'signed_in': true, 'installed': true, 'local': true},
+          {'id': 'ollama:llama3.2', 'name': 'Ollama · llama3.2', 'signed_in': true, 'installed': true, 'local': false},
           {'id': 'llama:gemma-4', 'name': 'llama.cpp · gemma-4', 'signed_in': true, 'installed': true, 'local': true},
           {'id': 'lmstudio:qwen2.5', 'name': 'LM Studio · qwen2.5', 'signed_in': true, 'installed': true, 'local': true},
           // an agent is never local (1.7.5), even with a local flag from an older helper list
@@ -398,23 +398,28 @@ void main() {
       expect(find.text('Automatic (Claude Code)'), findsOneWidget);
       expect(find.text('Uses the tokens of Claude Code'), findsOneWidget);
 
-      // Open dropdown and verify CLI agents (pi too) + Ollama, llama.cpp and LM Studio local LLMs are listed.
+      // Open dropdown and verify CLI agents (pi too), llama.cpp and LM Studio local LLMs and Ollama
+      // (1.7.8: listed, never "Local") are there.
       await tester.tap(selectFinder);
       await tester.pumpAndSettle();
       expect(find.text('Claude Code').last, findsOneWidget);
       expect(find.text('Codex').last, findsOneWidget);
-      expect(find.text('Ollama · llama3.2 (Local)').last, findsOneWidget);
+      expect(find.text('Ollama · llama3.2').last, findsOneWidget);
+      expect(find.text('Ollama · llama3.2 (Local)'), findsNothing);
       expect(find.text('llama.cpp · gemma-4 (Local)').last, findsOneWidget);
       expect(find.text('LM Studio · qwen2.5 (Local)').last, findsOneWidget);
       expect(find.text('pi · mistral').last, findsOneWidget);
       expect(find.text('pi · mistral (Local)'), findsNothing);
 
-      // Pick Ollama local LLM: persists ai_helper and updates token hint live to free local notice.
-      await tester.tap(find.text('Ollama · llama3.2 (Local)').last);
+      // Pick Ollama: persists ai_helper; the token hint never says it stays on this PC (1.7.8).
+      await tester.tap(find.text('Ollama · llama3.2').last);
       await tester.pumpAndSettle();
       expect(w.services.settings.read()['ai_helper'], 'ollama:llama3.2');
       expect(tester.widget<DropdownButton<String>>(selectFinder).value, 'ollama:llama3.2');
-      expect(find.text('Runs on this PC with Ollama · llama3.2'), findsOneWidget);
+      expect(find.text('Runs on this PC with Ollama · llama3.2'), findsNothing);
+      expect(find.text('Every question goes to Ollama · llama3.2'), findsOneWidget);
+      expect(find.textContaining('Chords does not promise that it stays on this PC'), findsOneWidget);
+      expect(find.textContaining('never leaves this computer.'), findsNothing);
 
       // Pick llama.cpp local LLM.
       await tester.tap(selectFinder);
