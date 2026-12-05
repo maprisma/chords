@@ -93,6 +93,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     AppWindow.listen(onOpen: _secondStart, onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
+      if (model.tunerMicStuck) return _quitForStuckMicrophone();
       home.currentState?.resetForClose();
       // while an import runs the window only hides (the app goes on)
       if (model.busy) model.windowHidden = true;
@@ -135,6 +136,23 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     }
   }
 
+  bool _quitting = false;
+
+  /// A tuner stop was not confirmed and the engine did not exit ([ChordsModel.tunerMicStuck]):
+  /// every close or hide (the close button, also while an import runs, Esc, Ctrl+W, the bar's
+  /// --toggle) quits for real, so the engine is ended (quit, TERM, KILL) and the app exits; the
+  /// error says "Close Maprisma Chords to end it".
+  Future<void> _quitForStuckMicrophone() async {
+    if (_quitting) return;
+    _quitting = true;
+    try {
+      await model.endEngine().timeout(const Duration(seconds: 3));
+    } on Object {
+      // it was sent TERM and KILL; the engine also gets SIGTERM when this process ends (PR_SET_PDEATHSIG)
+    }
+    exit(0);
+  }
+
   @override
   void didChangeMetrics() => _windowSize.resized();
 
@@ -144,9 +162,13 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
-    // hidden (Esc, the bar's --toggle) or gone: practice, tuner and rhythm stop
+    // hidden (Esc, Ctrl+W, the bar's --toggle) or gone: practice, tuner and rhythm stop
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       model.windowHidden = true;
+      if (model.tunerMicStuck) {
+        unawaited(_quitForStuckMicrophone());
+        return;
+      }
       unawaited(model.practice?.hold());
       unawaited(model.stopTunerSession());
       unawaited(model.stopRhythmSession());

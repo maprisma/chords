@@ -3,12 +3,14 @@
 // the microphone is off. No exit is synthesized, the engine is kept, the tuner stays on with an error,
 // and no new start goes out until a stop is confirmed, the engine closes the microphone itself, or the
 // process really exits.
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_chords/model.dart';
 
 import 'helpers.dart';
 
-const _stuck = 'Could not stop the microphone: the engine did not exit. Close Maprisma Chords to release it.';
+const _stuck = 'Could not stop the microphone: the engine did not exit. Close Maprisma Chords to end it.';
 
 Future<void> _settle([int ms = 30]) => Future<void>.delayed(Duration(milliseconds: ms));
 
@@ -17,13 +19,16 @@ void main() {
     late TestEngine engine;
     late ChordsModel m;
     late List<String> notices;
+    late ChordsTest t;
 
-    Future<void> stuck({bool throws = false}) async {
+    Future<void> stuck({bool throws = false, bool hidden = false}) async {
       engine = TestEngine()
         ..failTunerStop = 'timeout'
         ..killConfirms = false;
       if (throws) engine.killThrows = StateError('kill failed');
-      m = ChordsModel(testServices(engine: engine).services);
+      t = testServices(engine: engine);
+      m = ChordsModel(t.services);
+      m.windowHidden = hidden;
       addTearDown(m.dispose);
       notices = <String>[];
       final sub = m.notices.listen((n) => notices.add(n.text));
@@ -47,7 +52,30 @@ void main() {
       expect(m.tunerError, _stuck);
       expect(engine.disposed, isFalse, reason: 'the engine is kept, no exit is synthesized');
       expect(notices, isNot(contains('The audio engine stopped.')));
+      expect(m.tunerMicStuck, isTrue);
+      // a notice on every page (agy r1)
+      expect(notices.where((n) => n == _stuck), hasLength(1));
     }
+
+    test('stuck while the window is hidden: a desktop notification says so', () async {
+      await stuck(hidden: true);
+      expectStuckOn();
+      expect(t.notified.map((n) => n.$2), contains(_stuck));
+    });
+
+    test('a reference tone while stuck keeps the error and is not sent', () async {
+      await stuck();
+      engine.calls.clear();
+      await m.playTunerString(0);
+      expect(m.tunerError, _stuck);
+      expect(engine.calls.where((c) => c.startsWith('play_tone')), isEmpty);
+    });
+
+    test('endEngine disposes the engine (the quit path while stuck)', () async {
+      await stuck();
+      await m.endEngine();
+      expect(engine.disposed, isTrue);
+    });
 
     test('kill answers false: on, with the error, and a new start is blocked', () async {
       await stuck();
@@ -119,5 +147,23 @@ void main() {
     expect(m.tunerBusy, isFalse);
     expect(m.tunerError, _stuck);
     expect(engine.disposed, isFalse);
+  });
+
+  group('app.dart wiring (read as source: the quit ends the test process otherwise)', () {
+    final src = File('lib/app.dart').readAsStringSync();
+    test('every close or hide quits for real while the microphone may be open', () {
+      final quit = src.indexOf('Future<void> _quitForStuckMicrophone()');
+      expect(quit, greaterThan(0));
+      final body = src.substring(quit, src.indexOf('\n  }\n', quit));
+      expect(body, contains('await model.endEngine()'));
+      expect(body, contains('exit(0)'));
+      // the close button (also while an import runs) and every hide (Esc, Ctrl+W, the bar's --toggle)
+      final close = src.indexOf('onCloseRequest: () async {');
+      expect(src.indexOf('if (model.tunerMicStuck) return _quitForStuckMicrophone();', close), greaterThan(close));
+      final hidden = src.indexOf('void didChangeAppLifecycleState');
+      final stuck = src.indexOf('model.tunerMicStuck', hidden);
+      expect(stuck, greaterThan(hidden));
+      expect(stuck, lessThan(src.indexOf('model.stopTunerSession()', hidden)));
+    });
   });
 }

@@ -2971,7 +2971,22 @@ class ChordsModel extends ChangeNotifier {
       notice(tr('The audio engine stopped.'));
     } else {
       _tunerMicStuck = true;
+      // a notice on every page, and a desktop notification while the window is hidden
+      final text = tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to end it.');
+      notice(text);
+      _tellHidden(tr('Maprisma Chords'), text);
     }
+  }
+
+  /// A tuner stop was not confirmed and the engine not confirmed gone ([_endEngineForTuner]):
+  /// closing or hiding the window then quits the app (app.dart `_quitForStuckMicrophone`).
+  bool get tunerMicStuck => _tunerMicStuck;
+
+  /// Ends the engine (quit, TERM, then KILL: [EngineClient.dispose]) before the app quits while
+  /// [tunerMicStuck].
+  Future<void> endEngine() async {
+    final eng = _engine;
+    if (eng != null) await eng.dispose();
   }
 
   /// A confirmed stop, the engine's own [TunerStoppedEvent], or a real engine exit: the microphone
@@ -2979,7 +2994,7 @@ class ChordsModel extends ChangeNotifier {
   void _tunerMicConfirmedClosed() {
     if (!_tunerMicStuck) return;
     _tunerMicStuck = false;
-    if (tunerError == tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to release it.')) {
+    if (tunerError == tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to end it.')) {
       tunerError = null;
     }
   }
@@ -3025,7 +3040,7 @@ class ChordsModel extends ChangeNotifier {
       if (_tunerMicStuck) {
         // not confirmed (_endEngineForTuner): the microphone may be open, the tuner stays on
         tunerListening = true;
-        tunerError = tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to release it.');
+        tunerError = tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to end it.');
       } else {
         tunerListening = false;
       }
@@ -3040,7 +3055,8 @@ class ChordsModel extends ChangeNotifier {
   Future<void> toggleTuner() => tunerListening ? stopTuner() : startTuner();
 
   Future<void> playTunerString(int index, {double duration = 2.2}) async {
-    if (_disposed || index < 0 || index >= tunerPreset.strings.length) return;
+    // not while a tuner stop is unconfirmed: that engine does not answer, and its error stays
+    if (_disposed || _tunerMicStuck || index < 0 || index >= tunerPreset.strings.length) return;
     final string = tunerPreset.strings[index];
     final hz = string.hz(a4Hz: tunerA4Hz.toDouble());
     final seq = ++_tunerToneSeq;

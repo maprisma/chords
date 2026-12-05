@@ -9,11 +9,17 @@
   accepts only `killProcess()` answering true (the process has exited); `EngineClient.killProcess`
   answers false after `dispose()` as well. Anything else keeps the engine, synthesizes nothing and keeps
   `tunerListening` on with the new error "Could not stop the microphone: the engine did not exit. Close
-  Maprisma Chords to release it." (`_tunerMicStuck`); meanwhile `startTuner()` and setting restarts send
+  Maprisma Chords to end it." (`_tunerMicStuck`); meanwhile `startTuner()` and setting restarts send
   nothing, and a failed start whose stop is unconfirmed shows the tuner on too. It clears only on a
   confirmed `tuner_stop` (Stop again), the engine's own `TunerStoppedEvent`, or the real
   `EngineExitedEvent` once the process has exited. New text in all 8 catalogs. Tests:
   `flutter_app/test/review_1715_test.dart`, `packages/maprisma_chords_core/test/review_1715_test.dart`.
+- **Closing ends it, and it is never silent** (agy r1 of the plugin port): the error is also a notice
+  (seen on every page) and a desktop notification while the window is hidden. While the stop is
+  unconfirmed (`ChordsModel.tunerMicStuck`), every close or hide (the close button, also while an import
+  runs, Esc, Ctrl+W, the bar's `--toggle`) quits for real: `ChordsAppState._quitForStuckMicrophone` awaits
+  `model.endEngine()` (EngineClient.dispose: quit, TERM, KILL) and exits, so "Close Maprisma Chords to end
+  it" is true. A reference tone is not sent while stuck and never clears that error.
 - **maprisma-kit v0.3.5** (`852cb6d`): the shipped AI helpers catalog gives GitHub Copilot
   `--deny-tool=read` and `--disable-builtin-mcps` (github-mcp-server, githubiq) as well, the same
   argv as the Chords plugin's shared library (plugin_ai d4da9b8), so Copilot is denied the shell,
