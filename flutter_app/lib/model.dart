@@ -2766,7 +2766,7 @@ class ChordsModel extends ChangeNotifier {
     _save('tuner_instrument', inst.id);
     _save('tuner_preset', tunerPreset.id);
     notifyListeners();
-    if (tunerListening) {
+    if (_tunerRestartable) {
       unawaited(_restartTuner());
     }
   }
@@ -2784,7 +2784,7 @@ class ChordsModel extends ChangeNotifier {
     _save('tuner_instrument', preset.instrument.id);
     _save('tuner_preset', preset.id);
     notifyListeners();
-    if (tunerListening) {
+    if (_tunerRestartable) {
       unawaited(_restartTuner());
     }
   }
@@ -2796,13 +2796,20 @@ class ChordsModel extends ChangeNotifier {
     _tunerStabilizer.reset();
     _save('tuner_a4_hz', clamped);
     notifyListeners();
-    if (tunerListening) {
+    if (_tunerRestartable) {
       // restart live tuner with the new concert pitch
       unawaited(_restartTuner());
     }
   }
 
+  /// A setting change restarts the tuner only while it listens and no stop is on its way: a
+  /// value changed while a stop waits for the engine is only stored (it applies at the next
+  /// start), so the microphone never reopens after Stop. During a restart's own stop the
+  /// restart already on its way starts with the newest values.
+  bool get _tunerRestartable => tunerListening && !tunerStopping;
+
   Future<void> _restartTuner() async {
+    if (!_tunerRestartable) return;
     // stopTuner() moves the session on by one: any other stop (Stop listening, leaving the
     // page, hiding the window) moves it further, and then the microphone stays closed
     final expected = _tunerSessionSeq + 1;
@@ -2820,7 +2827,7 @@ class ChordsModel extends ChangeNotifier {
     tunerChromatic = false;
     _tunerStabilizer.reset();
     notifyListeners();
-    if (wasChromatic && tunerListening) {
+    if (wasChromatic && _tunerRestartable) {
       unawaited(_restartTuner());
     }
   }
@@ -2831,7 +2838,7 @@ class ChordsModel extends ChangeNotifier {
     if (enabled) tunerLockedString = null;
     _tunerStabilizer.reset();
     notifyListeners();
-    if (tunerListening) {
+    if (_tunerRestartable) {
       unawaited(_restartTuner());
     }
   }
@@ -2880,10 +2887,7 @@ class ChordsModel extends ChangeNotifier {
       if (_disposed || seq != _tunerSessionSeq) {
         // Only send a fallback stop if no newer tuner session is active/starting; otherwise
         // stopTuner() already ordered its stop before the newer start in the engine's FIFO queue.
-        if (!tunerListening && !tunerBusy) {
-          final e = _engine;
-          if (e != null) unawaited(_confirmTunerStop(e));
-        }
+        if (!tunerListening && !tunerBusy) unawaited(_beginTunerStop());
         return;
       }
       tunerListening = true;
@@ -2917,18 +2921,17 @@ class ChordsModel extends ChangeNotifier {
   /// True from sending tuner_start until a tuner_stop was sent: the microphone may be open.
   bool _tunerMayRun = false;
 
-  /// The stop after a start of the current session that failed: confirmed like every stop
-  /// ([_confirmTunerStop]) while the start still counts as busy.
-  Future<void> _stopAfterFailedStart() async {
-    final e = _engine;
-    if (e == null) return;
-    _tunerMayRun = false;
-    await _confirmTunerStop(e);
-  }
+  /// The stop after a start of the current session that failed: the shared stop
+  /// ([_beginTunerStop]), so a stopTuner() meanwhile joins it instead of sending a second
+  /// `tuner_stop`; the start counts as busy until the engine confirmed it (or was ended).
+  Future<void> _stopAfterFailedStart() => _beginTunerStop();
 
   /// `tuner_stop` until the engine confirms the microphone is closed (it answers only then). A
   /// stop that fails or is not answered in time ([defaultTunerStopTimeout]) never leaves the
-  /// microphone open: the engine process is ended, and the microphone closes with it.
+  /// microphone open: the engine process is ended, and the microphone closes with it. Any answer
+  /// counts, also `stopped: false`: the engine reads its commands one after the other and joins
+  /// the microphone thread inside `tuner_stop` (engine/src/engine.rs `stop_tuner`), so no answer
+  /// comes while the microphone is still open.
   Future<void> _confirmTunerStop(EngineBackend eng) async {
     try {
       await eng.tunerStop();
@@ -2973,6 +2976,13 @@ class ChordsModel extends ChangeNotifier {
     final wasActive = tunerListening || tunerBusy || _tunerMayRun;
     _tunerSessionSeq++;
     if (!wasActive) return;
+    await _beginTunerStop();
+  }
+
+  /// The one stop on its way ([_tunerStopTask]): every stop (Stop, leaving the page, hiding the
+  /// window, a restart, the stop after a failed or stale start) starts it or joins it. Until it
+  /// ends the tuner is busy and stopping: no start, no readings, no restart.
+  Future<void> _beginTunerStop() {
     var task = _tunerStopTask;
     if (task == null) {
       _tunerMayRun = false;
@@ -2985,7 +2995,7 @@ class ChordsModel extends ChangeNotifier {
       _tunerStopTask = task = done.future;
       unawaited(_runTunerStop(_engine, done));
     }
-    await task;
+    return task;
   }
 
   Future<void> _runTunerStop(EngineBackend? eng, Completer<void> done) async {

@@ -3,6 +3,7 @@
 //   not answered ends the engine process (the microphone closes with it) before the state clears;
 // - live rhythm updates are coalesced: one request in flight, one pending set, latest values.
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/model.dart';
 
 import 'helpers.dart';
@@ -87,6 +88,61 @@ void main() {
       expect(m.tunerBusy, isFalse);
       expect(m.tunerListening, isFalse);
     });
+  });
+
+  test('agy r1: a tuner setting changed while a stop is pending never reopens the microphone', () async {
+    final engine = TestEngine();
+    final m = ChordsModel(testServices(engine: engine).services);
+    addTearDown(m.dispose);
+    await m.startTuner();
+    expect(m.tunerListening, isTrue);
+    engine.tunerStopDelay = const Duration(milliseconds: 200);
+    final stop = m.stopTuner();
+    expect(m.tunerStopping, isTrue);
+    // every setter that restarts a live tuner, while the stop waits for the engine
+    m.setTunerA4Hz(442);
+    m.setTunerChromatic(true);
+    m.setTunerLockedString(0);
+    m.setTunerPreset(m.tunerPreset);
+    m.setTunerInstrument(TunerInstrument.values.firstWhere((i) => i != m.tunerInstrument));
+    await stop;
+    await _settle(400);
+    expect(engine.calls.where((c) => c.startsWith('tuner_start')), hasLength(1), reason: 'no restart after Stop');
+    expect(engine.tuning, isFalse);
+    expect(m.tunerListening, isFalse);
+    expect(m.tunerA4Hz, 442, reason: 'the value is kept for the next start');
+    // a setting changed during a restart's own stop still restarts once, with the new value
+    await m.startTuner();
+    engine.calls.clear();
+    m.setTunerA4Hz(440);
+    await _settle(50);
+    expect(m.tunerStopping, isTrue);
+    m.setTunerA4Hz(441);
+    await _settle(400);
+    expect(engine.calls.where((c) => c.startsWith('tuner_start')), ['tuner_start 441.0']);
+    expect(m.tunerListening, isTrue);
+    expect(engine.tuning, isTrue);
+  });
+
+  test('agy r1: a stop during the stop after a failed start joins it (one tuner_stop, off only once confirmed)', () async {
+    final engine = TestEngine()
+      ..tunerStartTimesOut = true
+      ..tunerStopDelay = const Duration(milliseconds: 250);
+    final m = ChordsModel(testServices(engine: engine).services);
+    addTearDown(m.dispose);
+    final start = m.startTuner();
+    await _settle(60);
+    expect(engine.calls.where((c) => c == 'tuner_stop'), hasLength(1));
+    expect(m.tunerStopping, isTrue, reason: 'the failed start\'s stop is the shared stop');
+    final stop = m.stopTuner();
+    await _settle(60);
+    expect(engine.calls.where((c) => c == 'tuner_stop'), hasLength(1), reason: 'the later stop joins it');
+    expect(m.tunerBusy, isTrue);
+    expect(engine.tuning, isTrue, reason: 'not confirmed yet');
+    await Future.wait([start, stop]);
+    expect(engine.tuning, isFalse);
+    expect(m.tunerBusy, isFalse);
+    expect(m.tunerStopping, isFalse);
   });
 
   test('live rhythm updates: one request in flight, one pending set, the latest values', () async {

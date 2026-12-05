@@ -13,7 +13,11 @@ could accumulate):
   ends the engine process (`KillableEngine.killProcess`, SIGKILL; the microphone closes with it)
   before the state clears, with the notice "The audio engine stopped." The stop after a failed
   start is confirmed the same way while the start stays busy; a second stop waits for the first;
-  a start is refused and readings are ignored while a stop is on its way.
+  a start is refused and readings are ignored while a stop is on its way. Every stop (also the one
+  after a failed or overtaken start) is the one shared stop (`_beginTunerStop`), so a later stop
+  joins it instead of sending a second `tuner_stop`. A tuner setting changed while a stop is on its
+  way (instrument, tuning, A4, string lock, Chromatic) is only stored and never restarts the
+  microphone (`_tunerRestartable`); it applies at the next start.
 - **Bounded DNS lookups for rhythm downloads** (`packages/maprisma_chords_core/lib/src/rhythm.dart`
   `_boundedLookup`): at most 2 lookups at once in the whole app, across every download, dialog and
   redirect hop (`maxRhythmDnsLookups`); a timed-out lookup keeps its place until the lookup has
