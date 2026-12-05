@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.14" date="2026-12-05">
+      <description>
+        <p>Stopping the microphone tuner now waits until the audio engine confirms the microphone is closed; if it does not answer within 5 seconds, the engine is ended so the microphone always closes. Rhythm downloads run at most two DNS lookups at once, and fast tempo or swing changes while the rhythm plays no longer queue up requests.</p>
+      </description>
+    </release>
     <release version="1.7.13" date="2026-12-05">
       <description>
         <p>Ask AI reaches a model server (llama-server, Ollama, LM Studio) only at 127.0.0.1 and its port, the address the send notice names; it never falls back to another address on the same port.</p>

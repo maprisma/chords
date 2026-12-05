@@ -3185,7 +3185,7 @@ Future<InternetAddress> _validateDownloadUri(Uri uri, {required bool allowLoopba
     addrs = [literal];
   } else {
     try {
-      addrs = await InternetAddress.lookup(host).timeout(const Duration(seconds: 5));
+      addrs = await _boundedLookup(host, const Duration(seconds: 5));
     } on SocketException catch (e) {
       throw RhythmError('network', 'Could not resolve "$host": ${e.message}');
     } on TimeoutException {
@@ -3208,6 +3208,37 @@ Future<InternetAddress> _validateDownloadUri(Uri uri, {required bool allowLoopba
     throw RhythmError('invalid_url', 'Plain HTTP is only allowed for loopback addresses in tests');
   }
   return addrs.first;
+}
+
+/// `InternetAddress.lookup` cannot be cancelled: a lookup past its deadline keeps its resolver
+/// thread until the system resolver gives up. At most this many lookups run at once in the app
+/// (every rhythm download, URL dialog and redirect hop together); one that timed out keeps its
+/// place until the lookup has really ended, and a lookup that finds no free place fails at once
+/// with `RhythmError('busy')` without resolving anything.
+const maxRhythmDnsLookups = 2;
+
+var _rhythmDnsLookups = 0;
+
+/// Tests only: the lookup rhythm downloads resolve host names with (null: `InternetAddress.lookup`).
+Future<List<InternetAddress>> Function(String host)? debugRhythmDnsLookup;
+
+/// [host]'s addresses within [timeout], holding one of the [maxRhythmDnsLookups] places until the
+/// lookup itself ends (also after a timeout).
+Future<List<InternetAddress>> _boundedLookup(String host, Duration timeout) {
+  if (_rhythmDnsLookups >= maxRhythmDnsLookups) {
+    throw RhythmError('busy', 'Too many DNS lookups are still running; try again in a moment');
+  }
+  _rhythmDnsLookups++;
+  final Future<List<InternetAddress>> lookup;
+  try {
+    lookup = (debugRhythmDnsLookup ?? InternetAddress.lookup)(host);
+  } on Object {
+    _rhythmDnsLookups--; // no lookup started: the place was never used
+    rethrow;
+  }
+  // only now is the place free again: the lookup has really ended
+  lookup.whenComplete(() => _rhythmDnsLookups--).ignore();
+  return lookup.timeout(timeout);
 }
 
 /// Opens the connection to the [pinned] address checked by [_validateDownloadUri]; for

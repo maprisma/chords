@@ -694,6 +694,20 @@ abstract interface class EngineBackend {
   Future<void> dispose();
 }
 
+/// How long the engine has to confirm a `tuner_stop` (it answers only once the microphone is
+/// closed); past it the window ends the engine process ([KillableEngine.killProcess]) instead of
+/// waiting longer.
+const defaultTunerStopTimeout = Duration(seconds: 5);
+
+/// An engine backend whose process can be ended at once: what it held open (the microphone, the
+/// sound output) closes with it. For a `tuner_stop` the engine did not confirm.
+abstract interface class KillableEngine {
+  /// Ends the running engine process (SIGKILL) and waits up to [wait] for it, without disposing
+  /// the client: its pending requests fail, [EngineExitedEvent] follows, and the next request
+  /// starts a new engine. True when no engine process runs any more.
+  Future<bool> killProcess({Duration wait = const Duration(seconds: 2)});
+}
+
 /// Subprocess client speaking the JSON-lines protocol to `maprisma-chords-engine`.
 ///
 /// Protocol summary:
@@ -701,7 +715,7 @@ abstract interface class EngineBackend {
 /// - Replies: `{"id": N, "ok": true, ...}` or `{"id": N, "ok": false, "error": {"code": "...", "message": "..."}}`
 /// - Events: `{"event": "progress", "stage": "download|decode|analyse", "fraction": 0.5}`
 ///   or `{"event": "position", "t": 12.3, "playing": true}`
-final class EngineClient implements EngineBackend {
+final class EngineClient implements EngineBackend, KillableEngine {
   EngineClient({
     this.executable = 'maprisma-chords-engine',
     this.arguments = const [],
@@ -711,6 +725,7 @@ final class EngineClient implements EngineBackend {
     this.loadTimeout = const Duration(seconds: 120),
     this.analyseTimeout = const Duration(seconds: 240),
     this.searchTimeout = const Duration(seconds: 25),
+    this.tunerStopTimeout = defaultTunerStopTimeout,
     this.maxLineChars = 4 * 1024 * 1024,
   });
 
@@ -731,6 +746,9 @@ final class EngineClient implements EngineBackend {
 
   /// `youtube_search` (no job slot: a timeout sends no `cancel`).
   final Duration searchTimeout;
+
+  /// `tuner_stop`: the engine answers once the microphone is closed ([defaultTunerStopTimeout]).
+  final Duration tunerStopTimeout;
   final int maxLineChars;
 
   /// The pending long requests' watchdogs (they see every progress event).
@@ -750,7 +768,11 @@ final class EngineClient implements EngineBackend {
   StreamSubscription<List<int>>? _stderrSub;
   final _events = StreamController<EngineEvent>.broadcast();
   final _pending = <int, Completer<Map<String, Object?>>>{};
-  late final _splitter = BoundedLineSplitter(maxLineChars: maxLineChars, onLine: _onLine);
+  late final _splitter = BoundedLineSplitter(maxLineChars: maxLineChars, onLine: _collectLine);
+
+  /// The lines of the stdout chunk being read, parsed, on their way to [_dispatch] (see
+  /// [_onStdoutChunk]).
+  final _inbox = <Map<String, Object?>>[];
 
   /// Characters of an unfinished stdout line held right now (at most [maxLineChars]).
   int get bufferedStdoutChars => _splitter.bufferedLength;
@@ -816,11 +838,12 @@ final class EngineClient implements EngineBackend {
     _stderrSub = proc.stderr.listen((_) {}, onError: (_) {});
 
     _splitter.reset();
+    _inbox.clear();
 
     _stdoutSub = proc.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .listen(
-          _splitter.add,
+          _onStdoutChunk,
           onError: (_) {},
           onDone: _onStdoutClosed,
         );
@@ -840,17 +863,55 @@ final class EngineClient implements EngineBackend {
     );
   }
 
-  void _onLine(String line) {
-    if (line.isEmpty || line.length > maxLineChars) return;
+  /// One piece of the engine's stdout: its lines are collected ([_collectLine]) and handed on in
+  /// one drain ([_drainInbox]), in order, with a `rhythm_tick` that directly follows another tick
+  /// replacing it (the latest position wins). A window that was busy for a while therefore gets
+  /// one tick per run of ticks, not a queue of 30-60 Hz events piling up behind it; replies and
+  /// all other events are never dropped or reordered. The pipe is read a chunk at a time as the
+  /// window gets to it; what the engine writes meanwhile waits in the pipe (its writes block).
+  void _onStdoutChunk(String chunk) {
+    _splitter.add(chunk);
+    _drainInbox();
+  }
+
+  void _collectLine(String line) {
+    final map = _parseLine(line);
+    if (map == null) return;
+    if (_isRhythmTick(map) && _inbox.isNotEmpty && _isRhythmTick(_inbox.last)) {
+      _inbox[_inbox.length - 1] = map;
+    } else {
+      _inbox.add(map);
+    }
+  }
+
+  static bool _isRhythmTick(Map<String, Object?> map) => map['event'] == 'rhythm_tick';
+
+  void _drainInbox() {
+    if (_inbox.isEmpty) return;
+    final items = List<Map<String, Object?>>.of(_inbox);
+    _inbox.clear();
+    for (final map in items) {
+      try {
+        _dispatch(map);
+      } on Object {
+        // one bad line must not drop the ones after it
+      }
+    }
+  }
+
+  Map<String, Object?>? _parseLine(String line) {
+    if (line.isEmpty || line.length > maxLineChars) return null;
     Object? decoded;
     try {
       decoded = jsonDecode(line);
     } on FormatException {
-      return;
+      return null;
     }
-    if (decoded is! Map) return;
-    final map = Map<String, Object?>.from(decoded);
+    if (decoded is! Map) return null;
+    return Map<String, Object?>.from(decoded);
+  }
 
+  void _dispatch(Map<String, Object?> map) {
     if (map.containsKey('event')) {
       _handleEvent(map);
       return;
@@ -1025,6 +1086,7 @@ final class EngineClient implements EngineBackend {
 
   void _onStdoutClosed() {
     _splitter.close();
+    _drainInbox();
     if (!_disposed && _pending.isNotEmpty) {
       _failAllPending(
         EngineError('process_exited', 'Engine closed stdout unexpectedly'),
@@ -1372,9 +1434,11 @@ final class EngineClient implements EngineBackend {
     await _request('tuner_start', params);
   }
 
+  /// Answered by the engine once the microphone is closed; fails with `timeout` after
+  /// [tunerStopTimeout] (the caller then ends the engine: [killProcess]).
   @override
   Future<void> tunerStop() async {
-    await _request('tuner_stop');
+    await _request('tuner_stop', const {}, tunerStopTimeout);
   }
 
   @override
@@ -1551,6 +1615,19 @@ final class EngineClient implements EngineBackend {
       // process may already exit before replying; an engine that is still running after an
       // unanswered quit did not quit: a later exit must be reported again
       if (e.code != 'process_exited' && _process != null) _quitting = false;
+    }
+  }
+
+  @override
+  Future<bool> killProcess({Duration wait = const Duration(seconds: 2)}) async {
+    final proc = _process;
+    if (proc == null) return true;
+    proc.kill(ProcessSignal.sigkill);
+    try {
+      await proc.exitCode.timeout(wait);
+      return true;
+    } on TimeoutException {
+      return false;
     }
   }
 

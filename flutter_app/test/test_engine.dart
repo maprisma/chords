@@ -7,7 +7,7 @@ import 'dart:io';
 import 'package:maprisma_chords/core_bridge.dart';
 import 'package:path/path.dart' as p;
 
-class TestEngine implements EngineBackend {
+class TestEngine implements EngineBackend, KillableEngine {
   TestEngine({AnalysisResult? analysis, this.melodyResult, this.bandResult, this.duration = 32, this.title = 'Fake song', this.tick = const Duration(milliseconds: 30), this.failLoad, this.failMelody, this.loadSteps = 3, this.stepTime = const Duration(milliseconds: 20)})
       : analysis = analysis ?? demoAnalysis();
 
@@ -89,6 +89,17 @@ class TestEngine implements EngineBackend {
 
   /// tuner_stop takes this long to answer (the microphone thread is joined).
   Duration tunerStopDelay = Duration.zero;
+
+  /// tuner_stop fails with this error code (e.g. 'timeout': the engine did not confirm in time);
+  /// the microphone stays open in the engine until the process is ended.
+  String? failTunerStop;
+
+  /// killProcess() calls (the engine process was ended at once).
+  int kills = 0;
+
+  /// rhythm_update takes this long to answer (a slow engine); the bpm each request carried.
+  Duration rhythmUpdateDelay = Duration.zero;
+  final rhythmUpdateBpms = <double?>[];
 
   /// stop_tone takes this long to answer.
   Duration stopToneDelay = Duration.zero;
@@ -399,7 +410,16 @@ class TestEngine implements EngineBackend {
   Future<void> tunerStop() async {
     calls.add('tuner_stop');
     if (tunerStopDelay > Duration.zero) await Future<void>.delayed(tunerStopDelay);
+    if (failTunerStop != null) throw EngineError(failTunerStop!, 'tuner_stop failed');
     tuning = false;
+  }
+
+  @override
+  Future<bool> killProcess({Duration wait = const Duration(seconds: 2)}) async {
+    calls.add('kill');
+    kills++;
+    die(-9);
+    return true;
   }
 
   @override
@@ -459,6 +479,8 @@ class TestEngine implements EngineBackend {
     String? kit,
   }) async {
     calls.add('rhythm_update');
+    rhythmUpdateBpms.add(bpm);
+    if (rhythmUpdateDelay > Duration.zero) await Future<void>.delayed(rhythmUpdateDelay);
     if (bpm != null) rhythmBpm = bpm;
     if (kit != null) {
       lastRhythmKit = kit;

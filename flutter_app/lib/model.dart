@@ -605,7 +605,7 @@ class ChordsModel extends ChangeNotifier {
       case CaptureStoppedEvent():
         if (job?.listening == true) unawaited(stopListening());
       case TunerEvent():
-        if (tunerListening) {
+        if (tunerListening && !tunerStopping) {
           tunerEvent = e;
           if (tunerSuppressMic) {
             _tunerStabilizer.reset();
@@ -645,7 +645,8 @@ class ChordsModel extends ChangeNotifier {
         if (tunerListening || tunerBusy || tunerPlayingString != null) {
           _tunerSessionSeq++;
           tunerListening = false;
-          tunerBusy = false;
+          // a stop still on its way clears the rest itself (and keeps a new start out until then)
+          tunerBusy = tunerStopping;
           tunerEvent = null;
           _tunerStabilizer.reset();
           tunerPlayingString = null;
@@ -2715,6 +2716,10 @@ class ChordsModel extends ChangeNotifier {
   late int tunerA4Hz;
   bool tunerListening = false;
   bool tunerBusy = false;
+
+  /// A `tuner_stop` waits for the engine's confirmation (the tuner still shows as on and busy).
+  bool tunerStopping = false;
+  Future<void>? _tunerStopTask;
   TunerEvent? tunerEvent;
   final TunerStabilizer _tunerStabilizer = TunerStabilizer();
   String? tunerError;
@@ -2851,7 +2856,7 @@ class ChordsModel extends ChangeNotifier {
   }
 
   Future<void> startTuner() async {
-    if (tunerListening || tunerBusy || _disposed) return;
+    if (tunerListening || tunerBusy || tunerStopping || _disposed) return;
     final seq = ++_tunerSessionSeq;
     tunerBusy = true;
     tunerError = null;
@@ -2876,7 +2881,8 @@ class ChordsModel extends ChangeNotifier {
         // Only send a fallback stop if no newer tuner session is active/starting; otherwise
         // stopTuner() already ordered its stop before the newer start in the engine's FIFO queue.
         if (!tunerListening && !tunerBusy) {
-          unawaited(_engine?.tunerStop().catchError((_) {}));
+          final e = _engine;
+          if (e != null) unawaited(_confirmTunerStop(e));
         }
         return;
       }
@@ -2885,10 +2891,12 @@ class ChordsModel extends ChangeNotifier {
       _tunerStabilizer.reset();
     } on EngineError catch (e) {
       if (_disposed || seq != _tunerSessionSeq) return;
-      tunerListening = false;
       // a timeout (or any other failure) may leave the microphone opening in the engine:
-      // the engine handles requests in order, so this stop closes it once the start is done
-      _sendTunerStopFallback();
+      // the engine handles requests in order, so this stop closes it once the start is done;
+      // the start stays busy until the engine confirmed it (or was ended)
+      await _stopAfterFailedStart();
+      if (_disposed || seq != _tunerSessionSeq) return;
+      tunerListening = false;
       tunerError = switch (e.code) {
         'no_audio_device' => tr('No microphone was found (PipeWire is needed). You can still tune by ear with the reference tones.'),
         'busy' => tr('Another audio recording is running right now.'),
@@ -2896,8 +2904,9 @@ class ChordsModel extends ChangeNotifier {
       };
     } on Object {
       if (_disposed || seq != _tunerSessionSeq) return;
+      await _stopAfterFailedStart();
+      if (_disposed || seq != _tunerSessionSeq) return;
       tunerListening = false;
-      _sendTunerStopFallback();
       tunerError = tr('Could not start the microphone tuner.');
     } finally {
       if (seq == _tunerSessionSeq) tunerBusy = false;
@@ -2908,27 +2917,91 @@ class ChordsModel extends ChangeNotifier {
   /// True from sending tuner_start until a tuner_stop was sent: the microphone may be open.
   bool _tunerMayRun = false;
 
-  void _sendTunerStopFallback() {
+  /// The stop after a start of the current session that failed: confirmed like every stop
+  /// ([_confirmTunerStop]) while the start still counts as busy.
+  Future<void> _stopAfterFailedStart() async {
     final e = _engine;
     if (e == null) return;
     _tunerMayRun = false;
-    unawaited(e.tunerStop().catchError((_) {}));
+    await _confirmTunerStop(e);
   }
 
-  Future<void> stopTuner() async {
-    final wasActive = tunerListening || tunerBusy;
-    _tunerSessionSeq++;
-    if (!wasActive && !_tunerMayRun) return;
-    tunerListening = false;
-    tunerBusy = false;
-    tunerEvent = null;
-    _tunerStabilizer.reset();
-    _tunerMayRun = false;
-    if (wasActive && !_disposed) notifyListeners();
+  /// `tuner_stop` until the engine confirms the microphone is closed (it answers only then). A
+  /// stop that fails or is not answered in time ([defaultTunerStopTimeout]) never leaves the
+  /// microphone open: the engine process is ended, and the microphone closes with it.
+  Future<void> _confirmTunerStop(EngineBackend eng) async {
     try {
-      await _engine?.tunerStop();
+      await eng.tunerStop();
     } on Object {
-      // engine may already be stopped
+      await _endEngineForTuner(eng);
+    }
+  }
+
+  /// Ends [eng]'s process at once ([KillableEngine.killProcess]); an engine without it, or a
+  /// process that would not end, is disposed and dropped (the next request starts a new engine),
+  /// and the window is told the engine is gone.
+  Future<void> _endEngineForTuner(EngineBackend eng) async {
+    var killed = false;
+    if (eng is KillableEngine) {
+      try {
+        killed = await (eng as KillableEngine).killProcess();
+      } on Object {
+        // disposing follows
+      }
+    }
+    if (!killed) {
+      try {
+        await eng.dispose();
+      } on Object {
+        // gone either way
+      }
+      if (identical(_engine, eng)) {
+        unawaited(_engineEvents?.cancel());
+        _engineEvents = null;
+        _engine = null;
+        if (!_disposed) _engineEvent(const EngineExitedEvent(-9));
+      }
+    }
+    if (!_disposed) notice(tr('The audio engine stopped.'));
+  }
+
+  /// Stops the microphone tuner. The tuner stays on ([tunerListening]) and busy ([tunerStopping])
+  /// until the engine confirmed the stop — or, when it does not, until the engine process was
+  /// ended: the window never says "off" while the microphone may be open. A second stop while one
+  /// is on its way waits for that one.
+  Future<void> stopTuner() async {
+    final wasActive = tunerListening || tunerBusy || _tunerMayRun;
+    _tunerSessionSeq++;
+    if (!wasActive) return;
+    var task = _tunerStopTask;
+    if (task == null) {
+      _tunerMayRun = false;
+      tunerStopping = true;
+      tunerBusy = true;
+      tunerEvent = null;
+      _tunerStabilizer.reset();
+      if (!_disposed) notifyListeners();
+      final done = Completer<void>();
+      _tunerStopTask = task = done.future;
+      unawaited(_runTunerStop(_engine, done));
+    }
+    await task;
+  }
+
+  Future<void> _runTunerStop(EngineBackend? eng, Completer<void> done) async {
+    try {
+      if (eng != null) await _confirmTunerStop(eng);
+    } on Object {
+      // _confirmTunerStop ended the engine already; the state clears below
+    } finally {
+      _tunerStopTask = null;
+      tunerStopping = false;
+      tunerListening = false;
+      tunerBusy = false;
+      tunerEvent = null;
+      _tunerStabilizer.reset();
+      if (!_disposed) notifyListeners();
+      done.complete();
     }
   }
 
@@ -3231,6 +3304,16 @@ class ChordsModel extends ChangeNotifier {
 
   Future<void> stopRhythmSession() => stopRhythm();
 
+  /// Coalesced live updates ([_pushRhythmUpdate]): the parts still to send, and whether the one
+  /// runner that sends them is at work.
+  final Set<_RhythmPart> _rhythmPushPending = {};
+  bool _rhythmPushRunning = false;
+
+  /// Coalesced `rhythm_update`: the asked parts join one pending set, and a single runner sends
+  /// them one request at a time, each built from the state at send time (latest values win). A
+  /// slider dragged while the engine is slow leaves at most one request in flight and one pending
+  /// set, never a pile of requests. A call while the runner is busy returns at once (the runner
+  /// sends its parts next).
   Future<void> _pushRhythmUpdate({
     bool full = false,
     bool includeBpm = false,
@@ -3241,8 +3324,42 @@ class ChordsModel extends ChangeNotifier {
     bool includeRamp = false,
     bool includeKit = false,
   }) async {
+    for (final (part, on) in [
+      (_RhythmPart.full, full),
+      (_RhythmPart.bpm, includeBpm),
+      (_RhythmPart.swing, includeSwing),
+      (_RhythmPart.steps, includeSteps),
+      (_RhythmPart.mutes, includeMutes),
+      (_RhythmPart.chord, includeChord),
+      (_RhythmPart.ramp, includeRamp),
+      (_RhythmPart.kit, includeKit),
+    ]) {
+      if (on) _rhythmPushPending.add(part);
+    }
+    if (_rhythmPushRunning) return;
+    _rhythmPushRunning = true;
+    try {
+      while (_rhythmPushPending.isNotEmpty && !_disposed) {
+        final parts = Set<_RhythmPart>.of(_rhythmPushPending);
+        _rhythmPushPending.clear();
+        await _sendRhythmUpdate(parts);
+      }
+    } finally {
+      _rhythmPushRunning = false;
+    }
+  }
+
+  Future<void> _sendRhythmUpdate(Set<_RhythmPart> parts) async {
     if (!rhythmPlaying || _disposed) return;
     final p = activeRhythm;
+    final full = parts.contains(_RhythmPart.full);
+    final includeBpm = parts.contains(_RhythmPart.bpm);
+    final includeSwing = parts.contains(_RhythmPart.swing);
+    final includeSteps = parts.contains(_RhythmPart.steps);
+    final includeMutes = parts.contains(_RhythmPart.mutes);
+    final includeChord = parts.contains(_RhythmPart.chord);
+    final includeRamp = parts.contains(_RhythmPart.ramp);
+    final includeKit = parts.contains(_RhythmPart.kit);
     try {
       final rampPayload = _rhythmRampPayload;
       final ok = await engine.rhythmUpdate(
@@ -4640,3 +4757,6 @@ class CoachContext {
     );
   }
 }
+
+/// The parts of a live `rhythm_update` ([ChordsModel._pushRhythmUpdate]).
+enum _RhythmPart { full, bpm, swing, steps, mutes, chord, ramp, kit }

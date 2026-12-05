@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.7.14 (2026-12-05)
+
+Port of the Chords plugin 1.4.16 (marketplace review #16363: a failed tuner stop could leave the
+microphone open after the window cleared its state; timed-out DNS work and rhythm IPC callbacks
+could accumulate):
+
+- **A tuner stop waits for the engine** (`flutter_app/lib/model.dart` `stopTuner`,
+  `_confirmTunerStop`, `_endEngineForTuner`): the tuner stays on and busy (`tunerStopping`) until
+  the engine answers `tuner_stop`, which it does only once the microphone is closed. A stop that
+  fails or gets no answer within 5 s (`EngineClient.tunerStopTimeout`, `defaultTunerStopTimeout`)
+  ends the engine process (`KillableEngine.killProcess`, SIGKILL; the microphone closes with it)
+  before the state clears, with the notice "The audio engine stopped." The stop after a failed
+  start is confirmed the same way while the start stays busy; a second stop waits for the first;
+  a start is refused and readings are ignored while a stop is on its way.
+- **Bounded DNS lookups for rhythm downloads** (`packages/maprisma_chords_core/lib/src/rhythm.dart`
+  `_boundedLookup`): at most 2 lookups at once in the whole app, across every download, dialog and
+  redirect hop (`maxRhythmDnsLookups`); a timed-out lookup keeps its place until the lookup has
+  really ended; with no free place the download fails at once (`RhythmError('busy')`) without a
+  lookup.
+- **Coalesced engine lines and rhythm updates** (`engine.dart` `EngineClient._onStdoutChunk`;
+  `model.dart` `_pushRhythmUpdate`): the lines of each stdout chunk are handed on in one drain, in
+  order, and a `rhythm_tick` that directly follows another tick replaces it (latest wins). Live
+  rhythm edits (tempo, swing, mutes, steps, kit …) keep one `rhythm_update` in flight and one
+  pending set of parts, sent from the latest values.
+- Tests: `packages/maprisma_chords_core/test/review_1714_test.dart`,
+  `flutter_app/test/review_1714_test.dart`.
+
 ## 1.7.13 (2026-12-05)
 
 Port of the Chords plugin 1.4.15 (the #16741 marketplace review of the shared plugin library: an
