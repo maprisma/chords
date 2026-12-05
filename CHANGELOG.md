@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.15 (2026-12-05)
+
+- **maprisma-kit v0.3.5** (`852cb6d`): the shipped AI helpers catalog gives GitHub Copilot
+  `--deny-tool=read` and `--disable-builtin-mcps` (github-mcp-server, githubiq) as well, the same
+  argv as the Chords plugin's shared library (plugin_ai d4da9b8), so Copilot is denied the shell,
+  file reads and writes, the web, its memory and its built-in GitHub MCP servers. The catalog is
+  version 7, so an installed `helpers.json` of Maprisma 2.2.5 or older (version 6, without the two
+  flags) is not used in its place.
+- New text in all 8 catalogs: "Shell, file reads and writes, web, memory and its GitHub MCP server
+  denied." (the Chords plugin's Copilot note, generated from these catalogs by its
+  `tools/gen_translations.py`).
+- Tests: `packages/maprisma_chords_core/test/kit_035_copilot_test.dart`.
+
 ## 1.7.14 (2026-12-05)
 
 Port of the Chords plugin 1.4.16 (marketplace review #16363: a failed tuner stop could leave the

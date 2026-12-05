@@ -97,5 +97,6 @@
   "{0} Beat": "{0} Beat",
   "{0} presets": "{0} presets",
   "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 {1} (in a terminal) and try again.": "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 {1} (in a terminal) and try again.",
-  "not a private folder of yours": "not a private folder of yours"
+  "not a private folder of yours": "not a private folder of yours",
+  "Shell, file reads and writes, web, memory and its GitHub MCP server denied.": "Shell, file reads and writes, web, memory and its GitHub MCP server denied."
 }
