@@ -278,7 +278,12 @@ Helper? helperFor(String id) {
 // and a forwarding warning before every send. AI agents (Claude Code, Codex, pi, Hermes and every
 // other CLI) run as they are set up; pi and Hermes show their default model in their label only.
 
-const localHosts = {'127.0.0.1', 'localhost', '::1'};
+// The one address every model server is reached at (1.7.13, #16741 review of the shared plugin
+// library): discovery, the address the send notice names and every request all mean
+// 127.0.0.1:<port>, over IPv4 only. No 'localhost' or [::1]: a separate IPv6 listener on the same
+// port would be a recipient the user was not shown.
+const localHost = '127.0.0.1';
+const localHosts = {localHost};
 final _name = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$');
 final _notChat = RegExp(
   r'tts|whisper|embed|rerank|tokenizer|mmproj|clip|vae|diffusion|flux|sdxl|stable-?diffusion|speech|asr|vision-encoder',
@@ -609,7 +614,7 @@ Future<Object?> localJson(
   Socket? socket;
   try {
     final work = () async {
-      socket = await Socket.connect(host, port, timeout: const Duration(seconds: 3));
+      socket = await Socket.connect(InternetAddress.loopbackIPv4, port, timeout: const Duration(seconds: 3));
       socket!.add([...utf8.encode(head), ...data]);
       await for (final chunk in socket!) {
         reply.add(chunk);
@@ -1149,7 +1154,7 @@ final class AskRunner {
     final server = isOllama ? 'Ollama' : (isLmStudio ? 'LM Studio' : 'llama-server');
     if (!_name.hasMatch(model)) throw AskError('unknown $server model');
     final port = debugLocalLlmPort ?? modelServerPort(helperId)!;
-    const host = '127.0.0.1';
+    const host = localHost;
     final trusted = (debugPortIsTrusted ?? portIsTrusted)(port);
     if (trusted == false) throw AskError('port $port is not your model server');
     if (trusted != true) throw AskError('$server is not running');
@@ -1186,7 +1191,7 @@ final class AskRunner {
     final reply = BytesBuilder(copy: false);
     Socket? socket;
     try {
-      socket = _activeSocket = await Socket.connect(host, port, timeout: const Duration(seconds: 5));
+      socket = _activeSocket = await Socket.connect(InternetAddress.loopbackIPv4, port, timeout: const Duration(seconds: 5));
       if (_cancelled) {
         socket.destroy();
         throw AskError('cancelled');

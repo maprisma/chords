@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.13 (2026-12-05)
+
+Port of the Chords plugin 1.4.15 (the #16741 marketplace review of the shared plugin library: an
+IPv4 listener was advertised while a separate IPv6 listener on the same port could be reached):
+
+- **One endpoint per model server** (`packages/maprisma_chords_core/lib/src/ai/ask_ai.dart`):
+  `localHosts` is only `127.0.0.1` (`localHost`; no `localhost`, no `::1`), and every model-server
+  socket (`localJson()`, the chat request) connects to `InternetAddress.loopbackIPv4`, the address
+  the send notice names (`modelServerAddress()`). Tests: `test/endpoint_1713_test.dart` (an
+  IPv6-only listener on the port never receives a request; `::1`, `localhost`, `[::1]` refused).
+
 ## 1.7.12 (2026-12-05)
 
 Port of the Chords plugin 1.4.14 (marketplace review #16363, Medium at `0de85ff`: a coach question

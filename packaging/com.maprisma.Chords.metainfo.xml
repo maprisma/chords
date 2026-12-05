@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.13" date="2026-12-05">
+      <description>
+        <p>Ask AI reaches a model server (llama-server, Ollama, LM Studio) only at 127.0.0.1 and its port, the address the send notice names; it never falls back to another address on the same port.</p>
+      </description>
+    </release>
     <release version="1.7.12" date="2026-12-05">
       <description>
         <p>A coach question on the Ask AI page now lists the open song's details that go along with it (for example title, artist, key, tempo and chords), and only the listed ones are sent. The Sheet's Ask AI menu and the Ask AI page's song card say what Beginner tips and the chord check send: the song's chords, key and tempo, never its title or artist.</p>
