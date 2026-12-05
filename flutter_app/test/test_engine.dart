@@ -97,6 +97,11 @@ class TestEngine implements EngineBackend, KillableEngine {
   /// killProcess() calls (the engine process was ended at once).
   int kills = 0;
 
+  /// killProcess() is not confirmed: false answers false and the process lives on; an error
+  /// object is thrown instead (1.7.15: the window must then keep the tuner on).
+  bool killConfirms = true;
+  Object? killThrows;
+
   /// rhythm_update takes this long to answer (a slow engine); the bpm each request carried.
   Duration rhythmUpdateDelay = Duration.zero;
   final rhythmUpdateBpms = <double?>[];
@@ -418,6 +423,8 @@ class TestEngine implements EngineBackend, KillableEngine {
   Future<bool> killProcess({Duration wait = const Duration(seconds: 2)}) async {
     calls.add('kill');
     kills++;
+    if (killThrows != null) throw killThrows!;
+    if (!killConfirms) return false;
     die(-9);
     return true;
   }

@@ -704,7 +704,8 @@ const defaultTunerStopTimeout = Duration(seconds: 5);
 abstract interface class KillableEngine {
   /// Ends the running engine process (SIGKILL) and waits up to [wait] for it, without disposing
   /// the client: its pending requests fail, [EngineExitedEvent] follows, and the next request
-  /// starts a new engine. True when no engine process runs any more.
+  /// starts a new engine. True only when the process has exited (its exit code is known) or none
+  /// was started; false when it did not end within [wait], and after dispose.
   Future<bool> killProcess({Duration wait = const Duration(seconds: 2)});
 }
 
@@ -1621,7 +1622,9 @@ final class EngineClient implements EngineBackend, KillableEngine {
   @override
   Future<bool> killProcess({Duration wait = const Duration(seconds: 2)}) async {
     final proc = _process;
-    if (proc == null) return true;
+    // no process: it exited (its exit code came) or none was started; after dispose() it was
+    // dropped before it may have ended, so nothing is confirmed then
+    if (proc == null) return !_disposed;
     proc.kill(ProcessSignal.sigkill);
     try {
       await proc.exitCode.timeout(wait);

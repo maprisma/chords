@@ -23,6 +23,7 @@
     <release version="1.7.15" date="2026-12-05">
       <description>
         <p>Ask AI with GitHub Copilot now also denies it file reads and its built-in GitHub MCP servers, besides the shell, file writes, the web and its memory.</p>
+        <p>If the audio engine neither confirms that the microphone tuner stopped nor can be ended, the tuner stays shown as on with an error instead of claiming the microphone is off.</p>
       </description>
     </release>
     <release version="1.7.14" date="2026-12-05">

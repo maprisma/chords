@@ -625,6 +625,7 @@ class ChordsModel extends ChangeNotifier {
       case TunerStoppedEvent():
         // the engine closed the microphone by itself: nothing left to stop
         _tunerMayRun = false;
+        _tunerMicConfirmedClosed();
         if (tunerListening) {
           tunerListening = false;
           tunerEvent = null;
@@ -637,11 +638,13 @@ class ChordsModel extends ChangeNotifier {
       case RhythmStoppedEvent():
         _onRhythmStopped(e);
       case EngineExitedEvent():
-        // nothing to tell the engine: it is gone (a request would start a new one)
+        // nothing to tell the engine: it is gone (a request would start a new one); sent only by
+        // EngineClient once the process has exited (its exit code is known), never synthesized here
         _loaded = null;
         practice?.enginePosition(practice!.position.value, false);
         // the microphone went with the engine: a later stop must not start a new engine
         _tunerMayRun = false;
+        _tunerMicConfirmedClosed();
         if (tunerListening || tunerBusy || tunerPlayingString != null) {
           _tunerSessionSeq++;
           tunerListening = false;
@@ -2806,7 +2809,7 @@ class ChordsModel extends ChangeNotifier {
   /// value changed while a stop waits for the engine is only stored (it applies at the next
   /// start), so the microphone never reopens after Stop. During a restart's own stop the
   /// restart already on its way starts with the newest values.
-  bool get _tunerRestartable => tunerListening && !tunerStopping;
+  bool get _tunerRestartable => tunerListening && !tunerStopping && !_tunerMicStuck;
 
   Future<void> _restartTuner() async {
     if (!_tunerRestartable) return;
@@ -2863,7 +2866,7 @@ class ChordsModel extends ChangeNotifier {
   }
 
   Future<void> startTuner() async {
-    if (tunerListening || tunerBusy || tunerStopping || _disposed) return;
+    if (tunerListening || tunerBusy || tunerStopping || _tunerMicStuck || _disposed) return;
     final seq = ++_tunerSessionSeq;
     tunerBusy = true;
     tunerError = null;
@@ -2899,7 +2902,7 @@ class ChordsModel extends ChangeNotifier {
       // the engine handles requests in order, so this stop closes it once the start is done;
       // the start stays busy until the engine confirmed it (or was ended)
       await _stopAfterFailedStart();
-      if (_disposed || seq != _tunerSessionSeq) return;
+      if (_disposed || seq != _tunerSessionSeq || _tunerMicStuck) return;
       tunerListening = false;
       tunerError = switch (e.code) {
         'no_audio_device' => tr('No microphone was found (PipeWire is needed). You can still tune by ear with the reference tones.'),
@@ -2909,7 +2912,7 @@ class ChordsModel extends ChangeNotifier {
     } on Object {
       if (_disposed || seq != _tunerSessionSeq) return;
       await _stopAfterFailedStart();
-      if (_disposed || seq != _tunerSessionSeq) return;
+      if (_disposed || seq != _tunerSessionSeq || _tunerMicStuck) return;
       tunerListening = false;
       tunerError = tr('Could not start the microphone tuner.');
     } finally {
@@ -2920,6 +2923,11 @@ class ChordsModel extends ChangeNotifier {
 
   /// True from sending tuner_start until a tuner_stop was sent: the microphone may be open.
   bool _tunerMayRun = false;
+
+  /// A `tuner_stop` was not confirmed and the engine process was not confirmed gone: the microphone
+  /// may still be open, so the tuner stays on (with its error) and no start or restart
+  /// goes out until a stop is confirmed, the engine closes it, or the process exits.
+  bool _tunerMicStuck = false;
 
   /// The stop after a start of the current session that failed: the shared stop
   /// ([_beginTunerStop]), so a stopTuner() meanwhile joins it instead of sending a second
@@ -2937,35 +2945,43 @@ class ChordsModel extends ChangeNotifier {
       await eng.tunerStop();
     } on Object {
       await _endEngineForTuner(eng);
+      return;
     }
+    _tunerMicConfirmedClosed(); // the engine confirmed: the microphone is closed
   }
 
-  /// Ends [eng]'s process at once ([KillableEngine.killProcess]); an engine without it, or a
-  /// process that would not end, is disposed and dropped (the next request starts a new engine),
-  /// and the window is told the engine is gone.
+  /// Ends [eng]'s process at once ([KillableEngine.killProcess]). Only a kill that answers true
+  /// (the process has exited, its exit code is known) counts: the microphone closed with it, and
+  /// [EngineClient] sends the real [EngineExitedEvent]. Anything else (false, an error, an engine
+  /// without it) is no confirmation: no exit is synthesized, the engine is kept, and the tuner stays
+  /// on with an error ([_tunerMicStuck]), so the window never says "off" while the
+  /// microphone may be open, and no new start goes out.
   Future<void> _endEngineForTuner(EngineBackend eng) async {
     var killed = false;
     if (eng is KillableEngine) {
       try {
         killed = await (eng as KillableEngine).killProcess();
       } on Object {
-        // disposing follows
+        // not confirmed
       }
     }
-    if (!killed) {
-      try {
-        await eng.dispose();
-      } on Object {
-        // gone either way
-      }
-      if (identical(_engine, eng)) {
-        unawaited(_engineEvents?.cancel());
-        _engineEvents = null;
-        _engine = null;
-        if (!_disposed) _engineEvent(const EngineExitedEvent(-9));
-      }
+    if (_disposed) return;
+    if (killed) {
+      _tunerMicConfirmedClosed();
+      notice(tr('The audio engine stopped.'));
+    } else {
+      _tunerMicStuck = true;
     }
-    if (!_disposed) notice(tr('The audio engine stopped.'));
+  }
+
+  /// A confirmed stop, the engine's own [TunerStoppedEvent], or a real engine exit: the microphone
+  /// is closed, an unconfirmed stop ([_tunerMicStuck]) and its error are over.
+  void _tunerMicConfirmedClosed() {
+    if (!_tunerMicStuck) return;
+    _tunerMicStuck = false;
+    if (tunerError == tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to release it.')) {
+      tunerError = null;
+    }
   }
 
   /// Stops the microphone tuner. The tuner stays on ([tunerListening]) and busy ([tunerStopping])
@@ -3006,7 +3022,13 @@ class ChordsModel extends ChangeNotifier {
     } finally {
       _tunerStopTask = null;
       tunerStopping = false;
-      tunerListening = false;
+      if (_tunerMicStuck) {
+        // not confirmed (_endEngineForTuner): the microphone may be open, the tuner stays on
+        tunerListening = true;
+        tunerError = tr('Could not stop the microphone: the engine did not exit. Close Maprisma Chords to release it.');
+      } else {
+        tunerListening = false;
+      }
       tunerBusy = false;
       tunerEvent = null;
       _tunerStabilizer.reset();
