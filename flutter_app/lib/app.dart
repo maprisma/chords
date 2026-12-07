@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart';
 
@@ -26,8 +27,9 @@ final windowShot = GlobalKey(debugLabel: 'window');
 /// Maprisma Chords' window in the desktop's colours and corners (re-read while it runs),
 /// with the family's Esc, F12, Language, Corners, Appearance and remembered size.
 class ChordsApp extends StatefulWidget {
-  const ChordsApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const []});
+  const ChordsApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.updater});
   final ChordsServices services;
+  final Updater? updater;
 
   /// The start's words (`--page settings`, a file or a YouTube link to import); a second
   /// start's come through the runner's "open".
@@ -47,6 +49,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   late Map<String, dynamic> settings = widget.services.settings.read();
   late Map<String, dynamic> look = widget.look;
   late final ChordsModel model = ChordsModel(widget.services);
+  late final Updater _updater;
+  late final bool _ownsUpdater;
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<ChordsHomeState>();
@@ -88,6 +92,20 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
+    _ownsUpdater = widget.updater == null;
+    _updater = widget.updater ??
+        Updater(
+          UpdateApp(
+            id: 'chords',
+            repo: 'maprisma/chords',
+            assetPrefix: 'Maprisma-Chords',
+            version: '1.7.16',
+          ),
+          language: currentLanguage,
+        );
+    if (_ownsUpdater && widget.relook != null && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_updater.start());
+    }
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     AppWindow.listen(onOpen: _secondStart, onCloseRequest: () async {
@@ -120,6 +138,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     HardwareKeyboard.instance.removeHandler(_f12);
     model.removeListener(_modelChanged);
     model.dispose();
+    if (_ownsUpdater) _updater.dispose();
     _windowSize.dispose();
     _windowPlace.dispose();
     _relook?.cancel();
@@ -366,6 +385,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
         model: model,
         settings: settings,
         onSetting: setSetting,
+        updater: _updater,
       ),
     );
   }

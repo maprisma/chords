@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/voice.dart';
 
 import 'app_look.dart';
@@ -33,6 +34,8 @@ class LibraryPage extends StatefulWidget {
     this.onOpenFile,
     this.onOpenRhythm,
     this.onAskAiRhythm,
+    this.updater,
+    this.onOpenSettings,
   });
   final ChordsModel model;
   final void Function(String key, Object? value) onSetting;
@@ -47,6 +50,8 @@ class LibraryPage extends StatefulWidget {
   final Future<void> Function()? onOpenFile;
   final VoidCallback? onOpenRhythm;
   final VoidCallback? onAskAiRhythm;
+  final Updater? updater;
+  final VoidCallback? onOpenSettings;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -213,6 +218,12 @@ class _LibraryPageState extends State<LibraryPage> {
                   ],
                 ),
               ),
+              if (widget.updater case final updater?)
+                UpdateHeaderButton(
+                  updater: updater,
+                  onOpenSettings: widget.onOpenSettings,
+                  language: currentLanguage,
+                ),
             ],
           ),
         ),

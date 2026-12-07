@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.16 (2026-12-07)
+
+- **maprisma-kit v0.4.0** (`41708f7`): built-in self-update and desktop compatibility hints.
+  - Added `Updater` (`id: chords`, `repo: maprisma/chords`, `assetPrefix: Maprisma-Chords`) in `ChordsAppState`.
+  - Added `UpdateHeaderButton` to the Library header and `UpdateSettingsSection` to Settings.
+
 ## 1.7.15 (2026-12-05)
 
 - **The tuner never says "off" while the microphone may be open** (port of the Chords plugin 1.4.17,

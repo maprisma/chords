@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/settings.dart';
+import 'package:maprisma_ui/update.dart';
 
 import 'app_look.dart';
 import 'chord_diagram.dart';
@@ -15,7 +16,7 @@ import 'theme.dart';
 /// chords (left-handed diagrams, note names), practice (speed range, default speed), export (paper), AI and
 /// About.
 class ChordsSettingsPage extends StatelessWidget {
-  const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack, this.ai, this.model});
+  const ChordsSettingsPage({super.key, required this.settings, required this.onSetting, required this.onBack, this.ai, this.model, this.updater});
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onBack;
@@ -24,6 +25,7 @@ class ChordsSettingsPage extends StatelessWidget {
   /// The window's model: the shared helper check and Ask AI's automatic state (null: the page
   /// checks the helpers itself and shows Ask AI as automatic).
   final ChordsModel? model;
+  final Updater? updater;
 
   @override
   Widget build(BuildContext context) {
@@ -218,6 +220,11 @@ class ChordsSettingsPage extends StatelessWidget {
                 ai: ai,
                 model: model,
               ),
+              if (updater case final u?)
+                UpdateSettingsSection(
+                  updater: u,
+                  language: currentLanguage,
+                ),
               SettingsSection(
                 title: tr('About'),
                 children: [

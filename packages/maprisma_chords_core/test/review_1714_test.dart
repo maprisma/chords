@@ -79,8 +79,9 @@ void main() {
     await c.start();
     expect(c.isRunning, isTrue);
     final pending = c.tunerStop();
+    final pendingResult = expectLater(pending, throwsA(isA<EngineError>().having((e) => e.code, 'code', 'process_exited')));
     expect(await c.killProcess(), isTrue);
-    await expectLater(pending, throwsA(isA<EngineError>().having((e) => e.code, 'code', 'process_exited')));
+    await pendingResult;
     expect(await exited.timeout(const Duration(seconds: 5)), isA<EngineExitedEvent>());
     expect(c.isRunning, isFalse);
     expect(await c.killProcess(), isTrue, reason: 'nothing running is nothing to end');

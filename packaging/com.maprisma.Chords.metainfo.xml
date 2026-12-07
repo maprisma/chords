@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.16" date="2026-12-07">
+      <description>
+        <p>Built-in self-update and desktop compatibility check (maprisma-kit v0.4.0): shows an update indicator in the header and adds an Updates section in Settings with schedule, compatibility hints and in-place AppImage updates.</p>
+      </description>
+    </release>
     <release version="1.7.15" date="2026-12-05">
       <description>
         <p>Ask AI with GitHub Copilot now also denies it file reads and its built-in GitHub MCP servers, besides the shell, file writes, the web and its memory.</p>

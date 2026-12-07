@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:maprisma_ui/update.dart';
 import 'package:path/path.dart' as p;
 
 import 'app_look.dart';
@@ -29,10 +30,11 @@ enum Section { library, sheet, practice, tuner, rhythm, askAi, help, settings }
 /// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
 /// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
 class ChordsHome extends StatefulWidget {
-  const ChordsHome({super.key, required this.model, required this.settings, required this.onSetting});
+  const ChordsHome({super.key, required this.model, required this.settings, required this.onSetting, this.updater});
   final ChordsModel model;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
+  final Updater? updater;
   @override
   State<ChordsHome> createState() => ChordsHomeState();
 }
@@ -495,6 +497,8 @@ class ChordsHomeState extends State<ChordsHome> {
       onOpenFile: chooseAudioFile,
       onOpenRhythm: () => open(Section.rhythm),
       onAskAiRhythm: () => openAskAi(category: 'rhythm'),
+      updater: widget.updater,
+      onOpenSettings: () => open(Section.settings),
     ),
     Section.sheet => SheetPage(
       key: const ValueKey('sheet-page'),
@@ -544,6 +548,7 @@ class ChordsHomeState extends State<ChordsHome> {
       onBack: back,
       ai: model.services.ai,
       model: model,
+      updater: widget.updater,
     ),
   };
 
