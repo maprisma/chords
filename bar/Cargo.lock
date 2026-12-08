@@ -3218,6 +3218,7 @@ dependencies = [
 name = "maprisma-chords-bar"
 version = "1.7.16"
 dependencies = [
+ "futures-util",
  "libc",
  "libcosmic",
  "serde_json",

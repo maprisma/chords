@@ -37,9 +37,19 @@ fn watch() -> Subscription<Message> {
     Subscription::run(|| {
         cosmic::iced::stream::channel(8, |mut output: cosmic::iced::futures::channel::mpsc::Sender<Message>| async move {
             let paths = Paths::session();
+            // Files read again only when they changed; sent on only when something changed.
+            let mut reader = state::Reader::default();
+            let mut settings = chords_bar::stamp::Watch::default();
+            let mut last = None;
             loop {
-                chords_bar::i18n::set_language(&paths.language());
-                let _ = output.try_send(Message::Shown(state::shown(&paths, std::path::Path::new("/proc"))));
+                let language_changed = settings.changed(&paths.settings());
+                if language_changed {
+                    chords_bar::i18n::set_language(&paths.language());
+                }
+                let shown = reader.shown(&paths, std::path::Path::new("/proc"));
+                if (language_changed || last != Some(shown)) && output.try_send(Message::Shown(shown)).is_ok() {
+                    last = Some(shown);
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         })

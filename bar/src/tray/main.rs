@@ -7,6 +7,7 @@ use chords_bar::paths::Paths;
 use chords_bar::programs::Programs;
 use chords_bar::state::{self, Look};
 use chords_bar::{SNI_ID, TRAY_NAME, toggle};
+mod watcher;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 use zbus::{
@@ -281,6 +282,18 @@ async fn refresh(state: &Shared, connection: &Connection, shown: bool) -> zbus::
     Ok(())
 }
 
+/// Starts a command in the background (stdin closed); a task on the tray's one thread reaps it.
+fn start(c: chords_bar::programs::Command) {
+    match tokio::process::Command::new(&c.program).args(&c.args).stdin(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+        Err(error) => eprintln!("maprisma-chords bar: could not start {}: {error}", c.program.display()),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::session();
@@ -300,42 +313,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(zbus::Error::NameTaken) => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    // Register with the watcher, again whenever it changes (Plasma or the shell restarted).
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let owner = match zbus::fdo::DBusProxy::new(&watcher_connection).await {
-                Ok(p) => p.get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap()).await.map(|s| s.to_string()).unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered
-                && let Ok(proxy) = zbus::Proxy::new(&watcher_connection, owner.as_str(), "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher").await
-                // Register with the well-known name (not unique `:1.x`): Quickshell's
-                // StatusNotifierWatcher matches unregistrations with `startsWith(service)` without
-                // a `/` boundary, so a `:1.29` exit evicts `:1.294` and leaves `:1.29` as a ghost.
-                && proxy.call::<_, _, ()>("RegisterStatusNotifierItem", &(TRAY_NAME,)).await.is_ok()
-            {
-                registered = owner;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
-    // The window's pid file each second (a tiny file in memory); the language each tick too.
+    // Register with the watcher now and whenever one (re)appears (Plasma or the shell restarted),
+    // with the well-known name (not unique `:1.x`): Quickshell's StatusNotifierWatcher matches
+    // unregistrations with `startsWith(service)` without a `/` boundary, so a `:1.29` exit evicts
+    // `:1.294` and leaves `:1.29` as a ghost.
+    tokio::spawn(watcher::keep_registered(connection.clone(), TRAY_NAME.into()));
+    // The window's pid file each second (a tiny file in memory) and the language: each read
+    // again only when it changed; the window's process is checked every second.
+    let mut reader = state::Reader::default();
+    let mut settings = chords_bar::stamp::Watch::default();
+    settings.changed(&paths.settings()); // read above
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                chords_bar::i18n::set_language(&paths.language());
-                refresh(&state, &connection, state::shown(&paths, proc)).await?;
+                if settings.changed(&paths.settings()) {
+                    chords_bar::i18n::set_language(&paths.language());
+                }
+                refresh(&state, &connection, reader.shown(&paths, proc)).await?;
             }
             Some(action) = rx.recv() => {
                 match action {
                     Action::Toggle => toggle::click_session(),
-                    Action::Open => programs.open().spawn_logged(),
-                    Action::Settings => programs.settings().spawn_logged(),
+                    Action::Open => start(programs.open()),
+                    Action::Settings => start(programs.settings()),
                     Action::Quit => return Ok(()),
                 }
             }

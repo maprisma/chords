@@ -47,11 +47,22 @@ pub fn window_alive(proc: &Path, p: Process) -> bool {
 
 /// Whether the window is shown now (its pid file names a running Chords window).
 pub fn shown(paths: &Paths, proc: &Path) -> bool {
-    let Some(file) = paths.pid_file() else { return false };
-    // one short line; a link, a FIFO or anything larger is not ours
-    match crate::paths::read_small_file(&file, 64).as_deref().and_then(parse_pid_file) {
-        Some(process) => window_alive(proc, process),
-        None => false,
+    Reader::default().shown(paths, proc)
+}
+
+/// [shown] for a bar that looks every second: the pid file is read again only when it changed;
+/// whether the window it names still runs is checked every time.
+#[derive(Default)]
+pub struct Reader {
+    pid: crate::stamp::Cached<Option<Process>>,
+}
+
+impl Reader {
+    pub fn shown(&mut self, paths: &Paths, proc: &Path) -> bool {
+        let Some(file) = paths.pid_file() else { return false };
+        // one short line; a link, a FIFO or anything larger is not ours
+        let process = *self.pid.get(&file, |f| crate::paths::read_small_file(f, 64).as_deref().and_then(parse_pid_file));
+        process.is_some_and(|p| window_alive(proc, p))
     }
 }
 
