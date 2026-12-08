@@ -387,6 +387,58 @@ Map<String, dynamic> ollamaHelperState(String id, Map item) {
   };
 }
 
+/// The helpers of llama-server's `/v1/models` [data] (`llama:<id>`): only models it can load
+/// ([localServerModelLoadable]; a llama.cpp router also lists `models.ini` presets without a GGUF
+/// file). When it lists models but none can be loaded, one not-ready row instead
+/// (`no_models: true`, `models_dir`: its models folder with `~` for home, or empty when unknown)
+/// so the window says "llama.cpp is running — no models in … yet." and Automatic skips it.
+/// Nothing is downloaded.
+List<Map<String, dynamic>> llamaServerHelpers(Object? data, {Map<String, String>? environment, String? configHome}) {
+  if (data is! List) return const [];
+  final state = localServerModelsState(data);
+  if (state == LocalServerModels.notLoadable) {
+    final env = environment ?? Platform.environment;
+    final dir = llamaModelsDir(configHome: configHome, env: env);
+    return [
+      {
+        'id': 'llama:',
+        'name': 'llama.cpp',
+        'installed': true,
+        'signed_in': false,
+        'local': true,
+        'login': '',
+        'note': 'llama-server at 127.0.0.1:8080 has no models yet.',
+        'verified': true,
+        'no_models': true,
+        'models_dir': dir == null ? '' : _homeShort(dir, env['HOME'] ?? ''),
+      },
+    ];
+  }
+  final out = <Map<String, dynamic>>[];
+  final seen = <String>{};
+  for (final item in loadableLocalServerModels(data)) {
+    final id = '${item['id'] ?? ''}'.trim();
+    if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
+    if (!seen.add(id)) continue;
+    out.add({
+      'id': 'llama:$id',
+      'name': 'llama.cpp · $id',
+      'installed': true,
+      'signed_in': true,
+      'local': true,
+      'login': '',
+      'note': 'llama-server at 127.0.0.1:8080.',
+      'verified': true,
+    });
+  }
+  return out;
+}
+
+String _homeShort(String path, String home) {
+  if (home.isEmpty || home == '/') return path;
+  return path == home || path.startsWith('$home/') ? '~${path.substring(home.length)}' : path;
+}
+
 Future<List<Map<String, dynamic>>> helperStates(
   String home,
   Map<String, String> environment,
@@ -441,24 +493,7 @@ Future<List<Map<String, dynamic>>> helperStates(
   // & running; listed in Automatic's order at the end ([automaticOrder]: Ollama after LM Studio).
   if (portIsTrusted(8080) == true) {
     final res = await localJson('GET', '127.0.0.1', 8080, '/v1/models');
-    final data = res is Map ? res['data'] : null;
-    if (data is List) {
-      for (final item in data.whereType<Map>()) {
-        final id = '${item['id'] ?? ''}'.trim();
-        if (id.isEmpty || !_name.hasMatch(id) || _notChat.hasMatch(id)) continue;
-        if (!seenLocal.add('8080|$id')) continue;
-        out.add({
-          'id': 'llama:$id',
-          'name': 'llama.cpp · $id',
-          'installed': true,
-          'signed_in': true,
-          'local': true,
-          'login': '',
-          'note': 'llama-server at 127.0.0.1:8080.',
-          'verified': true,
-        });
-      }
-    }
+    out.addAll(llamaServerHelpers(res is Map ? res['data'] : null, environment: environment));
   }
   if (portIsTrusted(11434) == true) {
     final res = await localJson('GET', '127.0.0.1', 11434, '/api/tags');

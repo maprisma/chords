@@ -333,8 +333,11 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
     ];
     final waiting = [
       for (final h in list)
-        if (h['signed_in'] != true && h['installed'] == true && h['id'] is String) (h['name'] as String? ?? h['id'] as String),
+        if (h['signed_in'] != true && h['installed'] == true && h['no_models'] != true && h['id'] is String)
+          (h['name'] as String? ?? h['id'] as String),
     ];
+    // llama.cpp runs but lists only models it cannot load (presets without a GGUF file): not ready
+    final noModels = list.where((h) => h['no_models'] == true).firstOrNull;
     final setting = widget.settings['ai_enabled'];
     final auto = setting is! bool;
     final on = setting is bool ? setting : ready.isNotEmpty;
@@ -369,6 +372,11 @@ class _AiSettingsSectionState extends State<_AiSettingsSection> {
               ? tr('No signed-in AI agent or running model server found. Sign in to an agent or start a model server (llama.cpp, LM Studio, Ollama).')
               : trf('Ready: {0}', [readyNames.join(', ')]));
     if (waiting.isNotEmpty && !loading) statusText += ' · ${trf('Installed but not ready: {0}', [waiting.join(', ')])}';
+    if (noModels != null && !loading) {
+      final dir = noModels['models_dir'];
+      final folder = dir is String && dir.isNotEmpty ? dir : tr('its model folder');
+      statusText += ' · ${trf('llama.cpp is running — no models in {0} yet.', [folder])}';
+    }
 
     return SettingsSection(
       title: tr('AI'),
