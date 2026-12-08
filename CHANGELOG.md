@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.18 (2026-12-08)
+
+- Shared maprisma-kit 0.4.3: llama.cpp only offers models that can load, and shows a clear "no models" note when it has none.
+
 ## 1.7.17 (2026-12-08)
 
 - Shared maprisma-kit 0.4.1 (performance fixes for watchers, Hyprland polling and look parsing) and a lighter bar/tray helper.
