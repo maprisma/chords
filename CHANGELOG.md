@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.17 (2026-12-08)
+
+- Shared maprisma-kit 0.4.1 (performance fixes for watchers, Hyprland polling and look parsing) and a lighter bar/tray helper.
+
 ## 1.7.16 (2026-12-07)
 
 - **maprisma-kit v0.4.0** (`41708f7`): built-in self-update and desktop compatibility hints.

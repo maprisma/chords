@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.17" date="2026-12-08">
+      <description>
+        <p>Shared maprisma-kit 0.4.1 (performance fixes for watchers, Hyprland polling and look parsing) and a lighter bar/tray helper.</p>
+      </description>
+    </release>
     <release version="1.7.16" date="2026-12-07">
       <description>
         <p>Built-in self-update and desktop compatibility check (maprisma-kit v0.4.0): shows an update indicator in the header and adds an Updates section in Settings with schedule, compatibility hints and in-place AppImage updates.</p>
