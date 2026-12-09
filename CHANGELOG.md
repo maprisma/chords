@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Panel applet: on the shared maprisma-kit-applet (DEV path dependency until kit v0.5.0 is tagged) and the Maprisma libcosmic fork 40d534c instead of pop-os 95236a9 (the fork's one change is not used by applets): same icon, accent while shown, tooltip, click and 1 s look. The bar's file, pid-file, program and language helpers are the kit's too; a crashed window left as a zombie no longer counts as shown.
+- Bar texts: `trf` fills `{0}`, `{1}` … in one pass (the kit's); it differed from the old repeated replace only when a filled-in value itself contains `{n}`.
+
 ## 1.7.19 (2026-12-09)
 
 - Tray: on the shared maprisma-kit-tray (kit 0.4.0). The tray's title follows a language change right away; same icon, menu, clicks and tooltip as before.

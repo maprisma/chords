@@ -22,25 +22,27 @@ required-features = ["applet"]
 [features]
 default = ["applet"]
 # The COSMIC applet needs libcosmic (a long first build); `--no-default-features` builds the tray only.
-applet = ["dep:libcosmic"]
+applet = ["maprisma-kit-applet/applet"]
 
 [dependencies]
 tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync"] }
 serde_json = "1"
 libc = "0.2"
 maprisma-kit-tray = { git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.4.0" }
+# DEV ONLY until kit v0.5.0 is tagged: then
+# maprisma-kit-applet = { git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.5.0", default-features = false }
+# Its std helpers serve the tray too; the `applet` feature adds the applet (libcosmic, the
+# Maprisma fork, with the features this applet always had).
+maprisma-kit-applet = { path = "../../maprisma-kit-rs/applet", default-features = false }
 
 [dev-dependencies]
 # The bus-level test (tests/tray_bus.rs) plays the watcher and the panel.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
-[dependencies.libcosmic]
-git = "https://github.com/pop-os/libcosmic"
-# The revision COSMIC's own applets (cosmic-applets 1.11) are built against, like the other Maprisma apps.
-rev = "95236a944bfd51c63a2fc65fe50a592c47168d40"
-default-features = false
-features = ["applet", "applet-token", "dbus-config", "tokio", "wayland", "winit"]
-optional = true
+# cosmic-panel-config (in the applet's libcosmic) asks for pop-os' cosmic-config: build the
+# Maprisma fork's only, as every Maprisma Rust app does.
+[patch."https://github.com/pop-os/libcosmic"]
+cosmic-config = { git = "https://github.com/maprisma/libcosmic", rev = "40d534c5d5a463cc473e0c9f01ad2da068b11bcd" }
 
 [profile.release]
 lto = "thin"

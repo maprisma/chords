@@ -4,42 +4,15 @@
 //! PATH. Argv only, never a shell.
 use std::path::{Path, PathBuf};
 
+/// A program with its arguments, started detached (maprisma-kit-applet's).
+pub use maprisma_kit_applet::programs::Command;
+/// [name] next to [exe], else ~/.local/bin/[name], else the bare name (PATH); the kit's.
+pub use maprisma_kit_applet::programs::find as program;
+
 pub const WINDOW: &str = "maprisma-chords";
 
-/// [name] next to [exe], else ~/.local/bin/[name], else the bare name (PATH).
-pub fn program(name: &str, exe: Option<&Path>, home: &Path) -> PathBuf {
-    if let Some(sibling) = exe.and_then(Path::parent).map(|dir| dir.join(name))
-        && sibling.is_file()
-    {
-        return sibling;
-    }
-    let local = home.join(".local/bin").join(name);
-    if local.is_file() { local } else { PathBuf::from(name) }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-}
-
-impl Command {
-    /// Starts it in the background (stdin closed); a thread reaps it.
-    pub fn spawn(&self) -> std::io::Result<()> {
-        let mut child = std::process::Command::new(&self.program).args(&self.args).stdin(std::process::Stdio::null()).spawn()?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    }
-
-    /// [spawn], a failure on stderr (the bar has nowhere else to say it).
-    pub fn spawn_logged(&self) {
-        if let Err(error) = self.spawn() {
-            eprintln!("maprisma-chords bar: could not start {}: {error}", self.program.display());
-        }
-    }
-}
+/// Who says "could not start …" on stderr.
+pub const WHO: &str = "maprisma-chords bar";
 
 /// The window program, found once.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +30,7 @@ impl Programs {
     }
 
     fn window_with(&self, args: &[&str]) -> Command {
-        Command { program: self.window.clone(), args: args.iter().map(|a| a.to_string()).collect() }
+        Command::new(self.window.clone(), args)
     }
 
     /// Left click: the window's own toggle (shown → hidden, else shown and raised).

@@ -1,12 +1,10 @@
 //! The bar's texts in the app's 8 languages: the same translations/*.json the window uses
 //! (built in), the language from Chords's settings (`auto`: LC_ALL, LC_MESSAGES, LANG).
-use std::collections::HashMap;
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+//! The language and lookup are maprisma-kit-applet's `i18n`; the catalogs are the app's.
+use maprisma_kit_applet::i18n::Catalogs;
+pub use maprisma_kit_applet::i18n::{LANGUAGES, fill, resolve};
 
-pub const LANGUAGES: [&str; 8] = ["en", "de", "fr", "es", "it", "pt", "nl", "pl"];
-
-static SOURCES: [&str; 8] = [
+static TEXTS: Catalogs = Catalogs::new([
     include_str!("../../translations/en.json"),
     include_str!("../../translations/de.json"),
     include_str!("../../translations/fr.json"),
@@ -15,48 +13,29 @@ static SOURCES: [&str; 8] = [
     include_str!("../../translations/pt.json"),
     include_str!("../../translations/nl.json"),
     include_str!("../../translations/pl.json"),
-];
+]);
 
-static CATALOGS: LazyLock<Vec<HashMap<String, String>>> =
-    LazyLock::new(|| SOURCES.iter().map(|s| serde_json::from_str(s).unwrap_or_default()).collect());
-
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
-
-/// The language a setting means: one of the 8, or (`auto`, anything else) the system's.
-pub fn resolve(setting: &str, env: &[Option<String>; 3]) -> usize {
-    if let Some(i) = LANGUAGES.iter().position(|l| *l == setting) {
-        return i;
-    }
-    let locale = env.iter().flatten().find(|v| !v.is_empty()).map(String::as_str).unwrap_or("en");
-    let code = locale.split(['_', '.', '@', '-', ' ']).next().unwrap_or("en").to_lowercase();
-    LANGUAGES.iter().position(|l| *l == code).unwrap_or(0)
-}
-
+/// Shows the language `setting` means from now on (`auto`: LC_ALL, LC_MESSAGES, LANG).
 pub fn set_language(setting: &str) {
-    let env = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|k| std::env::var(k).ok());
-    CURRENT.store(resolve(setting, &env), Ordering::Relaxed);
+    TEXTS.set_language(setting);
 }
 
 pub fn current() -> &'static str {
-    LANGUAGES[CURRENT.load(Ordering::Relaxed)]
+    TEXTS.current()
 }
 
 /// [english] in language [i].
 pub fn tr_in(i: usize, english: &str) -> String {
-    CATALOGS.get(i).and_then(|c| c.get(english)).cloned().unwrap_or_else(|| english.to_string())
+    TEXTS.tr_in(i, english)
 }
 
 pub fn tr(english: &str) -> String {
-    tr_in(CURRENT.load(Ordering::Relaxed), english)
+    TEXTS.tr(english)
 }
 
-/// [tr] with {0}, {1}, … filled in.
+/// [tr] with {0}, {1}, … filled in, in one pass (a value holding `{1}` is not filled again).
 pub fn trf(english: &str, values: &[&str]) -> String {
-    let mut out = tr(english);
-    for (i, v) in values.iter().enumerate() {
-        out = out.replace(&format!("{{{i}}}"), v);
-    }
-    out
+    TEXTS.trf(english, values)
 }
 
 #[cfg(test)]

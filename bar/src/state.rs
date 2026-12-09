@@ -14,35 +14,14 @@ use crate::i18n::tr;
 use crate::paths::Paths;
 use std::path::Path;
 
-/// The window's process as the file names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Process {
-    pub pid: u32,
-    /// Start time in clock ticks since boot (field 22 of /proc/<pid>/stat).
-    pub start: u64,
-}
-
-/// "<pid> <start>" (one line), or None.
-pub fn parse_pid_file(text: &str) -> Option<Process> {
-    let mut words = text.split_whitespace();
-    let pid = words.next()?.parse::<u32>().ok().filter(|p| *p > 0)?;
-    let start = words.next()?.parse::<u64>().ok().filter(|s| *s > 0)?;
-    words.next().is_none().then_some(Process { pid, start })
-}
-
-/// Field 22 (`starttime`) of a stat line; the name in field 2 may hold spaces or ')', so the
-/// fields are counted after the last ')'.
-pub fn start_time(stat: &str) -> Option<u64> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
-}
+/// The window's process as the file names it, the pid file's format and stat parsing:
+/// maprisma-kit-applet's `pidfile`.
+pub use maprisma_kit_applet::pidfile::{Process, parse_pid_file, start_time};
 
 /// The process is the Chords window the file names (under [proc], normally /proc): same start
 /// time and name.
 pub fn window_alive(proc: &Path, p: Process) -> bool {
-    let dir = proc.join(p.pid.to_string());
-    let named = std::fs::read_to_string(dir.join("comm")).map(|c| c.trim_end() == crate::programs::WINDOW).unwrap_or(false);
-    named && std::fs::read_to_string(dir.join("stat")).ok().as_deref().and_then(start_time) == Some(p.start)
+    maprisma_kit_applet::pidfile::alive(proc, p, crate::programs::WINDOW)
 }
 
 /// Whether the window is shown now (its pid file names a running Chords window).
@@ -54,15 +33,14 @@ pub fn shown(paths: &Paths, proc: &Path) -> bool {
 /// whether the window it names still runs is checked every time.
 #[derive(Default)]
 pub struct Reader {
-    pid: crate::stamp::Cached<Option<Process>>,
+    pid: maprisma_kit_applet::pidfile::PidReader,
 }
 
 impl Reader {
     pub fn shown(&mut self, paths: &Paths, proc: &Path) -> bool {
         let Some(file) = paths.pid_file() else { return false };
         // one short line; a link, a FIFO or anything larger is not ours
-        let process = *self.pid.get(&file, |f| crate::paths::read_small_file(f, 64).as_deref().and_then(parse_pid_file));
-        process.is_some_and(|p| window_alive(proc, p))
+        self.pid.shown(&file, proc, crate::programs::WINDOW)
     }
 }
 

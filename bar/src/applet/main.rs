@@ -1,115 +1,157 @@
 //! maprisma-chords-applet: Chords's icon in the COSMIC panel (KDE and Hyprland have the tray).
 //! Minimal on purpose: a click toggles the window (`maprisma-chords --toggle`, src/toggle.rs), and
-//! the icon is in the accent while the window is shown (src/state.rs).
-use chords_bar::APP_ID;
+//! the icon is in the accent while the window is shown (src/state.rs). The applet itself (panel
+//! size, click on press, tooltip at the panel side, the watch loop) is maprisma-kit-applet's.
 use chords_bar::paths::Paths;
 use chords_bar::state::{self, Look};
-use std::sync::LazyLock;
+use maprisma_kit_applet::bar::{self, Bar, Face, Watch};
+use maprisma_kit_applet::watch::Language;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cosmic::app::{Core, Task};
-use cosmic::applet::cosmic_panel_config::PanelAnchor;
-use cosmic::iced::Subscription;
-use cosmic::iced::widget::svg as iced_svg;
-use cosmic::widget::{Id, autosize, button, icon, text};
-use cosmic::{Element, theme};
-
-static AUTOSIZE_ID: LazyLock<Id> = LazyLock::new(|| Id::new("chords-autosize"));
-
-fn main() -> cosmic::iced::Result {
-    cosmic::applet::run::<Applet>(())
+fn main() -> maprisma_kit_applet::cosmic::iced::Result {
+    bar::run::<Chords>()
 }
 
-#[derive(Default)]
-struct Applet {
-    core: Core,
-    shown: bool,
+struct Chords;
+
+impl Bar for Chords {
+    const APP_ID: &'static str = chords_bar::APP_ID;
+    const AUTOSIZE_ID: &'static str = "chords-autosize";
+    /// Whether the window is shown.
+    type State = bool;
+    type Watch = ChordsWatch;
+
+    fn face(shown: &bool) -> Face {
+        let look = state::look(*shown);
+        // in the accent while the window is shown, as every Maprisma bar icon that is on
+        Face::symbolic(state::icon(look)).accent(look == Look::Shown)
+    }
+
+    fn tooltip(shown: &bool) -> Option<String> {
+        Some(state::status_line(*shown))
+    }
+
+    fn click(_: &bool) {
+        chords_bar::toggle::click_session();
+    }
 }
 
-#[derive(Debug, Clone)]
-enum Message {
-    Toggle,
-    Shown(bool),
+/// The window's pid file each second, and the language (files read again only when they changed).
+struct ChordsWatch {
+    paths: Paths,
+    /// /proc (another folder in tests).
+    proc: PathBuf,
+    language: Language,
+    reader: state::Reader,
 }
 
-/// The window's pid file each second, and the language.
-fn watch() -> Subscription<Message> {
-    Subscription::run(|| {
-        cosmic::iced::stream::channel(8, |mut output: cosmic::iced::futures::channel::mpsc::Sender<Message>| async move {
-            let paths = Paths::session();
-            // Files read again only when they changed; sent on only when something changed.
-            let mut reader = state::Reader::default();
-            let mut settings = chords_bar::stamp::Watch::default();
-            let mut last = None;
-            loop {
-                let language_changed = settings.changed(&paths.settings());
-                if language_changed {
-                    chords_bar::i18n::set_language(&paths.language());
-                }
-                let shown = reader.shown(&paths, std::path::Path::new("/proc"));
-                if (language_changed || last != Some(shown)) && output.try_send(Message::Shown(shown)).is_ok() {
-                    last = Some(shown);
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        })
-    })
+impl ChordsWatch {
+    fn new(paths: Paths, proc: &Path) -> Self {
+        ChordsWatch { language: Language::new(paths.settings()), paths, proc: proc.to_path_buf(), reader: state::Reader::default() }
+    }
 }
 
-impl cosmic::Application for Applet {
-    type Executor = cosmic::SingleThreadExecutor;
-    type Flags = ();
-    type Message = Message;
-    const APP_ID: &'static str = APP_ID;
+impl Watch for ChordsWatch {
+    type State = bool;
+    const PERIOD: Duration = Duration::from_secs(1);
 
-    fn core(&self) -> &Core {
-        &self.core
+    fn start() -> Option<Self> {
+        Some(Self::new(Paths::session(), Path::new("/proc")))
     }
 
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
+    fn language_changed(&mut self) -> bool {
+        let paths = &self.paths;
+        self.language.check(|_| chords_bar::i18n::set_language(&paths.language()))
     }
 
-    fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
-        (Self { core, ..Default::default() }, Task::none())
+    fn read(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(self.reader.shown(&self.paths, &self.proc))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maprisma_kit_applet::bar::TooltipAt;
+    use std::sync::Mutex;
+
+    /// The bar's language is one per process: tests that set it take turns.
+    static LANGUAGE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn ids_and_loop_as_before() {
+        assert_eq!(<Chords as Bar>::APP_ID, "io.github.ubruckhaus.CosmicMaprismaChords");
+        assert_eq!(Chords::AUTOSIZE_ID, "chords-autosize");
+        assert_eq!(Chords::TOOLTIP_AT, TooltipAt::PanelSide);
+        const { assert!(!Chords::KEEP_FONTS) };
+        assert_eq!(ChordsWatch::PERIOD, Duration::from_secs(1));
+        assert!(!Chords::init(), "hidden until the loop looks");
     }
 
-    fn subscription(&self) -> Subscription<Message> {
-        watch()
+    #[test]
+    fn faces() {
+        assert_eq!(Chords::face(&false), Face::symbolic("io.github.ubruckhaus.CosmicMaprismaChords-symbolic"));
+        assert_eq!(
+            Chords::face(&true),
+            Face::symbolic("io.github.ubruckhaus.CosmicMaprismaChords-active-symbolic").accent(true),
+            "in the accent while shown"
+        );
     }
 
-    fn update(&mut self, message: Message) -> Task<Message> {
-        match message {
-            Message::Toggle => chords_bar::toggle::click_session(),
-            Message::Shown(shown) => self.shown = shown,
-        }
-        Task::none()
+    #[test]
+    fn tooltips() {
+        let _turn = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        chords_bar::i18n::set_language("en");
+        assert_eq!(Chords::tooltip(&false).as_deref(), Some("Click to open Maprisma Chords"));
+        assert_eq!(Chords::tooltip(&true).as_deref(), Some("Click to hide Maprisma Chords"));
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let horizontal = matches!(self.core.applet.anchor, PanelAnchor::Top | PanelAnchor::Bottom);
-        let padding = self.core.applet.suggested_padding(true).0;
-        let size = self.core.applet.suggested_size(true).0;
-        let look = state::look(self.shown);
-        let mut bar_icon = icon::from_name(state::icon(look)).size(size).symbolic(true).icon();
-        if look == Look::Shown {
-            // in the accent while the window is shown, as every Maprisma bar icon that is on
-            bar_icon = bar_icon.class(theme::Svg::custom(|theme: &cosmic::Theme| iced_svg::Style { color: Some(theme.cosmic().accent_color().into()) }));
-        }
-        let button = button::custom(bar_icon)
-            .padding(if horizontal { [0, padding] } else { [padding, 0] })
-            .on_press_down(Message::Toggle)
-            .class(theme::Button::AppletIcon);
-        let tooltip_pos = match self.core.applet.anchor {
-            PanelAnchor::Top => cosmic::widget::tooltip::Position::Bottom,
-            PanelAnchor::Bottom => cosmic::widget::tooltip::Position::Top,
-            PanelAnchor::Left => cosmic::widget::tooltip::Position::Right,
-            PanelAnchor::Right => cosmic::widget::tooltip::Position::Left,
-        };
-        autosize::autosize(cosmic::widget::tooltip(button, text::body(state::status_line(self.shown)), tooltip_pos), AUTOSIZE_ID.clone()).into()
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("chords-applet-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        dir
     }
 
-    fn style(&self) -> Option<cosmic::iced::theme::Style> {
-        Some(cosmic::applet::style())
+    fn watch_in(root: &Path) -> ChordsWatch {
+        let paths = Paths { home: root.to_path_buf(), config: root.join("config"), runtime: Some(root.join("run")) };
+        ChordsWatch::new(paths, &root.join("proc"))
+    }
+
+    #[test]
+    fn the_watch_follows_the_language() {
+        let _turn = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp("lang");
+        let mut watch = watch_in(&root);
+        std::fs::write(watch.paths.settings(), r#"{"language": "fr"}"#).unwrap();
+        assert!(watch.language_changed(), "the first look");
+        assert_eq!(chords_bar::i18n::current(), "fr");
+        assert!(!watch.language_changed(), "unchanged");
+        std::fs::write(watch.paths.settings(), r#"{"language": "pl", "x": 1}"#).unwrap();
+        assert!(watch.language_changed());
+        assert_eq!(chords_bar::i18n::current(), "pl");
+        chords_bar::i18n::set_language("en");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_watch_reads_the_pid_file() {
+        let root = temp("read");
+        let mut watch = watch_in(&root);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert!(!rt.block_on(watch.read()), "no pid file: hidden");
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::fs::write(watch.paths.pid_file().unwrap(), "4242 5000\n").unwrap();
+        assert!(!rt.block_on(watch.read()), "its window is gone");
+        let proc = root.join("proc/4242");
+        std::fs::create_dir_all(&proc).unwrap();
+        std::fs::write(proc.join("comm"), "maprisma-chords\n").unwrap();
+        std::fs::write(proc.join("stat"), "4242 (maprisma-chords) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 5000 1").unwrap();
+        assert!(rt.block_on(watch.read()), "the window runs: shown");
+        std::fs::remove_file(watch.paths.pid_file().unwrap()).unwrap();
+        assert!(!rt.block_on(watch.read()), "hidden again");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

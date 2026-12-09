@@ -2,33 +2,15 @@
 //! settings.json`, for the language) and the window's pid file
 //! (`$XDG_RUNTIME_DIR/maprisma-chords/window.pid`, there only while the window is shown; written by
 //! flutter_app/linux/runner/my_application.cc).
-use std::path::{Path, PathBuf};
+use maprisma_kit_applet::files::{Xdg, language_in};
+use std::path::PathBuf;
 
 /// The largest settings file read (the window's own cap, `SettingsStore.maxBytes`).
 pub const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 
-/// A small UTF-8 regular file at `p`, read bounded: no symlink as the last part (`O_NOFOLLOW`),
-/// no wait on a FIFO (`O_NONBLOCK`), nothing but a regular file and at most `max_bytes` (a file
-/// that grows while it is read is refused too). None for anything else.
-pub fn read_small_file(p: &Path, max_bytes: u64) -> Option<String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(p)
-        .ok()?;
-    let meta = f.metadata().ok()?;
-    if !meta.file_type().is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    f.take(max_bytes.saturating_add(1)).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None;
-    }
-    String::from_utf8(buf).ok()
-}
+/// A small UTF-8 regular file, read bounded: no symlink, no wait on a FIFO, at most `max_bytes`
+/// (maprisma-kit-applet's `read_regular_file`).
+pub use maprisma_kit_applet::files::read_regular_file as read_small_file;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -41,13 +23,12 @@ pub struct Paths {
 impl Paths {
     /// From an environment lookup (XDG_* when absolute, else the defaults under HOME).
     pub fn from(env: impl Fn(&str) -> Option<String>) -> Self {
-        let home = PathBuf::from(env("HOME").unwrap_or_else(|| "/".into()));
-        let config = match env("XDG_CONFIG_HOME") {
-            Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
-            _ => home.join(".config"),
-        };
-        let runtime = env("XDG_RUNTIME_DIR").filter(|v| Path::new(v).is_absolute()).map(|v| PathBuf::from(v).join("maprisma-chords"));
-        Paths { config: config.join("maprisma-chords"), runtime, home }
+        let xdg = Xdg::from(env);
+        Paths {
+            config: xdg.config.join("maprisma-chords"),
+            runtime: xdg.runtime.map(|r| r.join("maprisma-chords")),
+            home: xdg.home,
+        }
     }
 
     pub fn session() -> Self {
@@ -65,10 +46,7 @@ impl Paths {
 
     /// The language setting (`auto` when missing, broken, too large or not a regular file).
     pub fn language(&self) -> String {
-        read_small_file(&self.settings(), MAX_SETTINGS_BYTES)
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("language").and_then(|l| l.as_str()).map(str::to_string))
-            .unwrap_or_else(|| "auto".into())
+        language_in(&self.settings(), MAX_SETTINGS_BYTES)
     }
 }
 
