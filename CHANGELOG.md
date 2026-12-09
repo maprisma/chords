@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.21 (2026-12-09)
+
+- Shared Maprisma kit 0.5.1: crashes and errors are now written to a private error log (~/.local/state/maprisma-chords/errors.log). The F12 screenshot dialog and the window code now come from the kit (same look, keys and behaviour).
+
 ## 1.7.20 (2026-12-09)
 
 - Panel applet now uses the shared Maprisma kit (no visible change): same icon, accent while shown, tooltip and click; a crashed Chords window left behind no longer counts as shown.
