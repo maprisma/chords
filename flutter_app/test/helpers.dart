@@ -6,7 +6,10 @@ import 'package:maprisma_chords/app.dart';
 import 'package:maprisma_chords/core_bridge.dart';
 import 'package:maprisma_chords/services.dart';
 import 'package:maprisma_chords/settings_store.dart';
+import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
+import 'package:maprisma_core_kit/testing.dart' show FakeProcessRunner;
 import 'package:maprisma_ui/voice.dart';
+import 'package:maprisma_ui/window.dart' show WindowChannelApi;
 
 import 'test_engine.dart';
 
@@ -72,7 +75,7 @@ class FakeChooser {
 }
 
 /// Services on a temporary HOME (never the real session): the fake engine, a fake AI.
-ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? engine, FakeAnswers? ai}) {
+ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? engine, FakeAnswers? ai, Future<Map<String, dynamic>> Function()? readLook}) {
   // the mic button asks maprisma-voice: nothing there in tests
   VoiceInput.environment = {'HOME': '/nonexistent', 'PATH': '/nonexistent'};
   VoiceInput.forget();
@@ -95,7 +98,7 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? e
     library: SongLibrary(ChordsPaths.fromEnvironment(env).libraryDir),
     engineFactory: () => fake,
     ai: fakeAi.ai(env, helperOverride: () => store.read()['ai_helper'] as String?),
-    readLook: () async => darkLook,
+    readLook: readLook ?? () async => darkLook,
     exportDir: '${dir.path}/Documents/Maprisma Chords',
     openUri: (u) async {
       opened.add(u);
@@ -112,13 +115,37 @@ ChordsTest testServices({Map<String, Object?> settings = const {}, TestEngine? e
 }
 
 /// The window at 1280 × 860 on a temporary HOME.
-Future<ChordsTest> openWindow(WidgetTester tester, {Map<String, Object?> settings = const {}, TestEngine? engine, FakeAnswers? ai, Map<String, dynamic> look = darkLook, void Function(ChordsTest w)? before, Size size = const Size(1280, 860)}) async {
+Future<ChordsTest> openWindow(
+  WidgetTester tester, {
+  Map<String, Object?> settings = const {},
+  TestEngine? engine,
+  FakeAnswers? ai,
+  Map<String, dynamic> look = darkLook,
+  void Function(ChordsTest w)? before,
+  Size size = const Size(1280, 860),
+  WindowChannelApi? window,
+  Map<String, String>? windowEnvironment,
+  kit.ProcessRunner? windowProcessRunner,
+  Future<Map<String, dynamic>> Function()? readLook,
+}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final w = testServices(settings: settings, engine: engine, ai: ai);
+  final w = testServices(settings: settings, engine: engine, ai: ai, readLook: readLook);
   before?.call(w);
-  await tester.pumpWidget(ChordsApp(key: UniqueKey(), services: w.services, look: look, relook: null, screenshots: '${w.dir.path}/shots'));
+  // never the real desktop: a private COSMIC home (no Maprisma Tiling, no Hyprland) and no hyprctl
+  await tester.pumpWidget(
+    ChordsApp(
+      key: UniqueKey(),
+      services: w.services,
+      look: look,
+      relook: null,
+      screenshots: '${w.dir.path}/shots',
+      window: window,
+      windowEnvironment: windowEnvironment ?? privateDesktop(w.dir, 'COSMIC'),
+      windowProcessRunner: windowProcessRunner ?? FakeProcessRunner(),
+    ),
+  );
   await tester.pump();
   addTearDown(() => configureLanguage('en'));
   return w;
@@ -156,4 +183,23 @@ Future<void> pumpUntil(WidgetTester tester, Finder finder, {Duration max = const
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
     waited += const Duration(milliseconds: 50);
   }
+}
+
+/// A private desktop environment under [dir] (never the real config): [desktop] as
+/// XDG_CURRENT_DESKTOP, its own XDG folders, optionally a kwinrc; FLUTTER_TEST unless [live]
+/// (then a Hyprland place keeper is active).
+Map<String, String> privateDesktop(Directory dir, String desktop, {String? kwinrc, bool live = false}) {
+  final home = '${dir.path}/desktop-$desktop';
+  final env = {
+    'HOME': home,
+    'XDG_CONFIG_HOME': '$home/.config',
+    'XDG_DATA_HOME': '$home/.local/share',
+    'XDG_STATE_HOME': '$home/.local/state',
+    'XDG_CURRENT_DESKTOP': desktop,
+    if (!live) 'FLUTTER_TEST': 'true',
+  };
+  Directory(env['XDG_CONFIG_HOME']!).createSync(recursive: true);
+  Directory(env['XDG_DATA_HOME']!).createSync(recursive: true);
+  if (kwinrc != null) File('${env['XDG_CONFIG_HOME']}/kwinrc').writeAsStringSync(kwinrc);
+  return env;
 }

@@ -6,6 +6,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_ui/update.dart';
+import 'package:maprisma_ui/window.dart' show WindowChannelApi;
 import 'package:path/path.dart' as p;
 
 import 'app_look.dart';
@@ -30,8 +31,11 @@ enum Section { library, sheet, practice, tuner, rhythm, askAi, help, settings }
 /// A sidebar (like Maprisma Settings') and the page. The whole window takes dropped files and
 /// links; Ctrl+V outside a text field pastes a YouTube link (import) or a chord sheet (editor).
 class ChordsHome extends StatefulWidget {
-  const ChordsHome({super.key, required this.model, required this.settings, required this.onSetting, this.updater});
+  const ChordsHome({super.key, required this.model, required this.settings, required this.onSetting, this.updater, this.window});
   final ChordsModel model;
+
+  /// The runner's window channel (tests: a FakeWindowChannel); null: [appWindow].
+  final WindowChannelApi? window;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final Updater? updater;
@@ -49,6 +53,7 @@ class ChordsHomeState extends State<ChordsHome> {
   int _askTrigger = 0;
 
   ChordsModel get model => widget.model;
+  WindowChannelApi get _window => widget.window ?? appWindow;
 
   /// Help opened by Ctrl+? scrolls to its shortcut list (a new number each time).
   int _helpShortcuts = 0;
@@ -128,7 +133,7 @@ class ChordsHomeState extends State<ChordsHome> {
   void hideWindow() {
     resetForClose();
     model.windowHidden = true;
-    unawaited(AppWindow.hide());
+    unawaited(_window.hide());
   }
 
   bool _choosing = false;
@@ -351,7 +356,7 @@ class ChordsHomeState extends State<ChordsHome> {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       text = data?.text?.trim() ?? '';
     } on Object catch (e) {
-      final fallback = (await AppWindow.clipboardText())?.trim() ?? '';
+      final fallback = (await clipboardText(_window))?.trim() ?? '';
       if (fallback.isEmpty) {
         model.notice(trf('Could not read the clipboard: {0}', ['$e']));
         return;
@@ -359,7 +364,7 @@ class ChordsHomeState extends State<ChordsHome> {
       text = fallback;
     }
     if (text.isEmpty) {
-      text = (await AppWindow.clipboardText())?.trim() ?? '';
+      text = (await clipboardText(_window))?.trim() ?? '';
     }
     if (text.isEmpty) {
       model.notice(tr('Nothing to paste: copy a YouTube link, audio file or chord sheet first.'));

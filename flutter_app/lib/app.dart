@@ -1,14 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_ui/screenshot.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
-import 'package:maprisma_ui/window_style.dart';
+import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
 
 import 'appearance.dart';
 import 'home.dart';
@@ -25,9 +25,21 @@ final windowShot = GlobalKey(debugLabel: 'window');
 /// Maprisma Chords' window in the desktop's colours and corners (re-read while it runs),
 /// with the family's Esc, F12, Language, Corners, Appearance and remembered size.
 class ChordsApp extends StatefulWidget {
-  const ChordsApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.updater});
+  const ChordsApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.updater, this.startUpdater = false, this.window, this.windowEnvironment, this.windowProcessRunner});
   final ChordsServices services;
   final Updater? updater;
+
+  /// Whether the app's own updater checks for updates (main: true; tests: false).
+  final bool startUpdater;
+
+  /// The runner's window channel (tests: a FakeWindowChannel); null: [appWindow].
+  final WindowChannelApi? window;
+
+  /// The desktop the window's size and place follow (Maprisma Tiling's kwinrc, Hyprland) and
+  /// how hyprctl runs; null: this process's environment and the real hyprctl (tests: a
+  /// private home and a fake).
+  final Map<String, String>? windowEnvironment;
+  final kit.ProcessRunner? windowProcessRunner;
 
   /// The start's words (`--page settings`, a file or a YouTube link to import); a second
   /// start's come through the runner's "open".
@@ -44,18 +56,29 @@ class ChordsApp extends StatefulWidget {
 }
 
 class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
+  late final WindowChannelApi window = widget.window ?? appWindow;
   late Map<String, dynamic> settings = widget.services.settings.read();
-  late Map<String, dynamic> look = widget.look;
   late final ChordsModel model = ChordsModel(widget.services);
-  late final Updater _updater;
-  late final bool _ownsUpdater;
+  late final UpdaterStarter _updates;
+  late final AppWindowEvents _events;
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<ChordsHomeState>();
-  Timer? _relook, _lookCooling;
-  /// Maprisma Settings › App windows: see-through windows for all Maprisma apps (window_style.dart).
-  WindowStyleWatcher? _windowStyle;
   bool _busy = false;
+
+  /// The desktop's look (colours, fonts, corners), read again while the app runs, and
+  /// Maprisma Settings › App windows (see-through windows for all Maprisma apps).
+  late final _looks = LookRefresher(
+    read: widget.services.readLook,
+    initial: widget.look,
+    every: widget.relook,
+    onChanged: (_) {
+      if (!mounted) return;
+      setState(() {});
+      _titlebar();
+    },
+  );
+  Map<String, dynamic> get look => _looks.look;
 
   /// The window lost the focus or hid since it last had it (an outside change may be waiting).
   bool _away = false;
@@ -66,65 +89,71 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     onClose: () {
       home.currentState?.resetForClose();
       model.windowHidden = true;
-      unawaited(AppWindow.hide());
+      unawaited(window.hide());
     },
     sidePage: () => home.currentState?.hasSidePage ?? false,
     onBack: () => home.currentState?.back(),
   );
 
-  late final _windowSize = WindowSizeKeeper(
-    saved: parseWindowSize(settings['window_size']),
-    geometry: AppWindow.geometry,
-    save: (w, h) async => widget.services.settings.set('window_size', [w, h]),
-    // Maprisma Tiling on KDE sizes the window without GTK knowing (window_size.dart)
-    tiled: () => tiledByMaprismaTiling('com.maprisma.Chords'),
+  /// The window's size (rule 5a) in settings.json's window_size; Maprisma Tiling on KDE sizes
+  /// the window without GTK knowing.
+  late final _windowSize = WindowSizeController(
+    window: window,
+    read: (key) => settings[key],
+    write: widget.services.settings.set,
+    tilingAppId: 'com.maprisma.Chords',
+    environment: widget.windowEnvironment,
+    processRunner: widget.windowProcessRunner,
   );
 
-  /// Hyprland: the window's place, kept and put back each time it shows (window_size.dart).
-  late final _windowPlace = WindowPlaceKeeper(
-    saved: parseWindowPosition(settings['window_position']),
-    save: (x, y) async => widget.services.settings.set('window_position', [x, y]),
+  /// Hyprland: the window's place (window_position), kept and put back each time it shows.
+  late final _windowPlace = WindowPlaceController(
+    read: (key) => settings[key],
+    write: widget.services.settings.set,
+    environment: widget.windowEnvironment,
+    processRunner: widget.windowProcessRunner,
   );
+
+  /// The title bar follows the palette (dark or light, plus the GTK header bar colours).
+  late final _titlebarSync = TitlebarSync(window: window, theme: (platform) => theme(platform, 12), colors: true);
 
   @override
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
-    _ownsUpdater = widget.updater == null;
-    _updater = widget.updater ??
-        Updater(
-          UpdateApp(
-            id: 'chords',
-            repo: 'maprisma/chords',
-            assetPrefix: 'Maprisma-Chords',
-            version: '1.7.21',
-          ),
-          language: currentLanguage,
-        );
-    if (_ownsUpdater && widget.relook != null && !Platform.environment.containsKey('FLUTTER_TEST')) {
-      unawaited(_updater.start());
-    }
+    _updates = UpdaterStarter(
+      given: widget.updater,
+      create: () => Updater(
+        UpdateApp(
+          id: 'chords',
+          repo: 'maprisma/chords',
+          assetPrefix: 'Maprisma-Chords',
+          version: '1.7.21',
+        ),
+        language: currentLanguage,
+      ),
+      startUpdater: widget.startUpdater,
+    )..start();
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
-    AppWindow.listen(onOpen: _secondStart, onCloseRequest: () async {
+    _events = AppWindowEvents(window, onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
       if (model.tunerMicStuck) return _quitForStuckMicrophone();
       home.currentState?.resetForClose();
       // while an import runs the window only hides (the app goes on)
       if (model.busy) model.windowHidden = true;
-      await AppWindow.close();
+      await window.close();
     });
+    _events.open.listen(_secondStart);
     // the close button asks Dart first (close-request above), so a pending size is saved
-    unawaited(AppWindow.guard(true));
+    unawaited(window.guard(true));
     _shots.attach();
     _windowPlace.start();
+    _windowSize.start();
     model.addListener(_modelChanged);
     model.onSettingSaved = _settingSaved;
-    if (widget.relook case final every?) {
-      _relook = Timer.periodic(every, (_) => _reloadLook());
-      _windowStyle = WindowStyleWatcher();
-    }
+    _looks.start();
     if (widget.words.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => openWords(widget.words));
     _titlebar();
   }
@@ -136,12 +165,11 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     _shots.detach();
     model.removeListener(_modelChanged);
     model.dispose();
-    if (_ownsUpdater) _updater.dispose();
+    _updates.dispose();
     _windowSize.dispose();
     _windowPlace.dispose();
-    _relook?.cancel();
-    _windowStyle?.dispose();
-    _lookCooling?.cancel();
+    _looks.dispose();
+    _events.dispose();
     super.dispose();
   }
 
@@ -149,7 +177,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   void _modelChanged() {
     if (model.busy != _busy) {
       _busy = model.busy;
-      unawaited(AppWindow.busy(_busy));
+      unawaited(window.busy(_busy));
     }
   }
 
@@ -170,15 +198,10 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     exit(0);
   }
 
-  @override
-  void didChangeMetrics() => _windowSize.resized();
-
-  @override
-  void didChangePlatformBrightness() => _reloadLook();
-
+  // The window's size, place and look follow metrics, lifecycle and brightness themselves
+  // (WindowSizeController, WindowPlaceController, LookRefresher).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
     // hidden (Esc, Ctrl+W, the bar's --toggle) or gone: practice, tuner and rhythm stop
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       model.windowHidden = true;
@@ -201,20 +224,6 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       _away = false;
       model.windowHidden = false;
     }
-    if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
-  }
-
-  Future<void> _reloadLook() async {
-    _lookCooling?.cancel();
-    _lookCooling = Timer(const Duration(seconds: 2), () {});
-    try {
-      final fresh = await widget.services.readLook();
-      if (!mounted || jsonEncode(fresh) == jsonEncode(look)) return;
-      setState(() => look = fresh);
-      _titlebar();
-    } on Object {
-      // the old look stays
-    }
   }
 
   ThemeData theme(Brightness platform, double radius) => appearanceTheme(
@@ -226,17 +235,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     skin: settings[skinKey] as String?,
   );
 
-  void _titlebar() {
-    final platform = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    final t = theme(platform, 12);
-    final s = t.colorScheme;
-    AppWindow.titlebar(
-      t.brightness == Brightness.dark,
-      background: colorToHex(s.surface),
-      foreground: colorToHex(s.onSurface),
-      border: colorToHex(s.outlineVariant),
-    );
-  }
+  void _titlebar() => unawaited(_titlebarSync.sync());
 
   /// A second start's words: `--page <name>`, a file or a link to import.
   void openWords(List<String> words) {
@@ -318,7 +317,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final radius = cornerRadius(settings['corners'] as String? ?? 'desktop', look['rounding'] as int?);
-    final style = _windowStyle;
+    final style = _looks.windowStyle;
     if (style == null) return _app(context, radius, 1);
     return ValueListenableBuilder<double>(valueListenable: style, builder: (context, alpha, _) => _app(context, radius, alpha));
   }
@@ -340,7 +339,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
         model: model,
         settings: settings,
         onSetting: setSetting,
-        updater: _updater,
+        updater: _updates.updater,
+        window: window,
       ),
     );
   }

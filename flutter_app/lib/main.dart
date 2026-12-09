@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:maprisma_ui/errors.dart' show installMaprismaErrorHandlers;
 import 'package:maprisma_ui/voice.dart';
+import 'package:maprisma_ui/window.dart' show WindowSizeController;
 
 import 'app.dart';
 import 'core_bridge.dart';
@@ -22,10 +23,9 @@ Future<void> main(List<String> args) async {
   privateFilesMessageFormatter = trf;
   VoiceInput.formatMessage = trf;
   // Rule 5a: the window opens at the size the user left it, before the first frame shows it.
-  final size = parseWindowSize(settings['window_size']);
-  if (size != null) unawaited(AppWindow.resize(size.$1, size.$2));
+  unawaited(WindowSizeController.restore(appWindow, settings['window_size']));
   final look = await readDesktopLook(
     desktop: detectDesktop(Platform.environment, 'MAPRISMA_CHORDS_DESKTOP'),
   ).catchError((_) => <String, dynamic>{});
-  runApp(ChordsApp(services: services, look: look, words: args));
+  runApp(ChordsApp(services: services, look: look, words: args, startUpdater: true));
 }
