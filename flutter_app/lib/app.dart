@@ -99,7 +99,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
             id: 'chords',
             repo: 'maprisma/chords',
             assetPrefix: 'Maprisma-Chords',
-            version: '1.7.18',
+            version: '1.7.19',
           ),
           language: currentLanguage,
         );

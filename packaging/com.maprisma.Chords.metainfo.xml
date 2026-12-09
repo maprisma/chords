@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.19" date="2026-12-09">
+      <description>
+        <p>Tray: on the shared maprisma-kit-tray (kit 0.4.0). The tray’s title follows a language change right away; same icon, menu, clicks and tooltip as before.</p>
+      </description>
+    </release>
     <release version="1.7.18" date="2026-12-08">
       <description>
         <p>Shared maprisma-kit 0.4.3: llama.cpp only offers models that can load, and shows a clear "no models" note when it has none.</p>
