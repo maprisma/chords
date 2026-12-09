@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.19 (2026-12-09)
+
+- Tray: on the shared maprisma-kit-tray (kit 0.4.0). The tray's title follows a language change right away; same icon, menu, clicks and tooltip as before.
+
 ## 1.7.18 (2026-12-08)
 
 - Shared maprisma-kit 0.4.3: llama.cpp only offers models that can load, and shows a clear "no models" note when it has none.

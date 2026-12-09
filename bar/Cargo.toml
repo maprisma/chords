@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-chords-bar"
-version = "1.7.18"
+version = "1.7.19"
 edition = "2024"
 license = "MIT"
 description = "Maprisma Chords's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"
@@ -28,8 +28,7 @@ applet = ["dep:libcosmic"]
 tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync"] }
 serde_json = "1"
 libc = "0.2"
-# DEV ONLY until kit v0.4.0 is tagged: becomes git + tag = "v0.4.0" at release.
-maprisma-kit-tray = { path = "../../maprisma-kit-rs/tray" }
+maprisma-kit-tray = { git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.4.0" }
 
 [dev-dependencies]
 # The bus-level test (tests/tray_bus.rs) plays the watcher and the panel.
