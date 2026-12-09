@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-chords-bar"
-version = "1.7.21"
+version = "1.7.22"
 dependencies = [
  "libc",
  "maprisma-kit-applet",

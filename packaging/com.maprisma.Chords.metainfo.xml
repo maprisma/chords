@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.22" date="2026-12-09">
+      <description>
+        <p>Window handling and app skins now come from the shared Maprisma kit (no visible change).</p>
+      </description>
+    </release>
     <release version="1.7.21" date="2026-12-09">
       <description>
         <p>Shared Maprisma kit 0.5.1: crashes and errors are now written to a private error log (~/.local/state/maprisma-chords/errors.log). The F12 screenshot dialog and the window code now come from the kit (same look, keys and behaviour).</p>
