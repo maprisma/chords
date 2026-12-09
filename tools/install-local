@@ -136,7 +136,7 @@ entry() {
     if [[ $line == Exec=* ]]; then printf 'Exec=%s\n' "$(exec_of "$bin/$program")"; else printf '%s\n' "$line"; fi
   done < "$source" > "$target.tmp.$$"
   # A tray the user hid (Maprisma Settings › Bar adds Hidden=true) stays hidden.
-  if [[ $target == */autostart/* ]] && grep -qsx Hidden=true "$target"; then echo Hidden=true >> "$target.tmp.$$"; fi
+  if [[ $(basename -- "$(dirname -- "$target")") == autostart ]] && grep -qsx Hidden=true "$target"; then echo Hidden=true >> "$target.tmp.$$"; fi
   mv -f "$target.tmp.$$" "$target"
 }
 bar_id=io.github.ubruckhaus.CosmicMaprismaChords
