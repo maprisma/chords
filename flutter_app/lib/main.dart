@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:maprisma_ui/errors.dart' show installMaprismaErrorHandlers;
 import 'package:maprisma_ui/voice.dart';
 
 import 'app.dart';
@@ -14,6 +15,7 @@ import 'window.dart';
 /// settings ~/.config/maprisma-chords.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  installMaprismaErrorHandlers(appId: 'maprisma-chords');
   final services = ChordsServices.start();
   final settings = services.settings.read();
   configureLanguage(settings['language'] as String?);

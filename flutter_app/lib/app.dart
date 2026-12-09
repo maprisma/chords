@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_ui/screenshot.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart';
@@ -119,7 +117,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     });
     // the close button asks Dart first (close-request above), so a pending size is saved
     unawaited(AppWindow.guard(true));
-    HardwareKeyboard.instance.addHandler(_f12);
+    _shots.attach();
     _windowPlace.start();
     model.addListener(_modelChanged);
     model.onSettingSaved = _settingSaved;
@@ -135,7 +133,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     esc.detach();
-    HardwareKeyboard.instance.removeHandler(_f12);
+    _shots.detach();
     model.removeListener(_modelChanged);
     model.dispose();
     if (_ownsUpdater) _updater.dispose();
@@ -301,64 +299,21 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   }
 
   // --- F12 ----------------------------------------------------------------------------------
-  bool _shooting = false;
+  late final _shots = F12Screenshots(
+    windowShot: windowShot,
+    navigator: _navigator,
+    messenger: _messenger,
+    appName: 'Maprisma Chords',
+    filePrefix: 'maprisma-chords',
+    folder: () => widget.screenshots,
+    enabled: () => settings['screenshot_key'] != false,
+    language: () => currentLanguage,
+  );
 
-  bool _f12(KeyEvent event) {
-    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.f12) return false;
-    final keys = HardwareKeyboard.instance;
-    if (keys.isControlPressed || keys.isShiftPressed || keys.isAltPressed || keys.isMetaPressed) return false;
-    if (settings['screenshot_key'] == false) return false;
-    unawaited(takeScreenshot());
-    return true;
-  }
+  /// F12's picture of the whole window with the note dialog (the kit's [F12Screenshots]).
+  Future<void> takeScreenshot() => _shots.take();
 
   void _toast(String text) => _messenger.currentState?.showSnackBar(SnackBar(content: Text(text)));
-
-  static String _why(Object error) => switch (error) {
-        FileSystemException(:final osError?) => osError.message,
-        FileSystemException(:final message) => message,
-        _ => '$error',
-      };
-
-  Future<void> takeScreenshot() async {
-    if (_shooting) return;
-    _shooting = true;
-    String path;
-    try {
-      final boundary = windowShot.currentContext?.findRenderObject();
-      if (boundary is! RenderRepaintBoundary || !boundary.hasSize || boundary.size.isEmpty) throw StateError(tr('The window drew nothing.'));
-      final image = await boundary.toImage(pixelRatio: View.of(context).devicePixelRatio);
-      final ByteData? png;
-      try {
-        png = await image.toByteData(format: ui.ImageByteFormat.png);
-      } finally {
-        image.dispose();
-      }
-      if (png == null) throw StateError(tr('The window drew nothing.'));
-      path = saveScreenshot(
-        widget.screenshots ?? screenshotFolder(appName: 'Maprisma Chords'),
-        png.buffer.asUint8List(),
-        filePrefix: 'maprisma-chords',
-      );
-    } on Object catch (e) {
-      _shooting = false;
-      if (mounted) _toast(trf('The screenshot could not be saved: {0}', [_why(e)]));
-      return;
-    }
-    try {
-      final where = _navigator.currentContext;
-      if (where != null && where.mounted) {
-        final note = await showDialog<String>(context: where, builder: (_) => ScreenshotNoteDialog(path: path));
-        try {
-          saveScreenshotNote(path, note ?? '');
-        } on Object catch (e) {
-          if (mounted) _toast(trf('The note could not be saved: {0}', [_why(e)]));
-        }
-      }
-    } finally {
-      _shooting = false;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -389,55 +344,4 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       ),
     );
   }
-}
-
-/// "Screenshot saved": where, and a field for what is wrong (Done, Enter, Esc keep the text).
-class ScreenshotNoteDialog extends StatefulWidget {
-  const ScreenshotNoteDialog({super.key, required this.path});
-  final String path;
-  @override
-  State<ScreenshotNoteDialog> createState() => _ScreenshotNoteDialogState();
-}
-
-class _ScreenshotNoteDialogState extends State<ScreenshotNoteDialog> {
-  final _note = TextEditingController();
-
-  @override
-  void dispose() {
-    _note.dispose();
-    super.dispose();
-  }
-
-  void _done() => Navigator.pop(context, _note.text);
-
-  @override
-  Widget build(BuildContext context) => PopScope<String>(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _done();
-        },
-        child: AlertDialog(
-          title: Text(tr('Screenshot saved')),
-          content: SizedBox(
-            width: 460,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SelectableText(trf('Saved as {0}', [homeShort(widget.path)])),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const ValueKey('screenshot-note'),
-                  controller: _note,
-                  autofocus: true,
-                  maxLength: screenshotNoteLimit,
-                  decoration: InputDecoration(hintText: tr('What is wrong? (optional)'), counterText: ''),
-                  onSubmitted: (_) => _done(),
-                ),
-              ],
-            ),
-          ),
-          actions: [FilledButton(onPressed: _done, child: Text(tr('Done')))],
-        ),
-      );
 }
