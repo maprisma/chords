@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.7.20" date="2026-12-09">
+      <description>
+        <p>Panel applet now uses the shared Maprisma kit (no visible change): same icon, accent while shown, tooltip and click; a crashed Chords window left behind no longer counts as shown.</p>
+      </description>
+    </release>
     <release version="1.7.19" date="2026-12-09">
       <description>
         <p>Tray: on the shared maprisma-kit-tray (kit 0.4.0). The tray’s title follows a language change right away; same icon, menu, clicks and tooltip as before.</p>

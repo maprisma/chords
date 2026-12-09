@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-chords-bar"
-version = "1.7.19"
+version = "1.7.20"
 dependencies = [
  "libc",
  "maprisma-kit-applet",
@@ -3157,35 +3157,32 @@ dependencies = [
 
 [[package]]
 name = "maprisma-kit"
-version = "0.4.0"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0#5e79bbcf9439ea0e820a6abb31ce2a548e7639ae"
+version = "0.5.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.5.0#3c3a3d630f6479d3a8c5be86503f2a92e38a6431"
 dependencies = [
  "tokio",
  "zbus",
 ]
 
 [[package]]
-name = "maprisma-kit"
-version = "0.5.0"
-
-[[package]]
 name = "maprisma-kit-applet"
 version = "0.5.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.5.0#3c3a3d630f6479d3a8c5be86503f2a92e38a6431"
 dependencies = [
  "libc",
  "libcosmic",
- "maprisma-kit 0.5.0",
+ "maprisma-kit",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "maprisma-kit-tray"
-version = "0.4.0"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0#5e79bbcf9439ea0e820a6abb31ce2a548e7639ae"
+version = "0.5.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.5.0#3c3a3d630f6479d3a8c5be86503f2a92e38a6431"
 dependencies = [
  "futures-util",
- "maprisma-kit 0.4.0",
+ "maprisma-kit",
  "tokio",
  "zbus",
 ]
