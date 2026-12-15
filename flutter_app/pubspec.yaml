@@ -1,7 +1,7 @@
 name: maprisma_chords
 description: "Maprisma Chords: turn any song into a synced multi-instrument chord, solo, and notation sheet."
 publish_to: 'none'
-version: 1.7.22+55
+version: 1.7.23+56
 
 environment:
   sdk: ^3.13.5
