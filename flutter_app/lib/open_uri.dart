@@ -1,5 +1,7 @@
 // Opens a link in the user's browser through the XDG desktop portal (D-Bus
 // org.freedesktop.portal.OpenURI.OpenURI): no program of ours or anybody else's is started.
+import 'dart:io';
+
 import 'package:dbus/dbus.dart';
 
 /// Opens [uri]; false when the portal is missing or refuses.
@@ -24,6 +26,14 @@ Uri? validatePortalUri(String uri) {
 Future<bool> openUriWithPortal(String uri) async {
   final u = validatePortalUri(uri);
   if (u == null) return false;
+  if (Platform.isWindows) {
+    try {
+      await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', u.toString()], mode: ProcessStartMode.detached);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
   DBusClient? client;
   try {
     client = DBusClient.session();

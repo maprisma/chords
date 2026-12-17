@@ -201,6 +201,13 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   // The window's size, place and look follow metrics, lifecycle and brightness themselves
   // (WindowSizeController, WindowPlaceController, LookRefresher).
   @override
+  void didChangePlatformBrightness() {
+    if (!mounted) return;
+    setState(() {});
+    if ((look['colors'] as Map?)?.isEmpty ?? true) _titlebar();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // hidden (Esc, Ctrl+W, the bar's --toggle) or gone: practice, tuner and rhythm stop
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) {

@@ -213,7 +213,10 @@ pub fn find_model_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         candidates.push(PathBuf::from(xdg).join("maprisma-chords/models").join(MODEL_FILENAME));
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("maprisma-chords/models").join(MODEL_FILENAME));
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
         candidates.push(PathBuf::from(home).join(".local/share/maprisma-chords/models").join(MODEL_FILENAME));
     }
     #[cfg(debug_assertions)]

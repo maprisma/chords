@@ -215,12 +215,14 @@ pub const MICROPHONE_STREAM: PwStream =
     PwStream { node_name: "maprisma-chords-tuner", capture_sink: false, channels: 1, role: "Production" };
 
 /// A PipeWire capture stream (by default the default sink's monitor).
+#[cfg(target_os = "linux")]
 pub struct PipeWireBackend {
     stream: PwStream,
     quit: Option<pipewire::channel::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(target_os = "linux")]
 impl PipeWireBackend {
     pub fn new() -> Self {
         Self::with_stream(DESKTOP_STREAM)
@@ -236,8 +238,10 @@ impl PipeWireBackend {
     }
 }
 
+#[cfg(target_os = "linux")]
 const PW_RATE: u32 = 48000;
 
+#[cfg(target_os = "linux")]
 fn pw_thread(
     cfg: PwStream,
     tx: SyncSender<Vec<f32>>,
@@ -415,6 +419,7 @@ fn pw_thread(
     let _ = stream.disconnect();
 }
 
+#[cfg(target_os = "linux")]
 impl Backend for PipeWireBackend {
     fn start(&mut self, tx: SyncSender<Vec<f32>>) -> EResult<Format> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -449,10 +454,38 @@ impl Backend for PipeWireBackend {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for PipeWireBackend {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct PipeWireBackend;
+
+#[cfg(not(target_os = "linux"))]
+impl PipeWireBackend {
+    pub fn new() -> Self {
+        PipeWireBackend
+    }
+
+    pub fn microphone() -> Self {
+        PipeWireBackend
+    }
+
+    pub fn with_stream(_stream: PwStream) -> Self {
+        PipeWireBackend
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Backend for PipeWireBackend {
+    fn start(&mut self, _tx: SyncSender<Vec<f32>>) -> EResult<Format> {
+        err(ErrorCode::NoAudioDevice, "Audio capture requires Linux PipeWire")
+    }
+
+    fn stop(&mut self) {}
 }
 
 // ---------------------------------------------------------------- WAV file

@@ -68,11 +68,13 @@ class ChordsServices {
   /// The engine next to the window's program (bundle/bin, as tools/install-local puts it),
   /// else on PATH.
   static String? findEngine(Map<String, String> env) {
-    final here = p.join(p.dirname(Platform.resolvedExecutable), 'bin', 'maprisma-chords-engine');
+    final exeName = Platform.isWindows ? 'maprisma-chords-engine.exe' : 'maprisma-chords-engine';
+    final here = p.join(p.dirname(Platform.resolvedExecutable), 'bin', exeName);
     if (File(here).existsSync()) return here;
-    for (final dir in (env['PATH'] ?? '').split(':')) {
+    final sep = Platform.isWindows ? ';' : ':';
+    for (final dir in (env['PATH'] ?? '').split(sep)) {
       if (dir.isEmpty) continue;
-      final f = p.join(dir, 'maprisma-chords-engine');
+      final f = p.join(dir, exeName);
       if (File(f).existsSync()) return f;
     }
     return null;
