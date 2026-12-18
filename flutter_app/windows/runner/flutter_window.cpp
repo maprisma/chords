@@ -1,7 +1,10 @@
 #include "flutter_window.h"
 
+#include <windows.h>
+
 #include <optional>
 #include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -9,13 +12,15 @@ namespace {
 
 void SetTitlebarDarkMode(HWND hwnd, bool dark) {
   if (!hwnd) return;
-  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr,
+                               LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!dwm) return;
   using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
   auto fn = reinterpret_cast<DwmSetWindowAttributeFn>(
       GetProcAddress(dwm, "DwmSetWindowAttribute"));
   if (fn) {
     BOOL value = dark ? TRUE : FALSE;
+    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 20H1+), 19 = older Win10.
     if (FAILED(fn(hwnd, 20, &value, sizeof(value)))) {
       fn(hwnd, 19, &value, sizeof(value));
     }
@@ -61,7 +66,7 @@ bool FlutterWindow::OnCreate() {
 
   window_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "maprisma/window",
+          flutter_controller_->engine()->messenger(), "maprisma-chords/window",
           &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -73,11 +78,19 @@ bool FlutterWindow::OnCreate() {
         if (method == "titlebar") {
           if (args && std::holds_alternative<bool>(*args)) {
             SetTitlebarDarkMode(hwnd, std::get<bool>(*args));
+          } else if (args &&
+                     std::holds_alternative<flutter::EncodableMap>(*args)) {
+            const auto& m = std::get<flutter::EncodableMap>(*args);
+            auto it = m.find(flutter::EncodableValue("dark"));
+            if (it != m.end() && std::holds_alternative<bool>(it->second)) {
+              SetTitlebarDarkMode(hwnd, std::get<bool>(it->second));
+            }
           }
           result->Success();
         } else if (method == "title") {
           if (hwnd && args && std::holds_alternative<std::string>(*args)) {
-            SetWindowTextW(hwnd, Utf8ToWide(std::get<std::string>(*args)).c_str());
+            SetWindowTextW(hwnd,
+                           Utf8ToWide(std::get<std::string>(*args)).c_str());
           }
           result->Success();
         } else if (method == "close") {
@@ -87,7 +100,7 @@ bool FlutterWindow::OnCreate() {
           if (hwnd) ShowWindow(hwnd, SW_HIDE);
           result->Success();
         } else {
-          result->Success();
+          result->NotImplemented();
         }
       });
 
@@ -104,6 +117,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (window_channel_) {
+    window_channel_->SetMethodCallHandler(nullptr);
+    window_channel_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -127,7 +144,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

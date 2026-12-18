@@ -242,12 +242,20 @@ fn model_file_ok(p: &Path) -> bool {
 /// the engine.
 fn read_model_file(p: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(p)
-        .ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    #[cfg(not(unix))]
+    {
+        if !std::fs::symlink_metadata(p).map(|m| m.file_type().is_file()).unwrap_or(false) {
+            return None;
+        }
+    }
+    let f = opts.open(p).ok()?;
     let m = f.metadata().ok()?;
     if !m.is_file() || m.len() == 0 || m.len() > MAX_MODEL_BYTES {
         return None;

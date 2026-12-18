@@ -49,11 +49,14 @@ pub fn check_real_dir(dir: &Path) -> EResult<()> {
 pub fn ensure_real_dir(dir: &Path) -> EResult<()> {
     let dir = &clean_dir(dir)?;
     if std::fs::symlink_metadata(dir).is_err() {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(dir)
             .map_err(|e| io(format!("cannot create {}: {e}", dir.display())))?;
     }
     check_real_dir(dir)
@@ -69,12 +72,20 @@ pub fn is_regular_nonempty(p: &Path) -> bool {
 /// files larger than `max_bytes`.
 pub fn read_regular_string_bounded(p: &Path, max_bytes: u64) -> Option<String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(p)
-        .ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    {
+        if !std::fs::symlink_metadata(p).map(|m| m.file_type().is_file()).unwrap_or(false) {
+            return None;
+        }
+    }
+    let f = opts.open(p).ok()?;
     let meta = f.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return None;
@@ -90,7 +101,6 @@ pub fn read_regular_string_bounded(p: &Path, max_bytes: u64) -> Option<String> {
 /// A fresh temporary file next to `target` (O_CREAT | O_EXCL | O_NOFOLLOW,
 /// mode 0600), registered for cleanup.
 pub fn create_temp(target: &Path) -> EResult<(File, PathBuf)> {
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = target.parent().ok_or_else(|| io("target has no folder".into()))?;
     check_real_dir(dir)?;
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -99,11 +109,14 @@ pub fn create_temp(target: &Path) -> EResult<(File, PathBuf)> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = dir.join(format!(".{name}.{}.{nanos}.part", std::process::id()));
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = opts
         .open(&tmp)
         .map_err(|e| io(format!("cannot write {}: {e}", tmp.display())))?;
     TEMPS.lock().unwrap_or_else(|p| p.into_inner()).push(tmp.clone());

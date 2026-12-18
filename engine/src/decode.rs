@@ -97,23 +97,32 @@ fn map_sym_error(e: SymError) -> EngineError {
 /// never waits on, or reads endlessly from, something that is not a file.
 /// Symlinks to regular files are fine (a library may link its audio).
 pub fn open_regular(path: &Path) -> EResult<File> {
-    open_regular_flags(path, 0)
+    open_regular_flags(path, false)
 }
 
 /// [`open_regular`] that also refuses a symlink as the last path element
 /// (`O_NOFOLLOW`), for files the engine finds by itself in a song folder.
 pub fn open_regular_nofollow(path: &Path) -> EResult<File> {
-    open_regular_flags(path, libc::O_NOFOLLOW)
+    open_regular_flags(path, true)
 }
 
-fn open_regular_flags(path: &Path, extra: libc::c_int) -> EResult<File> {
-    use std::os::unix::fs::OpenOptionsExt;
+fn open_regular_flags(path: &Path, nofollow: bool) -> EResult<File> {
     let cant = |what: String| EngineError::new(ErrorCode::Io, format!("cannot open {}: {what}", path.display()));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | extra)
-        .open(path)
-        .map_err(|e| cant(e.to_string()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let extra = if nofollow { libc::O_NOFOLLOW } else { 0 };
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | extra);
+    }
+    #[cfg(not(unix))]
+    {
+        if nofollow && std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            return Err(cant("is a symbolic link".into()));
+        }
+    }
+    let file = opts.open(path).map_err(|e| cant(e.to_string()))?;
     let meta = file.metadata().map_err(|e| cant(e.to_string()))?;
     if meta.is_dir() {
         return Err(cant("is a directory".into()));
