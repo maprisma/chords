@@ -1,8 +1,12 @@
 // The skins themselves (ids, colours, recipes) are tested in maprisma-kit; here only the
 // app's wrapper: the kit's classic recipe with the readable accent and the app's corners.
 
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_chords/settings_store.dart';
 import 'package:maprisma_chords/skin.dart';
 import 'package:maprisma_chords/theme.dart';
 import 'package:maprisma_chords_core/maprisma_chords_core.dart' show configureLanguage, tr;
@@ -42,5 +46,34 @@ void main() {
     addTearDown(() => configureLanguage('en'));
     expect(skinLabel('native', tr), 'Nativ');
     expect(skinLabel('zen', tr), 'Zen');
+  });
+
+  test('SettingsStore defaults to follow, persists non-follow skin, and omits follow on save', () {
+    final dir = Directory.systemTemp.createTempSync('chords-skin-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/settings.json');
+    final store = SettingsStore(file.path);
+
+    expect(store.read()[skinKey], followSkin);
+    store.set(skinKey, 'disco');
+    expect(store.read()[skinKey], 'disco');
+    expect((jsonDecode(file.readAsStringSync()) as Map)[skinKey], 'disco');
+
+    store.set(skinKey, 'native');
+    expect(store.read()[skinKey], 'native');
+    expect((jsonDecode(file.readAsStringSync()) as Map)[skinKey], 'native');
+
+    store.set(skinKey, followSkin);
+    expect(store.read()[skinKey], followSkin);
+    expect((jsonDecode(file.readAsStringSync()) as Map).containsKey(skinKey), isFalse);
+
+    file.writeAsStringSync('{"skin": "invalid"}');
+    expect(store.read()[skinKey], followSkin);
+    expect(() => store.set(skinKey, 'invalid'), throwsArgumentError);
+
+    expect(normalizeAppSkin(null), followSkin);
+    expect(resolveAppSkin(null, globalSkin: 'cozy'), 'cozy');
+    expect(resolveAppSkin('follow', globalSkin: 'synthwave'), 'synthwave');
+    expect(resolveAppSkin('native', globalSkin: 'cozy'), 'native');
   });
 }

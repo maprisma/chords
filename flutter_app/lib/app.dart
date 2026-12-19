@@ -79,6 +79,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     },
   );
   Map<String, dynamic> get look => _looks.look;
+  GlobalSkinWatcher? _globalSkin;
 
   /// The window lost the focus or hid since it last had it (an outside change may be waiting).
   bool _away = false;
@@ -154,6 +155,9 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     model.addListener(_modelChanged);
     model.onSettingSaved = _settingSaved;
     _looks.start();
+    if (widget.relook != null) {
+      _globalSkin = GlobalSkinWatcher()..addListener(_titlebar);
+    }
     if (widget.words.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => openWords(widget.words));
     _titlebar();
   }
@@ -169,6 +173,8 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     _windowSize.dispose();
     _windowPlace.dispose();
     _looks.dispose();
+    _globalSkin?.removeListener(_titlebar);
+    _globalSkin?.dispose();
     _events.dispose();
     super.dispose();
   }
@@ -233,13 +239,15 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     }
   }
 
+  String get _effectiveSkin => resolveAppSkin(settings[skinKey] as String?, globalSkin: _globalSkin?.value);
+
   ThemeData theme(Brightness platform, double radius) => appearanceTheme(
     platform,
     look['colors'] as Map? ?? {},
     radius,
     settings['appearance'] as String? ?? 'desktop',
     fonts: look['fonts'] as Map?,
-    skin: settings[skinKey] as String?,
+    skin: _effectiveSkin,
   );
 
   void _titlebar() => unawaited(_titlebarSync.sync());
@@ -324,9 +332,12 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final radius = cornerRadius(settings['corners'] as String? ?? 'desktop', look['rounding'] as int?);
-    final style = _looks.windowStyle;
-    if (style == null) return _app(context, radius, 1);
-    return ValueListenableBuilder<double>(valueListenable: style, builder: (context, alpha, _) => _app(context, radius, alpha));
+    final listenables = <Listenable>[?_looks.windowStyle, ?_globalSkin];
+    if (listenables.isEmpty) return _app(context, radius, 1);
+    return ListenableBuilder(
+      listenable: Listenable.merge(listenables),
+      builder: (context, _) => _app(context, radius, _looks.windowStyle?.value ?? 1),
+    );
   }
 
   Widget _app(BuildContext context, double radius, double alpha) {

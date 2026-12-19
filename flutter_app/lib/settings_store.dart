@@ -4,13 +4,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/files.dart';
+import 'package:maprisma_core_kit/skin.dart' show followSkin, perAppSkins;
 import 'package:path/path.dart' as p;
 
 const settingDefaults = <String, Object?>{
   'language': 'auto',
   'corners': 'desktop',
   'appearance': 'desktop',
-  'skin': 'native',
+  'skin': followSkin,
   'screenshot_key': true,
   'sidebar_collapsed': false,
   'left_handed': false,
@@ -85,7 +86,7 @@ final class SettingsStore {
   static bool valid(String key, Object? v) => switch (key) {
     'language' => v is String && const {'auto', 'en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'pl'}.contains(v),
     'corners' => v is String && const {'desktop', 'slight', 'rounded', 'square'}.contains(v),
-    'skin' => v is String && const {'native', 'synthwave', 'cozy', 'terminal', 'disco', 'zen'}.contains(v),
+    'skin' => v is String && perAppSkins.contains(v),
     'appearance' => v is String && const {'desktop', 'light', 'dark'}.contains(v),
     'note_names' => v is String && const {'letters', 'solfege', 'german'}.contains(v),
     'paper' => v is String && const {'a4', 'letter'}.contains(v),
@@ -151,12 +152,19 @@ final class SettingsStore {
   /// Sets [key] (refusing a value that is not valid for it) and writes the file, under a lock
   /// (another window or process may write the same file between the read and the write).
   void set(String key, Object? value) {
-    if (!valid(key, value)) throw ArgumentError.value(value, key);
+    final removeSkin = key == 'skin' && (value == null || value == followSkin);
+    if (!removeSkin && !valid(key, value)) throw ArgumentError.value(value, key);
     final dir = p.dirname(file);
     // a new folder is made private; an existing one (0755 from older versions) keeps working
     if (!Directory(dir).existsSync()) makePrivateFolder(dir);
     withFileLock(p.join(dir, '.settings.json.lock'), () {
-      atomicPrivateWrite(file, '${const JsonEncoder.withIndent('  ').convert({..._raw(), key: value})}\n');
+      final next = {..._raw()};
+      if (removeSkin) {
+        next.remove('skin');
+      } else {
+        next[key] = value;
+      }
+      atomicPrivateWrite(file, '${const JsonEncoder.withIndent('  ').convert(next)}\n');
     });
   }
 }
