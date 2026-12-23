@@ -131,7 +131,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
         }
       }
     } catch (_) {}
-    return '1.7.26';
+    return '1.8.0';
   }
 
   @override
