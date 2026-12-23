@@ -245,7 +245,7 @@ class ChordDiagramPainter extends CustomPainter {
 
 /// A chord's name over its diagram.
 class ChordDiagram extends StatelessWidget {
-  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true, this.naming = NoteNaming.standard, this.shapeOf = GuitarShapes.shapeFor});
+  const ChordDiagram({super.key, required this.chord, this.label, this.width = 72, this.leftHanded = false, this.pop = 1, this.highlight = false, this.showName = true, this.naming = NoteNaming.standard, this.shapeOf = GuitarShapes.shapeFor, this.capo = 0});
   final Chord chord;
 
   /// The name as shown; default: the chord spelled in [naming].
@@ -257,6 +257,7 @@ class ChordDiagram extends StatelessWidget {
   final double width;
   final bool leftHanded, highlight, showName;
   final double pop;
+  final int capo;
 
   @override
   Widget build(BuildContext context) {
@@ -295,8 +296,9 @@ class ChordDiagram extends StatelessWidget {
                 colors: ChordDiagramColors.of(context, highlight: highlight),
                 leftHanded: leftHanded,
                 pop: pop,
-                showFingers: width >= 56,
+                showFingers: width >= 44,
                 fontFamily: fontFamily({'ui': Theme.of(context).textTheme.bodyMedium?.fontFamily}, 'ui'),
+                capo: capo,
               ),
             ),
           ),

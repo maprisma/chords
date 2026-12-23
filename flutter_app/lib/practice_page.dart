@@ -30,11 +30,12 @@ import 'theme.dart';
 import 'timeline_view.dart';
 
 class PracticePage extends StatefulWidget {
-  const PracticePage({super.key, required this.model, required this.settings, required this.onBack, this.onSetting});
+  const PracticePage({super.key, required this.model, required this.settings, required this.onBack, this.onSetting, this.onOpenTuner});
   final ChordsModel model;
   final Map<String, dynamic> settings;
   final VoidCallback onBack;
   final void Function(String key, Object? value)? onSetting;
+  final VoidCallback? onOpenTuner;
   @override
   State<PracticePage> createState() => PracticePageState();
 }
@@ -255,6 +256,15 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
               tr: tr,
               backKey: const ValueKey('practice-back'),
               onBack: widget.onBack,
+              actions: [
+                if (widget.onOpenTuner != null)
+                  IconButton(
+                    key: const ValueKey('practice-open-tuner'),
+                    tooltip: tr('Tuner'),
+                    icon: const Icon(Icons.graphic_eq_rounded, size: 20),
+                    onPressed: widget.onOpenTuner,
+                  ),
+              ],
             ),
             Expanded(
               child: Stack(
@@ -457,7 +467,16 @@ class PracticePageState extends State<PracticePage> with TickerProviderStateMixi
                                       ? PianoChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), noteNames: noteNames, width: big * 1.15, highlight: true)
                                       : (widget.model.chordDiagramMode == 'bass'
                                             ? BassChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big * .95, leftHanded: leftHanded, highlight: true)
-                                            : ChordDiagram(chord: cur!.chord!, label: chordName(cur.chord!, noteNames), width: big, leftHanded: leftHanded, highlight: true, pop: _reduced ? 1 : pop.value))),
+                                            : ChordDiagram(
+                                                chord: cur!.chord!,
+                                                label: chordName(cur.chord!, noteNames),
+                                                width: big,
+                                                leftHanded: leftHanded,
+                                                highlight: true,
+                                                pop: _reduced ? 1 : pop.value,
+                                                capo: widget.model.sheet?.capo ?? 0,
+                                                shapeOf: (c) => GuitarShapes.shapeFor(c, preferOpen: widget.model.griffePreferOpen),
+                                              ))),
                           );
                         },
                       ),

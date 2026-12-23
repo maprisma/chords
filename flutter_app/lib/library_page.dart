@@ -873,13 +873,44 @@ class _LibraryPageState extends State<LibraryPage> {
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   textAlign: TextAlign.center,
                 ),
-                if (!filtering && widget.onOpenFile != null) ...[
+                if (!filtering) ...[
                   const SizedBox(height: AppSpace.md),
-                  OutlinedButton.icon(
-                    key: const ValueKey('empty-open-file'),
-                    onPressed: () => unawaited(widget.onOpenFile!()),
-                    icon: const Icon(Icons.folder_open_outlined, size: 18),
-                    label: Text(tr('Choose a file')),
+                  Wrap(
+                    spacing: AppSpace.sm,
+                    runSpacing: AppSpace.sm,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        key: const ValueKey('empty-starter-song'),
+                        onPressed: model.busy
+                            ? null
+                            : () => unawaited(
+                                model.importText(
+                                  '{title: Campfire Acoustic}\n'
+                                  '{artist: Starter Song}\n'
+                                  '{tempo: 96}\n'
+                                  '{key: G}\n'
+                                  '{start_of_verse: Verse 1}\n'
+                                  '[G]Four easy chords to [D]warm up your hands,\n'
+                                  '[Em]Smooth transitions and [C]steady rhythm bands.\n'
+                                  '{end_of_verse}\n'
+                                  '{start_of_chorus: Chorus}\n'
+                                  '[G]Strum along with the [D]Guitar Griffe line,\n'
+                                  '[Em]Capo or transpose [C]anytime.\n'
+                                  '{end_of_chorus}\n',
+                                ),
+                              ),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                        label: Text(tr('Load starter song')),
+                      ),
+                      if (widget.onOpenFile != null)
+                        OutlinedButton.icon(
+                          key: const ValueKey('empty-open-file'),
+                          onPressed: () => unawaited(widget.onOpenFile!()),
+                          icon: const Icon(Icons.folder_open_outlined, size: 18),
+                          label: Text(tr('Choose a file')),
+                        ),
+                    ],
                   ),
                 ],
               ],

@@ -519,6 +519,7 @@ class ChordsHomeState extends State<ChordsHome> {
       settings: widget.settings,
       onSetting: widget.onSetting,
       onBack: back,
+      onOpenTuner: () => open(Section.tuner),
     ),
     Section.tuner => TunerPage(
       key: const ValueKey('tuner-page'),
@@ -615,9 +616,18 @@ class ChordsHomeState extends State<ChordsHome> {
                     // Practice owns its own Scaffold (with the play line in bottomNavigationBar)
                     // so floating SnackBars stay inside the page and always clear the play line.
                     Expanded(
-                      child: section == Section.practice
-                          ? _page()
-                          : Scaffold(backgroundColor: Colors.transparent, body: _page()),
+                      child: TweenAnimationBuilder<double>(
+                        key: ValueKey(section),
+                        tween: Tween(begin: MediaQuery.disableAnimationsOf(context) ? 1.0 : 0.88, end: 1.0),
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 120),
+                        curve: Curves.easeOut,
+                        builder: (context, opacity, child) => Opacity(opacity: opacity, child: child),
+                        child: section == Section.practice
+                            ? _page()
+                            : Scaffold(backgroundColor: Colors.transparent, body: _page()),
+                      ),
                     ),
                   ],
                 ),
