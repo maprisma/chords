@@ -32,6 +32,7 @@ const settingDefaults = <String, Object?>{
   'timeline_chords': true,
   'timeline_solo': true,
   'timeline_notation': true,
+  'timeline_griffe': true,
   'timeline_bass': true,
   'timeline_drums': true,
   'timeline_beat': true,
@@ -112,6 +113,7 @@ final class SettingsStore {
         'timeline_chords' ||
         'timeline_solo' ||
         'timeline_notation' ||
+        'timeline_griffe' ||
         'timeline_bass' ||
         'timeline_drums' ||
         'timeline_beat' ||

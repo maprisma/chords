@@ -796,5 +796,8 @@
   "{0}: {1} BPM (the engine heard this too)": "{0}: {1} BPM (também detetado assim)",
   "“{0}” could not be imported": "Não foi possível importar “{0}”",
   "“{0}” is ready": "“{0}” está pronto",
-  "“{0}” was deleted.": "“{0}” foi eliminada."
+  "“{0}” was deleted.": "“{0}” foi eliminada.",
+  "Guitar Griffe": "Acordes de guitarra",
+  "Guitar Griffe timeline": "Faixa de acordes de guitarra",
+  "Show a synchronized guitar chord fingering diagram lane alongside the notes line in Practice.": "Mostra uma faixa sincronizada de diagramas de acordes ao lado da linha de notas em Prática."
 }

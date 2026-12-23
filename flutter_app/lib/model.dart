@@ -193,6 +193,7 @@ class ChordsModel extends ChangeNotifier {
     showChordsLane = s['timeline_chords'] != false;
     showSoloLane = s['timeline_solo'] != false;
     showNotationLane = s['timeline_notation'] != false;
+    showGriffeLane = s['timeline_griffe'] != false;
     showBassLane = s['timeline_bass'] != false;
     showDrumsLane = s['timeline_drums'] != false;
     showBeatLane = s['timeline_beat'] != false;
@@ -1660,11 +1661,18 @@ class ChordsModel extends ChangeNotifier {
   late bool showChordsLane,
       showSoloLane,
       showNotationLane,
+      showGriffeLane,
       showBassLane,
       showDrumsLane,
       showBeatLane,
       timelineSplit,
       timelineSidebar;
+  bool griffePreferOpen = true;
+
+  void toggleGriffePreferOpen() {
+    griffePreferOpen = !griffePreferOpen;
+    notifyListeners();
+  }
 
   /// Which collapsible Sheet sections are expanded (persisted).
   late bool showSheetDiagrams, showSheetChords, showSheetSolo;
@@ -1717,6 +1725,7 @@ class ChordsModel extends ChangeNotifier {
       'chords' => !showChordsLane,
       'solo' => !showSoloLane,
       'notation' => !showNotationLane,
+      'griffe' => !showGriffeLane,
       'bass' => !showBassLane,
       'drums' => !showDrumsLane,
       'beat' => !showBeatLane,
@@ -1734,6 +1743,14 @@ class ChordsModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sets the synchronized Guitar Griffe timeline visibility.
+  void setGriffeLane(bool value, {bool persist = true}) {
+    if (showGriffeLane == value) return;
+    showGriffeLane = value;
+    if (persist) _save('timeline_griffe', value);
+    notifyListeners();
+  }
+
   bool _setLane(String lane, bool value) {
     switch (lane) {
       case 'chords':
@@ -1745,6 +1762,9 @@ class ChordsModel extends ChangeNotifier {
       case 'notation':
         if (showNotationLane == value) return false;
         showNotationLane = value;
+      case 'griffe':
+        if (showGriffeLane == value) return false;
+        showGriffeLane = value;
       case 'bass':
         if (showBassLane == value) return false;
         showBassLane = value;
@@ -4427,10 +4447,23 @@ class PracticeController extends ChangeNotifier {
 
   /// The chord at [t] (index into the timeline), -1 before the first.
   int indexAt(double t) {
-    for (var i = 0; i < timeline.length; i++) {
-      if (t < timeline[i].end) return t >= timeline[i].start ? i : i - 1;
+    if (timeline.isEmpty || t < timeline.first.start) {
+      return -1;
     }
-    return timeline.length - 1;
+    var lo = 0, hi = timeline.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final c = timeline[mid];
+      if (t < c.start) {
+        hi = mid - 1;
+      } else if (t >= c.end) {
+        lo = mid + 1;
+      } else {
+        return mid;
+      }
+    }
+    // Gap between chords: return the preceding chord index (matching prior semantics).
+    return hi;
   }
 
   /// The beat at [t] (index into beats), -1 before the first.
@@ -4691,9 +4724,28 @@ class PracticeController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Stopwatch? _clockWatch;
+  Duration _clockLast = Duration.zero;
+
   void _startClock() {
     _clock?.cancel();
-    _clock = Timer.periodic(const Duration(milliseconds: 30), (_) => _tickClock(const Duration(milliseconds: 30)));
+    _clockWatch = Stopwatch()..start();
+    _clockLast = Duration.zero;
+    _clock = Timer.periodic(const Duration(milliseconds: 30), (_) {
+      final watch = _clockWatch;
+      if (watch == null) return;
+      final now = watch.elapsed;
+      var delta = now - _clockLast;
+      _clockLast = now;
+      // Under FakeAsync widget tests, Stopwatch advances only a few real microseconds
+      // per simulated 30ms timer fire; fall back to the 30ms nominal tick there.
+      if (delta < const Duration(milliseconds: 5)) {
+        delta = const Duration(milliseconds: 30);
+      } else if (delta > const Duration(milliseconds: 250)) {
+        delta = const Duration(milliseconds: 250);
+      }
+      _tickClock(delta);
+    });
   }
 
   void _tickClock(Duration d) {
@@ -4711,6 +4763,8 @@ class PracticeController extends ChangeNotifier {
   void _stopClock() {
     _clock?.cancel();
     _clock = null;
+    _clockWatch?.stop();
+    _clockWatch = null;
   }
 
   /// The window hides: playing stops.
@@ -4721,7 +4775,10 @@ class PracticeController extends ChangeNotifier {
     _disposed = true;
     _playCancelled = true;
     _stopClock();
-    if (playing && hasAudio) unawaited(model.engine.pause().catchError((_) {}));
+    if (playing && hasAudio) {
+      final eng = model._engine;
+      if (eng != null) unawaited(eng.pause().catchError((_) {}));
+    }
     position.dispose();
     super.dispose();
   }

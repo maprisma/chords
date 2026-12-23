@@ -1046,7 +1046,7 @@ void main() {
     late String id;
     final w = await openWindow(
       tester,
-      settings: const {'timeline_beat': false},
+      settings: const {'timeline_beat': false, 'timeline_griffe': false},
       before: (w) => id = addAudioSong(w, analysis: melodyAnalysis()),
     );
     await openTimeline(tester, w, id);
@@ -1112,7 +1112,7 @@ void main() {
     final w = await openWindow(
       tester,
       size: const Size(1440, 860),
-      settings: const {'timeline_beat': false},
+      settings: const {'timeline_beat': false, 'timeline_griffe': false},
       before: (w) => id = addAudioSong(w, title: 'Dual Guitar', analysis: dualAnalysis),
     );
     await openTimeline(tester, w, id);

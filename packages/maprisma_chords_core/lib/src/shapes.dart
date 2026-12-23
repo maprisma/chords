@@ -217,6 +217,24 @@ abstract final class GuitarShapes {
     return null;
   }
 
+  /// Returns all distinct playable voicings for [chord] in ergonomic order
+  /// (Open first when available, then movable barre shape).
+  static List<({String label, GuitarShape shape})> voicingsFor(Chord chord) {
+    final out = <({String label, GuitarShape shape})>[];
+    final seen = <String>{};
+    void add(String label, GuitarShape? s) {
+      if (s == null) return;
+      final sig = '${s.frets.join(",")}|${s.baseFret}';
+      if (seen.add(sig)) out.add((label: label, shape: s));
+    }
+
+    final open = shapeFor(chord, preferOpen: true);
+    final barre = shapeFor(chord, preferOpen: false);
+    if (open != null) add(open.isOpen ? 'Open' : 'Fret ${open.baseFret}', open);
+    if (barre != null) add(barre.isOpen ? 'Open' : 'Barre (${barre.baseFret}fr)', barre);
+    return out;
+  }
+
   static Map<String, (Chord, GuitarShape)> _buildOpenTable() {
     final map = <String, (Chord, GuitarShape)>{};
     void add(

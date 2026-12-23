@@ -94,7 +94,7 @@ impl PlayState {
             wsola_active: false,
             ended: false,
             stream_error: None,
-            scratch: Vec::new(),
+            scratch: Vec::with_capacity(8192 * audio.channels.max(1)),
             fade_prev: None,
             fade_left: 0,
             fade_total: 0,

@@ -55,10 +55,55 @@ class ChordDiagramColors {
       root: s.primary,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChordDiagramColors &&
+      other.grid == grid &&
+      other.dot == dot &&
+      other.onDot == onDot &&
+      other.muted == muted &&
+      other.label == label &&
+      other.root == root;
+
+  @override
+  int get hashCode => Object.hash(grid, dot, onDot, muted, label, root);
+}
+
+final class _DiagramTexts {
+  static final _cache = <(String, int, int, String?, bool), TextPainter>{};
+
+  static TextPainter get(String text, double size, Color color, String? fontFamily, bool bold) {
+    final sz = max(6, size.round());
+    final key = (text, sz, color.toARGB32(), fontFamily, bold);
+    final hit = _cache[key];
+    if (hit != null) return hit;
+    if (_cache.length >= 256) {
+      for (final tp in _cache.values) {
+        tp.dispose();
+      }
+      _cache.clear();
+    }
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontSize: sz.toDouble(),
+          color: color,
+          fontFamily: fontFamily,
+          fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+          height: 1,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    _cache[key] = tp;
+    return tp;
+  }
 }
 
 class ChordDiagramPainter extends CustomPainter {
-  ChordDiagramPainter({required this.shape, required this.colors, this.root, this.leftHanded = false, this.pop = 1, this.showFingers = true, this.fontFamily});
+  ChordDiagramPainter({required this.shape, required this.colors, this.root, this.leftHanded = false, this.pop = 1, this.showFingers = true, this.fontFamily, this.capo = 0});
   final GuitarShape shape;
   final ChordDiagramColors colors;
 
@@ -67,6 +112,7 @@ class ChordDiagramPainter extends CustomPainter {
   final bool leftHanded, showFingers;
   final double pop;
   final String? fontFamily;
+  final int capo;
 
   /// The scale (0…~1.15) of dot [i] of [n] at pop progress [t]: one after another, with a little
   /// overshoot.
@@ -85,16 +131,23 @@ class ChordDiagramPainter extends CustomPainter {
       ..color = colors.grid
       ..strokeWidth = stroke;
     for (var s = 0; s < 6; s++) {
-      canvas.drawLine(Offset(l.stringX(s), l.top), Offset(l.stringX(s), l.top + l.gridHeight), grid);
+      // Graduated string gauges: slightly thicker on low E, thinner on high e.
+      final gauge = 1.3 - (s / 5.0) * 0.45;
+      canvas.drawLine(Offset(l.stringX(s), l.top), Offset(l.stringX(s), l.top + l.gridHeight), grid..strokeWidth = stroke * gauge);
     }
     final lines = l.fretLines;
     for (var i = 0; i < lines.length; i++) {
       final nut = i == 0 && shape.baseFret == 1;
-      canvas.drawLine(Offset(l.left - stroke / 2, lines[i]), Offset(l.left + l.gridWidth + stroke / 2, lines[i]), grid..strokeWidth = nut ? stroke * 3.5 : stroke);
+      final nutPaint = Paint()
+        ..color = (nut && capo > 0) ? colors.root : colors.grid
+        ..strokeWidth = nut ? stroke * 3.5 : stroke;
+      canvas.drawLine(Offset(l.left - stroke / 2, lines[i]), Offset(l.left + l.gridWidth + stroke / 2, lines[i]), nutPaint);
     }
     grid.strokeWidth = stroke;
     if (shape.baseFret > 1) {
       _text(canvas, '${shape.baseFret}fr', Offset(l.left * .45, l.fretY(shape.baseFret)), l.fretGap * .42, colors.label, center: true);
+    } else if (capo > 0) {
+      _text(canvas, 'C$capo', Offset(l.left * .45, l.top + stroke), l.fretGap * .36, colors.root, center: true, bold: true);
     }
     // x and o above the nut
     final mark = l.top * .32;
@@ -118,16 +171,30 @@ class ChordDiagramPainter extends CustomPainter {
     final fretted = [for (var s = 0; s < 6; s++) if (shape.frets[s] > 0) s];
     final n = fretted.length + (shape.barre == null ? 0 : 1);
     var order = 0;
-    // the barre first
+    // the barre first (smooth arched ribbon)
     final b = shape.barre;
     if (b != null) {
       final k = dotScale(order++, n, pop);
       if (k > 0) {
         final y = l.fretY(b.fret);
         final x1 = l.stringX(b.fromString), x2 = l.stringX(b.toStringIndex);
+        final leftX = min(x1, x2), rightX = max(x1, x2);
         final r = l.dotRadius * k;
-        final rect = Rect.fromLTRB(min(x1, x2) - r, y - r, max(x1, x2) + r, y + r);
+        final rect = Rect.fromLTRB(leftX - r, y - r * .92, rightX + r, y + r * .92);
         canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)), Paint()..color = colors.dot);
+        // Subtle arched highlight ribbon across the top of the barre.
+        final arch = min(r * 0.45, l.fretGap * 0.16);
+        final path = Path()
+          ..moveTo(leftX, y - r * .35)
+          ..quadraticBezierTo((leftX + rightX) / 2, y - r * .35 - arch, rightX, y - r * .35);
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = colors.onDot.withValues(alpha: .16)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = max(1.0, stroke * 1.1)
+            ..strokeCap = StrokeCap.round,
+        );
       }
     }
     final rootString = _lowestRoot();
@@ -160,15 +227,20 @@ class ChordDiagramPainter extends CustomPainter {
   }
 
   void _text(Canvas canvas, String text, Offset at, double size, Color color, {bool center = false, bool bold = false}) {
-    final tp = TextPainter(
-      text: TextSpan(text: text, style: TextStyle(fontSize: max(6, size), color: color, fontFamily: fontFamily, fontWeight: bold ? FontWeight.w700 : FontWeight.w500, height: 1)),
-      textDirection: TextDirection.ltr,
-    )..layout();
+    final tp = _DiagramTexts.get(text, size, color, fontFamily, bold);
     tp.paint(canvas, center ? at - Offset(tp.width / 2, tp.height / 2) : at);
   }
 
   @override
-  bool shouldRepaint(ChordDiagramPainter old) => old.shape != shape || old.pop != pop || old.leftHanded != leftHanded || old.colors != colors || old.root != root;
+  bool shouldRepaint(ChordDiagramPainter old) =>
+      old.shape != shape ||
+      old.pop != pop ||
+      old.leftHanded != leftHanded ||
+      old.colors != colors ||
+      old.root != root ||
+      old.showFingers != showFingers ||
+      old.fontFamily != fontFamily ||
+      old.capo != capo;
 }
 
 /// A chord's name over its diagram.

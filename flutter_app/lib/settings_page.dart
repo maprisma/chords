@@ -160,6 +160,13 @@ class ChordsSettingsPage extends StatelessWidget {
                     value: settings['timeline_beat'] != false,
                     onChanged: (v) => onSetting('timeline_beat', v),
                   ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-timeline-griffe'),
+                    title: tr('Guitar Griffe timeline'),
+                    description: tr('Show a synchronized guitar chord fingering diagram lane alongside the notes line in Practice.'),
+                    value: settings['timeline_griffe'] != false,
+                    onChanged: (v) => onSetting('timeline_griffe', v),
+                  ),
                   SettingsChoice<int>(
                     key: const ValueKey('settings-timeline-interval'),
                     title: tr('Timeline interval'),

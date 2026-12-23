@@ -100,5 +100,8 @@
   "not a private folder of yours": "not a private folder of yours",
   "Shell, file reads and writes, web, memory and its GitHub MCP server denied.": "Shell, file reads and writes, web, memory and its GitHub MCP server denied.",
   "its model folder": "its model folder",
-  "llama.cpp is running — no models in {0} yet.": "llama.cpp is running — no models in {0} yet."
+  "llama.cpp is running — no models in {0} yet.": "llama.cpp is running — no models in {0} yet.",
+  "Guitar Griffe": "Guitar Griffe",
+  "Guitar Griffe timeline": "Guitar Griffe timeline",
+  "Show a synchronized guitar chord fingering diagram lane alongside the notes line in Practice.": "Show a synchronized guitar chord fingering diagram lane alongside the notes line in Practice."
 }

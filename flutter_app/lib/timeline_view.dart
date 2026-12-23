@@ -23,6 +23,7 @@ import 'band_lanes.dart';
 import 'bass_diagram.dart';
 import 'beat_lane.dart';
 import 'chord_diagram.dart';
+import 'griffe_lane.dart';
 import 'core_bridge.dart';
 import 'labels.dart';
 import 'model.dart';
@@ -217,6 +218,7 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
   double _dragDx = 0;
   double? _pendingSeek;
   bool _seeking = false;
+  bool? _griffeLeftOverride;
 
   @override
   void dispose() {
@@ -1206,6 +1208,36 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
           ],
         ),
       ),
+      (
+        id: 'griffe',
+        icon: Icons.grid_on_rounded,
+        title: tr('Guitar Griffe'),
+        badge: (m.sheet?.capo ?? 0) > 0 ? 'Capo ${m.sheet!.capo}' : null,
+        open: m.showGriffeLane,
+        minH: GriffeLanePainter.minHeight(scaler),
+        weight: 1.25,
+        maxH: multiInst ? 195.0 : null,
+        onToggle: () => m.toggleLane('griffe'),
+        buildBody: (w) => scrubbable(
+          w,
+          CustomPaint(
+            key: const ValueKey('timeline-griffe'),
+            size: Size.infinite,
+            painter: GriffeLanePainter(
+              clock: clock,
+              seconds: seconds,
+              scheme: scheme,
+              radius: 6.0,
+              scaler: scaler,
+              labelStyle: text.labelSmall!,
+              noteNames: widget.noteNames,
+              leftHanded: _griffeLeftOverride ?? widget.leftHanded,
+              preferOpen: m.griffePreferOpen,
+              capo: m.sheet?.capo ?? 0,
+            ),
+          ),
+        ),
+      ),
       if (showBassCard)
         (
           id: 'bass',
@@ -1331,18 +1363,28 @@ class TimelineViewState extends State<TimelineView> with TickerProviderStateMixi
                           availableWidth: colWidth,
                           onChanged: m.setNotationInstrument,
                         )
-                      : (specs[indices[j]].id == 'beat'
-                            ? BeatLaneHeaderTrailing(
-                                clock: clock,
-                                bpm: bpm,
-                                availableWidth: colWidth,
-                                timeSignature: m.effectiveTimeSignature,
-                                detectedTimeSignature: m.detectedTimeSignature,
-                                isTimeSignatureOverride: m.practiceState.timeSignature != null,
-                                onTimeSignatureChanged: m.setTimeSignature,
-                                onExtractRhythm: m.currentId == null ? null : () => m.extractRhythmFromCurrentSong(),
+                      : (specs[indices[j]].id == 'griffe'
+                            ? GriffeLaneHeaderTrailing(
+                                preferOpen: m.griffePreferOpen,
+                                capo: m.sheet?.capo ?? 0,
+                                leftHanded: _griffeLeftOverride ?? widget.leftHanded,
+                                onToggleVoicing: m.toggleGriffePreferOpen,
+                                onToggleLeftHanded: () => setState(() {
+                                  _griffeLeftOverride = !(_griffeLeftOverride ?? widget.leftHanded);
+                                }),
                               )
-                            : null)),
+                            : (specs[indices[j]].id == 'beat'
+                                  ? BeatLaneHeaderTrailing(
+                                      clock: clock,
+                                      bpm: bpm,
+                                      availableWidth: colWidth,
+                                      timeSignature: m.effectiveTimeSignature,
+                                      detectedTimeSignature: m.detectedTimeSignature,
+                                      isTimeSignatureOverride: m.practiceState.timeSignature != null,
+                                      onTimeSignatureChanged: m.setTimeSignature,
+                                      onExtractRhythm: m.currentId == null ? null : () => m.extractRhythmFromCurrentSong(),
+                                    )
+                                  : null))),
           ),
         ],
       ],
@@ -1415,7 +1457,12 @@ class _Texts {
   TextPainter get(String s, TextStyle style, {double maxWidth = double.infinity}) {
     // whole pixels: a block's width wobbles by rounding from frame to frame
     final w = maxWidth.isFinite ? max(0.0, maxWidth.floorToDouble()) : maxWidth;
-    if (_cache.length > 400) _cache.clear();
+    if (_cache.length > 400) {
+      for (final tp in _cache.values) {
+        tp.dispose();
+      }
+      _cache.clear();
+    }
     return _get(s, style, w);
   }
 
@@ -2310,6 +2357,12 @@ class _GuitarChordDockState extends State<_GuitarChordDock> with SingleTickerPro
                     label: tr('Notation'),
                     selected: m.showNotationLane,
                     onTap: () => m.toggleLane('notation'),
+                  ),
+                  filterPill(
+                    key: const ValueKey('dock-lane-griffe'),
+                    label: tr('Guitar Griffe'),
+                    selected: m.showGriffeLane,
+                    onTap: () => m.toggleLane('griffe'),
                   ),
                   if (p.bassTab.isNotEmpty && (!multiInst || activeInsts.contains('bass')))
                     filterPill(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -118,6 +119,21 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   /// The title bar follows the palette (dark or light, plus the GTK header bar colours).
   late final _titlebarSync = TitlebarSync(window: window, theme: (platform) => theme(platform, 12), colors: true);
 
+  static String _installedAppVersion() {
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final vf = File('$exeDir/data/flutter_assets/version.json');
+      if (vf.existsSync()) {
+        final raw = jsonDecode(vf.readAsStringSync());
+        if (raw is Map && raw['version'] is String) {
+          final v = (raw['version'] as String).split('+').first.trim();
+          if (v.isNotEmpty) return v;
+        }
+      }
+    } catch (_) {}
+    return '1.7.26';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -129,7 +145,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
           id: 'chords',
           repo: 'maprisma/chords',
           assetPrefix: 'Maprisma-Chords',
-          version: '1.7.22',
+          version: _installedAppVersion(),
         ),
         language: currentLanguage,
       ),
@@ -297,6 +313,9 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
       }
       if (key == 'timeline_beat' && value is bool) {
         model.setBeatLane(value, persist: false);
+      }
+      if (key == 'timeline_griffe' && value is bool) {
+        model.setGriffeLane(value, persist: false);
       }
       if (key == 'note_capture' && value is String) {
         model.onNoteCaptureChanged(value);
