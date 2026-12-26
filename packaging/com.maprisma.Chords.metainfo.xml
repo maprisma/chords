@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.8.1" date="2026-12-26">
+      <description>
+        <p>Add native in-app Permanent tray icon and Autostart as tray icon settings on Windows.</p>
+      </description>
+    </release>
     <release version="1.8.0" date="2026-12-23">
       <description>
         <p>Add synchronized Guitar Griffe fingering timeline lane (with sticky active grip, sustain rail, anticipation bar, Open/Barre voicing toggle, Capo nut tint, and left-handed flip), 1-click Starter Song onboarding, smooth page transitions, Practice Tuner button, dynamic update version detection, monotonic no-audio practice clock, binary-search timeline lookup, and preallocated Rust audio scratch buffers.</p>

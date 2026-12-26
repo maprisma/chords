@@ -1,7 +1,7 @@
 name: maprisma_chords_core
 description: Maprisma Chords' core in pure Dart (chord theory, ChordPro, simplifier, chord shapes, library, engine client, AI prompts, CLI).
 publish_to: none
-version: 1.8.0
+version: 1.8.1
 environment:
   sdk: ^3.9.0
 dependencies:
@@ -11,7 +11,7 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_core_kit
       tag_pattern: v{{version}}
-    version: ^0.8.12
+    version: ^0.8.14
   path: ^1.9.1
 dev_dependencies:
   lints: ^6.0.0

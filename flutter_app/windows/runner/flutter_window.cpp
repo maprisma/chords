@@ -93,8 +93,31 @@ bool FlutterWindow::OnCreate() {
                            Utf8ToWide(std::get<std::string>(*args)).c_str());
           }
           result->Success();
+        } else if (method == "busy") {
+          if (args && std::holds_alternative<bool>(*args)) {
+            busy_ = std::get<bool>(*args);
+            if (!busy_ && hidden_for_busy_) {
+              hidden_for_busy_ = false;
+              closing_ = true;
+              if (hwnd) PostMessage(hwnd, WM_CLOSE, 0, 0);
+            }
+          }
+          result->Success();
+        } else if (method == "guard") {
+          if (args && std::holds_alternative<bool>(*args)) {
+            guard_ = std::get<bool>(*args);
+          }
+          result->Success();
         } else if (method == "close") {
-          if (hwnd) PostMessage(hwnd, WM_CLOSE, 0, 0);
+          if (tray_host_.ShouldHideOnClose()) {
+            tray_host_.HideWindowToTray();
+          } else if (busy_) {
+            hidden_for_busy_ = true;
+            if (hwnd) ShowWindow(hwnd, SW_HIDE);
+          } else {
+            closing_ = true;
+            if (hwnd) PostMessage(hwnd, WM_CLOSE, 0, 0);
+          }
           result->Success();
         } else if (method == "hide") {
           if (hwnd) ShowWindow(hwnd, SW_HIDE);
@@ -104,8 +127,32 @@ bool FlutterWindow::OnCreate() {
         }
       });
 
+  tray_host_.Initialize(
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      WindowsTrayConfig{L"chords", L"Maprisma Chords", L"Maprisma Chords",
+                        true},
+      [this]() {
+        HWND hwnd = GetHandle();
+        if (guard_ && window_channel_) {
+          window_channel_->InvokeMethod("close-request", nullptr);
+        } else if (hwnd) {
+          ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+      });
+  tray_host_.SetOpenArgsHandler([this](const std::vector<std::string>& args) {
+    if (!window_channel_ || args.empty()) return;
+    flutter::EncodableList list;
+    for (const auto& a : args) {
+      list.emplace_back(a);
+    }
+    window_channel_->InvokeMethod(
+        "open", std::make_unique<flutter::EncodableValue>(std::move(list)));
+  });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!tray_host_.ShouldStartHidden()) {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -117,6 +164,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  tray_host_.Shutdown();
   if (window_channel_) {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_.reset();
@@ -139,6 +187,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                                                       lparam);
     if (result) {
       return *result;
+    }
+  }
+
+  if (message == WM_CLOSE) {
+    if (closing_) {
+      closing_ = false;
+    } else if (guard_ && window_channel_) {
+      window_channel_->InvokeMethod("close-request", nullptr);
+      return 0;
+    } else if (tray_host_.ShouldHideOnClose()) {
+      tray_host_.HideWindowToTray();
+      return 0;
+    }
+  } else {
+    if (auto tray_res =
+            tray_host_.HandleMessage(hwnd, message, wparam, lparam)) {
+      return *tray_res;
     }
   }
 

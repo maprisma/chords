@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_ui/screenshot.dart';
+import 'package:maprisma_ui/settings.dart' show TrayStrings, WindowsTrayClient;
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
@@ -131,13 +132,22 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
         }
       }
     } catch (_) {}
-    return '1.8.0';
+    return '1.8.1';
   }
 
   @override
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
+    if (Platform.isWindows) {
+      final ts = TrayStrings(currentLanguage);
+      unawaited(
+        WindowsTrayClient.defaultClient.setLabels(
+          open: '${ts.tr('Open')} – Maprisma Chords',
+          quit: ts.tr('Quit'),
+        ),
+      );
+    }
     _updates = UpdaterStarter(
       given: widget.updater,
       create: () => Updater(

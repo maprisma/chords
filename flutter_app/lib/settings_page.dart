@@ -227,6 +227,10 @@ class ChordsSettingsPage extends StatelessWidget {
                 ai: ai,
                 model: model,
               ),
+              WindowsTraySettingsSection(
+                language: currentLanguage,
+                appTitle: 'Maprisma Chords',
+              ),
               if (updater case final u?)
                 UpdateSettingsSection(
                   updater: u,
