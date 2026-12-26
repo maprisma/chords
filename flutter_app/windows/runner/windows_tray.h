@@ -79,6 +79,7 @@ class WindowsTrayHost {
   std::function<void(const std::vector<std::string>&)> on_open_args_;
   UINT taskbar_created_msg_ = 0;
   UINT restore_msg_ = 0;
+  UINT quit_msg_ = 0;
   bool start_hidden_ = false;
   bool tray_enabled_ = false;
   bool icon_added_ = false;

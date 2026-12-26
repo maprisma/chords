@@ -332,6 +332,8 @@ void WindowsTrayHost::Initialize(flutter::BinaryMessenger* messenger,
   taskbar_created_msg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
   restore_msg_ =
       ::RegisterWindowMessageW(BuildRestoreMessageName(config_.app_id).c_str());
+  quit_msg_ = ::RegisterWindowMessageW(
+      (L"Maprisma.Tray.Quit." + config_.app_id).c_str());
 
   const bool de = IsGermanUi();
   open_label_ = (de ? L"\u00D6ffnen \u2013 " : L"Open ") + config_.app_title;
@@ -506,6 +508,10 @@ std::optional<LRESULT> WindowsTrayHost::HandleMessage(HWND hwnd,
     ShowWindowFromTray();
     return 0;
   }
+  if (quit_msg_ != 0 && message == quit_msg_) {
+    RequestQuit();
+    return 1;
+  }
   if (message == WM_COPYDATA) {
     const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
     if (data && data->dwData == kArgsCopyDataId && data->lpData &&
@@ -638,6 +644,9 @@ bool WindowsTrayHost::ReadPersistedTrayEnabled() const {
   DWORD size = sizeof(value);
   LONG rc = ::RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"TrayIcon",
                            RRF_RT_REG_DWORD, nullptr, &value, &size);
+  if (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND) {
+    return true;
+  }
   return rc == ERROR_SUCCESS && value != 0;
 }
 
