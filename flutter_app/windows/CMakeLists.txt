@@ -101,6 +101,14 @@ install(CODE "
   " COMPONENT Runtime)
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
+# Flutter's Windows build does not emit version.json in flutter_assets; write it
+# from pubspec metadata so the in-app updater and Settings read the true version.
+string(REGEX REPLACE "\\+.*$" "" _APP_VERSION "${FLUTTER_VERSION}")
+set(_VERSION_JSON "${CMAKE_CURRENT_BINARY_DIR}/version.json")
+file(WRITE "${_VERSION_JSON}"
+  "{\"app_name\":\"${BINARY_NAME}\",\"version\":\"${_APP_VERSION}\",\"build_number\":\"${FLUTTER_VERSION_BUILD}\",\"package_name\":\"${BINARY_NAME}\"}")
+install(FILES "${_VERSION_JSON}"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}" COMPONENT Runtime)
 
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
