@@ -20,6 +20,11 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.8.4" date="2026-12-29">
+      <description>
+        <p>Fix transparent window on Wayland after hiding and re-showing the app.</p>
+      </description>
+    </release>
     <release version="1.8.1" date="2026-12-26">
       <description>
         <p>Add native in-app Permanent tray icon and Autostart as tray icon settings on Windows.</p>

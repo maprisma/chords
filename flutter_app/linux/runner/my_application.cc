@@ -160,6 +160,21 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   fl_method_call_respond(call, response, nullptr);
 }
 
+// Shows and presents an existing main window, re-mapping its FlView child when it was
+// hidden so Wayland re-attaches the Flutter surface and restores keyboard focus.
+static void show_main_window(GtkWindow* window) {
+  const gboolean was_visible = gtk_widget_get_visible(GTK_WIDGET(window));
+  gtk_widget_show(GTK_WIDGET(window));
+  gtk_window_present(window);
+  if (GtkWidget* child = gtk_bin_get_child(GTK_BIN(window))) {
+    if (!was_visible) {
+      gtk_widget_hide(child);
+      gtk_widget_show(child);
+    }
+    gtk_widget_grab_focus(child);
+  }
+}
+
 // The close button: with the guard on Dart decides; while an import runs the window only hides
 // (the import goes on); otherwise the app ends.
 static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer user_data) {
@@ -173,8 +188,7 @@ static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer use
     return FALSE;
   }
   if (self->guard && self->window_channel != nullptr) {
-    gtk_widget_show(widget);
-    gtk_window_present(GTK_WINDOW(widget));
+    show_main_window(GTK_WINDOW(widget));
     fl_method_channel_invoke_method(self->window_channel, "close-request", nullptr, nullptr, nullptr, nullptr);
     return TRUE;
   }
@@ -247,8 +261,7 @@ static void my_application_activate(GApplication* application) {
     return;
   }
   if (existing != nullptr) {
-    gtk_widget_show(GTK_WIDGET(existing));
-    gtk_window_present(existing);
+    show_main_window(existing);
     return;
   }
   GtkWindow* window =
