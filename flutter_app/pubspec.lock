@@ -5,10 +5,10 @@ packages:
     dependency: transitive
     description:
       name: archive
-      sha256: "2fda90592c0afd219c5e285618a98da835cd10df38372666093d25dfe457a2d0"
+      sha256: "391f231752160a87b9952569cbc03a4001a7bd8782fa9429ea6c4bde077af9b9"
       url: "https://pub.dev"
     source: hosted
-    version: "4.7.1"
+    version: "4.8.3"
   args:
     dependency: transitive
     description:
@@ -211,25 +211,25 @@ packages:
       path: "../packages/maprisma_chords_core"
       relative: true
     source: path
-    version: "1.8.5"
+    version: "1.8.6"
   maprisma_core_kit:
     dependency: "direct main"
     description:
       path: "packages/maprisma_core_kit"
-      resolved-ref: a4a0e00a73c03ebf1ecca6cfbcbe636b9b79e58f
+      resolved-ref: "6fb2259866c70a5420e6b475508b27f47e52cbbc"
       tag-pattern: "v{{version}}"
       url: "https://github.com/maprisma/maprisma-kit.git"
     source: git
-    version: "0.8.16"
+    version: "0.8.17"
   maprisma_ui:
     dependency: "direct main"
     description:
       path: "packages/maprisma_ui"
-      resolved-ref: a4a0e00a73c03ebf1ecca6cfbcbe636b9b79e58f
+      resolved-ref: "6fb2259866c70a5420e6b475508b27f47e52cbbc"
       tag-pattern: "v{{version}}"
       url: "https://github.com/maprisma/maprisma-kit.git"
     source: git
-    version: "0.8.16"
+    version: "0.8.17"
   matcher:
     dependency: transitive
     description:

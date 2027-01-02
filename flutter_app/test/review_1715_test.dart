@@ -152,14 +152,16 @@ void main() {
   group('app.dart wiring (read as source: the quit ends the test process otherwise)', () {
     final src = File('lib/app.dart').readAsStringSync();
     test('every close or hide quits for real while the microphone may be open', () {
-      final quit = src.indexOf('Future<void> _quitForStuckMicrophone()');
+      expect(src, contains('onExit: Platform.isWindows ? () => unawaited(_quitAndStopEngine())'));
+      expect(src, contains('canUpdate: Platform.isWindows ? () => mounted && !model.busy'));
+      final quit = src.indexOf('Future<void> _quitAndStopEngine()');
       expect(quit, greaterThan(0));
       final body = src.substring(quit, src.indexOf('\n  }\n', quit));
       expect(body, contains('await model.endEngine()'));
       expect(body, contains('exit(0)'));
       // the close button (also while an import runs) and every hide (Esc, Ctrl+W, the bar's --toggle)
       final close = src.indexOf('onCloseRequest: () async {');
-      expect(src.indexOf('if (model.tunerMicStuck) return _quitForStuckMicrophone();', close), greaterThan(close));
+      expect(src.indexOf('if (model.tunerMicStuck) return _quitAndStopEngine();', close), greaterThan(close));
       final hidden = src.indexOf('void didChangeAppLifecycleState');
       final stuck = src.indexOf('model.tunerMicStuck', hidden);
       expect(stuck, greaterThan(hidden));

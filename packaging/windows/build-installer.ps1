@@ -33,6 +33,12 @@ if (-not (Test-Path -LiteralPath $MainExe)) {
     throw "Release executable not found: $MainExe. Build/stage the Windows release first."
 }
 
+$Metadata = Join-Path $SourceDir 'data/flutter_assets/version.json'
+$InstalledVersion = (Get-Content -LiteralPath $Metadata -Raw | ConvertFrom-Json).version
+if ($InstalledVersion -ne $Version) {
+    throw "Bundle version $InstalledVersion differs from installer version $Version. Rebuild before packaging."
+}
+
 $Iscc = $null
 $Cmd = Get-Command iscc -ErrorAction SilentlyContinue
 if ($Cmd) {

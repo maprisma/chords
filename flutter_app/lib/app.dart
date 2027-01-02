@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -120,22 +119,6 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   /// The title bar follows the palette (dark or light, plus the GTK header bar colours).
   late final _titlebarSync = TitlebarSync(window: window, theme: (platform) => theme(platform, 12), colors: true);
 
-  static String _installedAppVersion() {
-    if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
-    try {
-      final exeDir = File(Platform.resolvedExecutable).parent.path;
-      final vf = File('$exeDir/data/flutter_assets/version.json');
-      if (vf.existsSync()) {
-        final raw = jsonDecode(vf.readAsStringSync());
-        if (raw is Map && raw['version'] is String) {
-          final v = (raw['version'] as String).split('+').first.trim();
-          if (v.isNotEmpty) return v;
-        }
-      }
-    } catch (_) {}
-    return '1.8.1';
-  }
-
   @override
   void initState() {
     super.initState();
@@ -156,9 +139,11 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
           id: 'chords',
           repo: 'maprisma/chords',
           assetPrefix: 'Maprisma-Chords',
-          version: _installedAppVersion(),
+          version: readInstalledAppVersion(fallback: '0.0.0-dev'),
         ),
         language: currentLanguage,
+        canUpdate: Platform.isWindows ? () => mounted && !model.busy && !_quitting : null,
+        onExit: Platform.isWindows ? () => unawaited(_quitAndStopEngine()) : null,
       ),
       startUpdater: widget.startUpdater,
     )..start();
@@ -167,7 +152,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     _events = AppWindowEvents(window, onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
-      if (model.tunerMicStuck) return _quitForStuckMicrophone();
+      if (model.tunerMicStuck) return _quitAndStopEngine();
       home.currentState?.resetForClose();
       // while an import runs the window only hides (the app goes on)
       if (model.busy) model.windowHidden = true;
@@ -216,11 +201,12 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
 
   bool _quitting = false;
 
+  /// Exit fully for an update or when the tuner microphone is stuck.
   /// A tuner stop was not confirmed and the engine did not exit ([ChordsModel.tunerMicStuck]):
   /// every close or hide (the close button, also while an import runs, Esc, Ctrl+W, the bar's
   /// --toggle) quits for real, so the engine is ended (quit, TERM, KILL) and the app exits; the
   /// error says "Close Maprisma Chords to end it".
-  Future<void> _quitForStuckMicrophone() async {
+  Future<void> _quitAndStopEngine() async {
     if (_quitting) return;
     _quitting = true;
     try {
@@ -246,7 +232,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       model.windowHidden = true;
       if (model.tunerMicStuck) {
-        unawaited(_quitForStuckMicrophone());
+        unawaited(_quitAndStopEngine());
         return;
       }
       unawaited(model.practice?.hold());

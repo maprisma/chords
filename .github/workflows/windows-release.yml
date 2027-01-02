@@ -104,6 +104,44 @@ jobs:
         shell: pwsh
         run: .\packaging\windows\build-installer.ps1
 
+      - name: Verify the updater can read installed and portable Windows versions
+        shell: pwsh
+        run: |
+          $expected = ((Select-String '^version:' flutter_app/pubspec.yaml).Line -split '[ +]')[1]
+          $setup = Get-Item 'Maprisma-Chords-Setup-Windows-x64.exe'
+          $zip = Get-Item 'Maprisma-Chords-Windows-x64.zip'
+          foreach ($file in @($setup, $zip)) {
+            $sha = ((Get-Content -LiteralPath "$($file.FullName).sha256" -Raw) -split '\s+')[0]
+            if ((Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch for $file" }
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'Update test'
+          $portable = Join-Path $env:RUNNER_TEMP 'Portable test'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $portable
+          $probe = Join-Path $env:RUNNER_TEMP 'check_version.dart'
+          @'
+          import 'package:maprisma_core_kit/update.dart';
+          void main(List<String> args) {
+            final version = readInstalledAppVersion(executable: args.first, fallback: 'unknown');
+            if (version != args.last) throw StateError('Expected ${args.last}, detected $version');
+          }
+          '@ | Set-Content -LiteralPath $probe -Encoding utf8NoBOM
+          function Test-AppVersion([string] $folder) {
+            $exe = Get-Item -LiteralPath (Join-Path $folder 'maprisma_chords.exe')
+            dart --packages=flutter_app/.dart_tool/package_config.json $probe $exe.FullName $expected
+            if ($LASTEXITCODE -ne 0) { throw "Updater version check failed in $folder" }
+          }
+          Test-AppVersion $portable
+          foreach ($stage in @('install', 'upgrade')) {
+            if ($stage -eq 'upgrade') {
+              # Reinstalling the same build must repair stale updater metadata.
+              Set-Content -LiteralPath "$dir/data/flutter_assets/version.json" -Value '{"version":"0.0.1"}'
+            }
+            $result = Start-Process -FilePath $setup.FullName -Wait -PassThru -ArgumentList @(
+              '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$dir`"")
+            if ($result.ExitCode -ne 0) { throw "Setup failed during $stage with code $($result.ExitCode)" }
+            Test-AppVersion $dir
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: Maprisma-Chords-Windows-x64

@@ -20,6 +20,9 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.8.6" date="2027-01-02">
+      <description><p>Windows checks for compatible releases and verifies downloads before updating.</p></description>
+    </release>
     <release version="1.8.5" date="2027-01-02">
       <description><p>Linux update checks use the installed version and verify available releases. Supported installations can update from the app.</p></description>
     </release>
