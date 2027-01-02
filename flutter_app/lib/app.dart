@@ -121,6 +121,7 @@ class ChordsAppState extends State<ChordsApp> with WidgetsBindingObserver {
   late final _titlebarSync = TitlebarSync(window: window, theme: (platform) => theme(platform, 12), colors: true);
 
   static String _installedAppVersion() {
+    if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
     try {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       final vf = File('$exeDir/data/flutter_assets/version.json');

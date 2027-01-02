@@ -20,6 +20,9 @@
   <developer id="com.maprisma"><name>Uwe Bruckhaus</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.8.5" date="2027-01-02">
+      <description><p>Linux update checks use the installed version and verify available releases. Supported installations can update from the app.</p></description>
+    </release>
     <release version="1.8.4" date="2026-12-29">
       <description>
         <p>Fix transparent window on Wayland after hiding and re-showing the app.</p>
